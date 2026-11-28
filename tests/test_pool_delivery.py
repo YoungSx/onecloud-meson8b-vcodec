@@ -14,8 +14,10 @@ class PoolDeliveryTests(unittest.TestCase):
             r"""
 #include <assert.h>
 #include <stdint.h>
+#include <stdlib.h>
+#define kfree free
 typedef uint32_t u32;
-struct amvdec_picture {u32 timestamp;};
+struct amvdec_picture {u32 timestamp;struct amvdec_picture *next;};
 struct amvdec_frame_pool {int lock,work;struct {u32 len;} state;struct amvdec_picture picture[4];};
 struct core {void *dev;u32 pool_waiting_peak;};
 struct amvdec_session {struct amvdec_frame_pool pool;struct core *core;};
@@ -28,9 +30,11 @@ static int meson8b_pool_push(void *p,u32 slot){if(slot>=4)return -1;((u32*)p)[0]
 static void amvdec_abort(struct amvdec_session *s){(void)s;assert(!locked);aborted++;}
 static void schedule_work(int *p){(void)p;assert(!locked);scheduled++;}
 """
+            + source[source.index('void amvdec_picture_free_repeats('):
+                     source.index('static void amvdec_pool_forget_pictures(')]
             + source[start:end]
             + r"""
-int main(void){struct core c={0};struct amvdec_session s={.core=&c};struct amvdec_picture p={42};amvdec_pool_push(&s,1,&p);assert(s.pool.picture[1].timestamp==42 && s.pool.state.len==1 && c.pool_waiting_peak==1 && scheduled==1 && !aborted);amvdec_pool_push(&s,7,&p);assert(scheduled==1 && aborted==1 && !locked);return 0;}
+int main(void){struct core c={0};struct amvdec_session s={.core=&c};struct amvdec_picture p={.timestamp=42};amvdec_pool_push(&s,1,&p);assert(s.pool.picture[1].timestamp==42 && s.pool.state.len==1 && c.pool_waiting_peak==1 && scheduled==1 && !aborted);amvdec_pool_push(&s,7,&p);assert(scheduled==1 && aborted==1 && !locked);return 0;}
 """
         )
         with tempfile.TemporaryDirectory() as directory:

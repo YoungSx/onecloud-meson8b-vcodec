@@ -8,6 +8,48 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CaptureClientTests(unittest.TestCase):
+    def test_output_format_fallback_fails_before_buffer_allocation(self):
+        code = r'''
+#define ioctl mock_ioctl
+#define main diagnostic_main
+#include "res-switch-test.c"
+#undef main
+#include <assert.h>
+#include <stdarg.h>
+#include <sys/wait.h>
+int mock_ioctl(int device, unsigned long request, ...) {
+ (void)device;
+ va_list args;va_start(args,request);void *arg=va_arg(args,void *);va_end(args);
+ if(request==VIDIOC_S_FMT){
+  struct v4l2_format *f=arg;
+  if(out_fourcc!=V4L2_PIX_FMT_VC1_ANNEX_G&&out_fourcc!=V4L2_PIX_FMT_VC1_ANNEX_L)
+   f->fmt.pix_mp.pixelformat=V4L2_PIX_FMT_MPEG2;
+  return 0;
+ }
+ assert(request==VIDIOC_REQBUFS);
+ _exit(0);
+}
+int main(void){
+ const unsigned formats[]={V4L2_PIX_FMT_VC1_ANNEX_G,V4L2_PIX_FMT_VC1_ANNEX_L,
+  V4L2_PIX_FMT_MPEG2,v4l2_fourcc('W','V','C','1'),v4l2_fourcc('W','M','V','3')};
+ for(unsigned i=0;i<sizeof(formats)/sizeof(formats[0]);i++){
+  pid_t child=fork();assert(child>=0);
+  if(!child){out_fourcc=formats[i];setup_output(320,240);_exit(42);}
+  int status;assert(waitpid(child,&status,0)==child&&WIFEXITED(status));
+  assert(WEXITSTATUS(status)==(i<3?0:1));
+ }
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'test.c').write_text(code)
+            subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                            '-I', str(ROOT / 'tests'), str(root / 'test.c'),
+                            '-o', str(root / 'test')], check=True)
+            subprocess.run([str(root / 'test')], check=True)
+
     def test_input_presentation_timestamps_in_coded_order(self):
         code = r'''
 #define main diagnostic_main
@@ -61,7 +103,10 @@ int main(void){
  unsigned char pixels[4]={1,2,3,4};ncap=1;capbufs[0].nplanes=1;
  capbufs[0].planes[0]=(struct plane){.start=pixels,.length=sizeof(pixels)};
  struct v4l2_plane plane={.bytesused=4};struct v4l2_buffer b={.index=0,.length=1,.m.planes=&plane};
+ ptsf=tmpfile();assert(ptsf);b.timestamp.tv_sec=2;b.timestamp.tv_usec=7;
  assert(dump_frame(&b,NULL)&&pictures==1&&slept==50000);
+ rewind(ptsf);long long returned_pts=0;assert(fscanf(ptsf,"%lld",&returned_pts)==1&&returned_pts==2000007);
+ fclose(ptsf);ptsf=NULL;
  plane.bytesused=0;assert(!dump_frame(&b,NULL)&&slept==50000);
  assert(!parse_capture_delay("0"));plane.bytesused=4;assert(dump_frame(&b,NULL)&&slept==50000);
  return 0;

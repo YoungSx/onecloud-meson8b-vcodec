@@ -79,6 +79,7 @@ struct amvdec_geometry {
 	u32 width, height, reference_width, reference_height, crop_left, crop_top;
 };
 struct amvdec_picture {
+	struct amvdec_picture *next;
 	struct amvdec_geometry geo;
 	u64 timestamp;
 	u32 flags, timecode, field;
@@ -102,6 +103,7 @@ struct amvdec_timestamp {
 };
 struct amvdec_session;
 struct amvdec_codec_ops {
+	void (*picture_done)(struct amvdec_session *, u32, u32, u32);
 	void (*drain)(struct amvdec_session *);
 	void (*resume)(struct amvdec_session *);
 	void (*recycle)(void);

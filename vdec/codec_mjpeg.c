@@ -62,6 +62,13 @@ static void codec_mjpeg_recycle(struct amvdec_core *core, u32 buf_idx)
 	amvdec_write_dos(core, MREG_TO_AMRISC, buf_idx + 1);
 }
 
+static void codec_mjpeg_quiesce(struct amvdec_session *sess)
+{
+	struct codec_mjpeg *mjpeg = sess->priv;
+
+	cancel_delayed_work_sync(&mjpeg->drain_work);
+}
+
 static void codec_mjpeg_drain_work(struct work_struct *work);
 
 static int codec_mjpeg_start(struct amvdec_session *sess)
@@ -253,10 +260,6 @@ static void codec_mjpeg_drain(struct amvdec_session *sess)
 
 static int codec_mjpeg_stop(struct amvdec_session *sess)
 {
-	struct codec_mjpeg *mjpeg = sess->priv;
-
-	cancel_delayed_work_sync(&mjpeg->drain_work);
-
 	return 0;
 }
 
@@ -305,6 +308,7 @@ static irqreturn_t codec_mjpeg_isr(struct amvdec_session *sess)
 struct amvdec_codec_ops codec_mjpeg_ops = {
 	.start = codec_mjpeg_start,
 	.stop = codec_mjpeg_stop,
+	.quiesce = codec_mjpeg_quiesce,
 	.isr = codec_mjpeg_isr,
 	.threaded_isr = codec_mjpeg_threaded_isr,
 	.can_recycle = codec_mjpeg_can_recycle,

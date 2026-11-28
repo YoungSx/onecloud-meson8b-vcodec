@@ -328,6 +328,13 @@ static void codec_jpeg_capture_queued(struct amvdec_session *sess)
 		amvdec_abort(sess);
 }
 
+static void codec_jpeg_quiesce(struct amvdec_session *sess)
+{
+	struct codec_jpeg *jpeg = sess->priv;
+
+	cancel_delayed_work_sync(&jpeg->drain_work);
+}
+
 static void codec_jpeg_drain_work(struct work_struct *work)
 {
 	struct codec_jpeg *jpeg =
@@ -426,7 +433,6 @@ static int codec_jpeg_stop(struct amvdec_session *sess)
 	struct codec_jpeg *jpeg = sess->priv;
 	struct amvdec_core *core = sess->core;
 
-	cancel_delayed_work_sync(&jpeg->drain_work);
 	if (jpeg->out_vaddr)
 		dma_free_coherent(core->dev, jpeg->out_size,
 				  jpeg->out_vaddr, jpeg->out_paddr);
@@ -576,6 +582,7 @@ static irqreturn_t codec_jpeg_isr(struct amvdec_session *sess)
 struct amvdec_codec_ops codec_jpeg_ops = {
 	.start = codec_jpeg_start,
 	.stop = codec_jpeg_stop,
+	.quiesce = codec_jpeg_quiesce,
 	.isr = codec_jpeg_isr,
 	.threaded_isr = codec_jpeg_threaded_isr,
 	.drain = codec_jpeg_drain,

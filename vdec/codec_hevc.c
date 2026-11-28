@@ -595,7 +595,6 @@ codec_hevc_setup_workspace(struct amvdec_session *sess,
 	amvdec_write_dos(core, HEVC_DBLK_CFG4, wkaddr + DBLK_PARA_OFFSET);
 	amvdec_write_dos(core, HEVC_DBLK_CFG5, wkaddr + DBLK_DATA_OFFSET);
 
-
 	return 0;
 }
 
@@ -609,6 +608,13 @@ codec_hevc_setup_workspace(struct amvdec_session *sess,
  * just before a check still gets its full period.
  */
 #define HEVC_WATCHDOG_MS	5000
+
+static void codec_hevc_quiesce(struct amvdec_session *sess)
+{
+	struct codec_hevc *hevc = sess->priv;
+
+	cancel_delayed_work_sync(&hevc->watchdog);
+}
 
 static void codec_hevc_watchdog(struct work_struct *work)
 {
@@ -889,7 +895,6 @@ static int codec_hevc_stop(struct amvdec_session *sess)
 	struct codec_hevc *hevc = sess->priv;
 	struct amvdec_core *core = sess->core;
 
-	cancel_delayed_work_sync(&hevc->watchdog);
 	mutex_lock(&hevc->lock);
 	/* STREAMOFF discards pictures; do not requeue work after it was cancelled. */
 	codec_hevc_forget_frames(hevc);
@@ -899,7 +904,6 @@ static int codec_hevc_stop(struct amvdec_session *sess)
 		dma_free_coherent(core->dev, SIZE_WORKSPACE,
 				  hevc->workspace_vaddr,
 				  hevc->workspace_paddr);
-
 
 	mutex_unlock(&hevc->lock);
 	mutex_destroy(&hevc->lock);
@@ -1023,7 +1027,6 @@ codec_hevc_set_sao(struct amvdec_session *sess, struct hevc_frame *frame)
 	val |= BIT(0); /* Disable compressed output. */
 
 	amvdec_write_dos(core, HEVC_SAO_CTRL1, val);
-
 
 	val = amvdec_read_dos(core, HEVCD_IPP_AXIIF_CONFIG) & ~0x30;
 	val = (val & ~0xf) | 0x8;
@@ -1930,6 +1933,7 @@ static irqreturn_t codec_hevc_isr(struct amvdec_session *sess)
 struct amvdec_codec_ops codec_hevc_ops = {
 	.start = codec_hevc_start,
 	.stop = codec_hevc_stop,
+	.quiesce = codec_hevc_quiesce,
 	.isr = codec_hevc_isr,
 	.threaded_isr = codec_hevc_threaded_isr,
 	.num_pending_bufs = codec_hevc_num_pending_bufs,

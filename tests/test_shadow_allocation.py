@@ -35,6 +35,7 @@ struct amvdec_shadow {void *vaddr,*cached;dma_addr_t paddr;u32 size,luma,width,h
 struct amvdec_frame_pool {struct amvdec_shadow slot[2],capture_stage;int state;};
 struct amvdec_session {struct amvdec_core *core;struct amvdec_frame_pool pool;};
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+static void amvdec_pool_forget_pictures(struct amvdec_frame_pool *p){(void)p;}
 static void meson8b_pool_reset(int *state,int n){*state=n;}
 static unsigned allocations,frees,arrays,maps,unmaps,pages_seen;
 static int fail_at;

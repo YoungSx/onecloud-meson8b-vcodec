@@ -33,6 +33,8 @@ def driver_code():
                 "/* Return every still-queued capture buffer"),
         section("vdec/vdec_helpers.c", "void amvdec_src_change(",
                 "void amvdec_abort("),
+        section("vdec/meson8b-capture.c", "void amvdec_picture_free_repeats(",
+                "static void amvdec_pool_free_slots("),
         section("vdec/meson8b-capture.c", "static void amvdec_pool_end_locked(",
                 "void amvdec_pool_free("),
         section("vdec/codec_h264.c", "static u32 get_offset_msb(",

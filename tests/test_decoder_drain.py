@@ -43,6 +43,10 @@ static void schedule_delayed_work(int *work,int delay) {(void)work;(void)delay;s
                     body = body.replace('static const u8 eos_sequence[1024];',
                                         source[begin:end_array])
                 body += "struct codec_" + codec + " {uint64_t drain_jiffies;bool draining;int drain_work;};\n"
+                if codec == 'vc1':
+                    body = body.replace('bool draining;int drain_work;',
+                                        'bool draining;int drain_work,lock;struct {bool closed;} *input_tail;')
+                    body += 'static void mutex_lock(int *p){(void)p;}\nstatic void mutex_unlock(int *p){(void)p;}\nstatic void codec_vc1_publish(struct amvdec_session *s){(void)s;}\n'
                 body += source[start:end]
                 body += r"""
 int main(void) {
@@ -94,33 +98,34 @@ int main(void) {
                 end = source.index("\nstatic void codec_" + codec + "_drain(struct", start)
                 body = r"""
 #include <assert.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 typedef uint32_t u32;typedef uint64_t u64;
 struct work_struct {int unused;};
 struct format {u32 pixfmt;};
 struct amvdec_session {struct format *fmt_out;u64 last_irq_jiffies;bool irq_active;int esparser_queued_bufs;};
-struct CODEC {struct amvdec_session *sess;u64 drain_jiffies;bool draining;};
+struct CODEC {struct amvdec_session *sess;u64 drain_jiffies;bool draining;u32 pending;};
 static struct CODEC state;
-static u64 now,finish_irq;static int continuous,aborts,flushes,lmem_flushes;
+static u64 now,finish_irq;static int continuous,aborts,flushes,lmem_flushes,lmem_result;
 #define V4L2_PIX_FMT_H263 1
 #define container_of(p,t,m) (&state)
 #define READ_ONCE(x) (x)
 #define max_t(type, a, b) ((type)(a) > (type)(b) ? (type)(a) : (type)(b))
 #define time_is_after_jiffies64(x) ((x)>now)
 #define msecs_to_jiffies(x) (x)
-static int atomic_read(int *p){return *p;}
+__attribute__((unused)) static int atomic_read(int *p){return *p;}
 static void msleep(int n){now+=n;if(continuous)state.sess->last_irq_jiffies=now;if(finish_irq && now>=finish_irq){state.sess->irq_active=false;state.sess->last_irq_jiffies=now;finish_irq=0;}}
 static void amvdec_abort(struct amvdec_session *s){(void)s;aborts++;}
-__attribute__((unused)) static void amvdec_flush_lmem_tail(struct amvdec_session *s){(void)s;lmem_flushes++;}
+__attribute__((unused)) static int amvdec_flush_lmem_tail(struct amvdec_session *s){(void)s;lmem_flushes++;return lmem_result;}
 static void amvdec_flush_capture_buffers(struct amvdec_session *s){(void)s;flushes++;}
 """.replace("CODEC", "codec_" + codec)
                 body += source[start:end]
                 extra = ""
                 if codec == "mpeg4":
-                    extra = "assert(lmem_flushes==4);f.pixfmt=V4L2_PIX_FMT_H263;state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(lmem_flushes==4&&flushes==5&&!state.draining);"
+                    extra = "assert(lmem_flushes==4);f.pixfmt=V4L2_PIX_FMT_H263;state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(lmem_flushes==4&&flushes==5&&!state.draining);f.pixfmt=0;lmem_result=-ETIMEDOUT;state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(aborts==2&&flushes==5&&!state.draining);"
                 elif codec == "vc1":
-                    extra = "assert(lmem_flushes==4);"
+                    extra = "assert(lmem_flushes==4);lmem_result=-ETIMEDOUT;state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(aborts==2&&flushes==4&&!state.draining);"
                 body += r"""
 int main(void){struct format f={0};struct amvdec_session s={.fmt_out=&f};struct work_struct w={0};state.sess=&s;state.drain_jiffies=100;state.draining=true;now=200;DRAIN(&w);assert(flushes==1 && !aborts && !state.draining);state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(now==300 && flushes==2 && !aborts);state.drain_jiffies=0;state.draining=true;s.irq_active=true;finish_irq=400;DRAIN(&w);assert(now==500 && flushes==3 && !aborts);state.drain_jiffies=0;state.draining=true;s.last_irq_jiffies=now;continuous=1;DRAIN(&w);assert(aborts==1 && flushes==3 && !state.draining);continuous=0;s.esparser_queued_bufs=2;state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(aborts==1 && flushes==4 && !state.draining);EXTRA return 0;}
 """.replace("EXTRA", extra).replace("DRAIN", "codec_" + codec + "_drain_work")
@@ -144,6 +149,7 @@ int main(void){struct format f={0};struct amvdec_session s={.fmt_out=&f};struct 
 typedef uint8_t u8;typedef uint32_t u32;
 #define V4L2_DEC_CMD_STOP 1
 #define V4L2_DEC_CMD_START 2
+#define READ_ONCE(x) (x)
 #define WRITE_ONCE(x,v) ((x)=(v))
 #define container_of(p,t,m) (&session)
 #define dev_dbg(...) ((void)0)
@@ -159,27 +165,38 @@ struct amvdec_codec_ops {
 struct format {struct amvdec_codec_ops *codec_ops;};
 struct core {struct device *dev;};
 struct amvdec_session {
-    struct format *fmt_out;struct core *core;void *m2m_ctx;
-    int streamon_out,streamon_cap,should_stop,esparser_queue_work;bool stop_requested;
+    struct format *fmt_out;struct core *core;void *m2m_ctx,*priv;
+    int streamon_out,streamon_cap,should_stop,esparser_queue_work;u32 session_generation;bool stop_requested;
     pthread_mutex_t lock;
 };
 static struct amvdec_session session;
-static int aborted,waited,result,queued,blocked,custom_calls,resumed;
+static int dst_vq;
+static int aborted,waited,result,queued,blocked,custom_calls,resumed,cleared_last,restarted;
 static pthread_barrier_t submitting;
-static bool last_input_submitted=true;
+static bool last_input_submitted=true;static int race;
 static void mutex_lock(pthread_mutex_t *p){assert(!pthread_mutex_lock(p));}
 static void mutex_unlock(pthread_mutex_t *p){assert(!pthread_mutex_unlock(p));}
 static void *submit_last_input(void *p){struct amvdec_session *s=p;mutex_lock(&s->lock);last_input_submitted=false;pthread_barrier_wait(&submitting);usleep(20000);last_input_submitted=true;mutex_unlock(&s->lock);return 0;}
 static void schedule_work(int *w){(void)w;assert(!session.stop_requested&&!session.should_stop);resumed++;}
 static int v4l2_m2m_ioctl_try_decoder_cmd(struct file *f,void *h,struct v4l2_decoder_cmd *c) {(void)f;(void)h;(void)c;return 0;}
 static void v4l2_m2m_clear_state(void *c) {(void)c;}
+static bool v4l2_m2m_has_stopped(void *c) {(void)c;return session.should_stop || session.stop_requested;}
+static void vdec_restart_legacy_decoder(struct amvdec_session *s) {assert(pthread_mutex_trylock(&s->lock)==EBUSY);restarted++;}
+static void *v4l2_m2m_get_dst_vq(void *c) {(void)c;return &dst_vq;}
+static void vb2_clear_last_buffer_dequeued(void *q) {assert(q==&dst_vq);cleared_last++;}
 static void v4l2_m2m_mark_stopped(void *c) {(void)c;}
 static int v4l2_m2m_num_src_bufs_ready(void *c) {(void)c;return queued;}
-static void esparser_queue_all(struct amvdec_session *s) {assert(!s->should_stop);assert(!s->stop_requested);if(!blocked)queued=0;}
+static void esparser_queue_all(struct amvdec_session *s) {assert(!s->should_stop);assert(!s->stop_requested);if(!blocked)queued=0;if(race>=2){mutex_lock(&s->lock);s->priv=0;s->streamon_out=s->streamon_cap=0;if(race==3){s->session_generation++;s->streamon_out=s->streamon_cap=1;s->priv=(void*)2;}mutex_unlock(&s->lock);}}
 static void msleep(int ms) {(void)ms;}
-static int vdec_wait_inactive(struct amvdec_session *s) {(void)s;waited++;return 0;}
+static int vdec_wait_inactive(struct amvdec_session *s) {(void)s;waited++;if(race==1){pthread_barrier_wait(&submitting);pthread_barrier_wait(&submitting);}return 0;}
 static void amvdec_abort(struct amvdec_session *s) {(void)s;aborted++;}
-static void custom_drain(struct amvdec_session *s) {assert(s->stop_requested && !queued);custom_calls++;}
+static void custom_drain(struct amvdec_session *s) {assert(s->stop_requested && !queued);if(race)assert(s->priv);assert(pthread_mutex_trylock(&s->lock)==EBUSY);custom_calls++;}
+static void *concurrent_streamoff(void *unused){
+ (void)unused;pthread_barrier_wait(&submitting);
+ assert(pthread_mutex_trylock(&session.lock)==EBUSY);
+ pthread_barrier_wait(&submitting);
+ mutex_lock(&session.lock);session.priv=0;session.streamon_out=session.streamon_cap=0;mutex_unlock(&session.lock);return 0;
+}
 static const u8 *sequence(struct amvdec_session *s,u32 *len) {(void)s;static const u8 eos[4];*len=4;return eos;}
 static int esparser_queue_eos(struct core *c,const u8 *data,u32 len) {(void)c;(void)data;assert(len==4&&last_input_submitted);return result;}
 """
@@ -208,7 +225,19 @@ int main(void) {
     queued=2;blocked=1;cmd.cmd=V4L2_DEC_CMD_STOP;
     assert(vdec_decoder_cmd(&f,0,&cmd)==-ETIMEDOUT);
     assert(custom_calls==1 && aborted==2);
-    assert(resumed==2);
+    assert(resumed==2 && cleared_last==2 && restarted==2);
+    race=1;blocked=0;queued=0;session.stop_requested=false;session.should_stop=0;session.priv=(void*)1;
+    pthread_t canceller;assert(!pthread_create(&canceller,0,concurrent_streamoff,0));
+    assert(!vdec_decoder_cmd(&f,0,&cmd));assert(!pthread_join(canceller,0));
+    assert(custom_calls==2&&!session.priv);
+    /* STREAMOFF may finish while STOP feeds: the final lifetime check must win. */
+    race=2;queued=2;session.streamon_out=session.streamon_cap=1;
+    session.stop_requested=false;session.should_stop=0;session.priv=(void*)1;
+    assert(!vdec_decoder_cmd(&f,0,&cmd)&&custom_calls==2&&!session.priv);
+    race=3;queued=2;session.streamon_out=session.streamon_cap=1;
+    session.stop_requested=false;session.should_stop=0;session.priv=(void*)1;
+    assert(!vdec_decoder_cmd(&f,0,&cmd)&&custom_calls==2&&session.priv==(void*)2);
+    assert(!session.stop_requested);
     assert(!pthread_mutex_destroy(&session.lock));assert(!pthread_barrier_destroy(&submitting));
     return 0;
 }
@@ -278,11 +307,12 @@ int main(void){struct ctx ctx={0};struct core core={0};struct amvdec_session s={
 
     def test_flush_lmem_tail_ordering_and_sync(self):
         source = (ROOT / "vdec/vdec_helpers.c").read_text()
-        start = source.index("void amvdec_flush_lmem_tail(")
+        start = source.index("int amvdec_flush_lmem_tail(")
         end = source.index("EXPORT_SYMBOL_GPL(amvdec_flush_lmem_tail)", start)
         body = (
             r"""
 #include <assert.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -303,13 +333,14 @@ static u32 lmem[1024];
 static u32 mps_history[8];
 static unsigned int mps_count, done_count;
 static u32 done_slots[4], done_offsets[4];
-static u32 mc_polls;
+static u32 mc_polls, busy_reg;
 #define dev_warn(...) ((void)0)
 #define read_poll_timeout(op, val, cond, sleep_us, timeout_us, sleep_before, args...) \
     ({ (void)(sleep_us); (void)(timeout_us); (void)(sleep_before); \
        int _tries = 0; do { (val) = op(args); } while (!(cond) && ++_tries < 4); })
 static u32 amvdec_read_dos(struct amvdec_core *c, u32 r) {
     (void)c;
+    if (busy_reg && r == busy_reg) return r == MC_STATUS0 ? 1 : 0x80000003u;
     if (r == MCW_DBLK_WRRSP_CNT && mc_polls < 2) { mc_polls++; return 0x80000003u; }
     if (r == MCW_DBLK_WRRSP_CNT) return 0x80000000u;
     if (r == MDB_DATA_REG) return lmem[regs[MDB_ADDR_REG / 4]];
@@ -331,12 +362,13 @@ static void amvdec_dst_buf_done_idx(struct amvdec_session *s, u32 idx, u32 off, 
     done_count++;
 }
 """
+            + 'static void amvdec_dst_buf_done_tail(struct amvdec_session *s,u32 slot,bool b){(void)b;amvdec_dst_buf_done_idx(s,slot,-1,V4L2_FIELD_NONE); }\n'
             + source[start:end]
             + r"""
 static void reset_sim(void) {
     memset(regs, 0, sizeof(regs));
     memset(lmem, 0, sizeof(lmem));
-    mps_count = done_count = mc_polls = 0;
+    mps_count = done_count = mc_polls = busy_reg = 0;
 }
 int main(void) {
     struct device dev = {0};
@@ -357,28 +389,30 @@ int main(void) {
     assert(mc_polls == 2 && done_count == 2);
     assert(done_slots[0] == 0 && done_slots[1] == 1);
     assert(done_offsets[0] == (u32)-1 && done_offsets[1] == (u32)-1);
-    assert(lmem[0x52] == 0 && lmem[0x53] == 0x3 && lmem[0x54] == 0);
-    assert(lmem[0x55] == 0xff && lmem[0x56] == 0xff && lmem[0x57] == 0xff);
-    assert(regs[AV_SCRATCH_8 / 4] == 0 && mps_count == 2 && mps_history[0] == 0 && mps_history[1] == 1);
-
-    done_count = 0;
-    amvdec_flush_lmem_tail(&s);
-    assert(done_count == 0 && lmem[0x53] == 0);
+    assert(regs[MDB_CTRL / 4] == 0 && regs[AV_SCRATCH_8 / 4] == 0);
+    assert(mps_count == 2 && mps_history[0] == 0 && mps_history[1] == 1);
 
     reset_sim();
     lmem[0x52] = 3; lmem[0x53] = 0x5; lmem[0x55] = 2; lmem[0x56] = 0; lmem[0x57] = 1;
     amvdec_flush_lmem_tail(&s);
-    assert(done_count == 2 && done_slots[0] == 2 && done_slots[1] == 0 && lmem[0x53] == 0x5);
+    assert(done_count == 2 && done_slots[0] == 2 && done_slots[1] == 0);
 
     reset_sim();
     lmem[0x52] = 0; lmem[0x53] = 0x1; lmem[0x55] = 0xff; lmem[0x56] = 0; lmem[0x57] = 0xff;
     amvdec_flush_lmem_tail(&s);
-    assert(done_count == 1 && done_slots[0] == 0 && lmem[0x53] == 0x1);
+    assert(done_count == 1 && done_slots[0] == 0);
 
     reset_sim();
     lmem[0x55] = 0xff; lmem[0x56] = 0xff; lmem[0x57] = 0xff;
     amvdec_flush_lmem_tail(&s);
-    assert(done_count == 0 && lmem[0x53] == 0);
+    assert(done_count == 0);
+    const u32 failures[] = { MC_STATUS0, MCW_DBLK_WRRSP_CNT };
+    for (unsigned int i = 0; i < ARRAY_SIZE(failures); i++) {
+        reset_sim();busy_reg = failures[i];
+        lmem[0x52] = 2;lmem[0x56] = 1;lmem[0x57] = 0;
+        assert(amvdec_flush_lmem_tail(&s) == -ETIMEDOUT);
+        assert(!done_count && !mps_count && !regs[MDB_CTRL / 4]);
+    }
     return 0;
 }
 """

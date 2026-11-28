@@ -145,6 +145,9 @@ static int vdec_1_stop(struct amvdec_session *sess)
 	u32 val;
 	int ret;
 
+	if (sess->priv && codec_ops->quiesce)
+		codec_ops->quiesce(sess);
+
 	amvdec_write_dos(core, MPSR, 0);
 	amvdec_write_dos(core, CPSR, 0);
 	amvdec_write_dos(core, ASSIST_MBOX1_MASK, 0);

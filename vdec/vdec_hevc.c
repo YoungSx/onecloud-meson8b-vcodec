@@ -123,6 +123,9 @@ static int vdec_hevc_stop(struct amvdec_session *sess)
 	struct amvdec_core *core = sess->core;
 	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
 
+	if (sess->priv && codec_ops->quiesce)
+		codec_ops->quiesce(sess);
+
 	/* Disable interrupt */
 	amvdec_write_dos(core, HEVC_ASSIST_MBOX1_MASK, 0);
 	/* Disable firmware processor */

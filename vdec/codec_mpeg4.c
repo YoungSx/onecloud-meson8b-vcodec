@@ -109,6 +109,13 @@ static void codec_mpeg4_recycle(struct amvdec_core *core, u32 buf_idx)
 	amvdec_write_dos(core, MREG_BUFFERIN, ~(1 << buf_idx));
 }
 
+static void codec_mpeg4_quiesce(struct amvdec_session *sess)
+{
+	struct codec_mpeg4 *mpeg4 = sess->priv;
+
+	cancel_delayed_work_sync(&mpeg4->drain_work);
+}
+
 static void codec_mpeg4_drain_work(struct work_struct *work);
 
 static int codec_mpeg4_start(struct amvdec_session *sess)
@@ -202,6 +209,8 @@ static void codec_mpeg4_resume(struct amvdec_session *sess)
 		amvdec_read_dos(core, DOS_SW_RESET0);
 		amvdec_read_dos(core, DOS_SW_RESET0);
 		amvdec_read_dos(core, DOS_SW_RESET0);
+		amvdec_write_dos(core, MREG_BUFFERIN, 0);
+		amvdec_write_dos(core, MREG_BUFFEROUT, 0);
 		amvdec_write_dos(core, MPSR, 1);
 	}
 }
@@ -239,8 +248,11 @@ static void codec_mpeg4_drain_work(struct work_struct *work)
 		amvdec_abort(sess);
 		return;
 	}
-	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263)
-		amvdec_flush_lmem_tail(sess);
+	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263 &&
+	    amvdec_flush_lmem_tail(sess)) {
+		amvdec_abort(sess);
+		return;
+	}
 	amvdec_flush_capture_buffers(sess);
 }
 
@@ -267,8 +279,6 @@ static int codec_mpeg4_stop(struct amvdec_session *sess)
 {
 	struct codec_mpeg4 *mpeg4 = sess->priv;
 	struct amvdec_core *core = sess->core;
-
-	cancel_delayed_work_sync(&mpeg4->drain_work);
 
 	if (mpeg4->workspace_vaddr)
 		dma_free_coherent(core->dev, codec_mpeg4_workspace_size(core),
@@ -322,6 +332,7 @@ static irqreturn_t codec_mpeg4_isr(struct amvdec_session *sess)
 struct amvdec_codec_ops codec_mpeg4_ops = {
 	.start = codec_mpeg4_start,
 	.stop = codec_mpeg4_stop,
+	.quiesce = codec_mpeg4_quiesce,
 	.isr = codec_mpeg4_isr,
 	.threaded_isr = codec_mpeg4_threaded_isr,
 	.can_recycle = codec_mpeg4_can_recycle,

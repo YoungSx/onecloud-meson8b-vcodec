@@ -70,6 +70,7 @@ struct amvdec_geometry {
 };
 
 struct amvdec_picture {
+	struct amvdec_picture *next;
 	u64 timestamp;
 	struct v4l2_timecode timecode;
 	u32 flags;
@@ -217,7 +218,8 @@ struct amvdec_ops {
  * struct amvdec_codec_ops - codec operations
  *
  * @start: mandatory call when the codec needs to initialize
- * @stop: mandatory call when the codec needs to stop
+ * @quiesce: optional call to join asynchronous codec work before hardware stop
+ * @stop: mandatory resource cleanup after hardware stop
  * @load_extended_firmware: optional call to load additional firmware bits
  * @num_pending_bufs: optional call to get the number of dst buffers on hold
  * @hold_capture_buf: optional call to keep a requeued buffer still used as a
@@ -225,6 +227,8 @@ struct amvdec_ops {
  * @capture_queued: optional call after a CAPTURE buffer was queued, or with a
  *		    frame pool after waiting pictures were delivered
  * @inspect_input: optional AU preparation and metadata inspection at its VIFIFO offset
+ * @owns_timestamps: codec tracks input timestamps and completion accounting itself
+ * @picture_done: optional pool completion handler for codec-specific display events
  * @can_recycle: optional call to know if the codec is ready to recycle
  *		 a dst buffer
  * @recycle: optional call to tell the codec to recycle a dst buffer. Must go
@@ -239,6 +243,7 @@ struct amvdec_ops {
 struct amvdec_codec_ops {
 	int (*start)(struct amvdec_session *sess);
 	int (*stop)(struct amvdec_session *sess);
+	void (*quiesce)(struct amvdec_session *sess);
 	int (*load_extended_firmware)(struct amvdec_session *sess,
 				      const u8 *data, u32 len);
 	u32 (*num_pending_bufs)(struct amvdec_session *sess);
@@ -247,6 +252,9 @@ struct amvdec_codec_ops {
 	void (*capture_queued)(struct amvdec_session *sess);
 	int (*inspect_input)(struct amvdec_session *sess, struct vb2_buffer *vb, u32 offset);
 	bool firmware_eos;
+	bool owns_timestamps;
+	void (*picture_done)(struct amvdec_session *sess, u32 slot, u32 offset, u32 field);
+	void (*tail_done)(struct amvdec_session *sess, u32 slot, bool nonreference);
 	int (*can_recycle)(struct amvdec_core *core);
 	void (*recycle)(struct amvdec_core *core, u32 buf_idx);
 	void (*drain)(struct amvdec_session *sess);
@@ -366,6 +374,7 @@ struct amvdec_session {
 
 	unsigned int streamon_cap, streamon_out;
 	unsigned int sequence_cap, sequence_out;
+	u32 session_generation;
 	unsigned int should_stop;
 	bool stop_requested;
 	unsigned int keyframe_found;

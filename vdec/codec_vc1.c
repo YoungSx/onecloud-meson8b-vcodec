@@ -15,6 +15,7 @@
 #include "vdec_helpers.h"
 #include "vdec-input.h"
 #include "wmv3-header.h"
+#include "vc1-header.h"
 
 /*
  * The ucode addresses its workspace at DCAC_BUFF_START_ADDR and
@@ -47,6 +48,15 @@
 
 #define VC1_NUM_BUFFERS		4
 
+struct vc1_frame {
+	struct list_head input;
+	struct list_head done;
+	struct amvdec_picture picture;
+	struct amvdec_picture *last;
+	u32 offset, slot, field, events;
+	bool complete, closed, nonreference;
+};
+
 struct codec_vc1 {
 	/* Buffer for the VC1 decoder's state */
 	void	  *workspace_vaddr;
@@ -57,24 +67,177 @@ struct codec_vc1 {
 	u64 drain_jiffies;
 	bool draining;
 	bool sequence_seen;
+	struct vc1_sequence sequence;
+	/* Serializes input groups with IRQ completion and drain. */
+	struct mutex lock;
+	struct list_head inputs;
+	struct list_head completed;
+	struct vc1_frame *input_tail;
+	u32 pending;
+	u8 wmv3_flags;
+
 };
+
+/* Only a closed input group has all timestamps of its skipped P-pictures. */
+static void codec_vc1_publish(struct amvdec_session *sess)
+{
+	struct codec_vc1 *vc1 = sess->priv;
+
+	while (!list_empty(&vc1->completed)) {
+		struct vc1_frame *frame = list_first_entry(&vc1->completed,
+							 struct vc1_frame, done);
+		struct amvdec_picture *event;
+
+		if (!frame->closed)
+			break;
+		for (event = &frame->picture; event; event = event->next)
+			event->field = frame->field;
+		atomic_sub(frame->events, &sess->esparser_queued_bufs);
+		amvdec_pool_queue_picture(sess, frame->slot, &frame->picture);
+		frame->picture.next = NULL;
+		list_del(&frame->done);
+		list_del(&frame->input);
+		if (vc1->input_tail == frame)
+			vc1->input_tail = NULL;
+		kfree(frame);
+	}
+}
+
+static void codec_vc1_forget_inputs(struct codec_vc1 *vc1)
+{
+	struct vc1_frame *frame, *next;
+
+	list_for_each_entry_safe(frame, next, &vc1->inputs, input) {
+		amvdec_picture_free_repeats(&frame->picture);
+		list_del(&frame->input);
+		kfree(frame);
+	}
+	INIT_LIST_HEAD(&vc1->completed);
+	vc1->input_tail = NULL;
+	vc1->pending = 0;
+}
 
 static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffer *vb,
 				   u32 offset)
 {
 	struct codec_vc1 *vc1 = sess->priv;
-	int size;
+	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+	struct amvdec_picture *event;
+	struct vc1_frame *frame = NULL;
+	bool skipped = false, nonreference = false;
+	int ret;
 
-	(void)offset;
-	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_L)
-		return 0;
-	size = wmv3_prepare_packet(amvdec_input_data(vb), amvdec_input_size(vb),
-				   amvdec_input_capacity(vb), sess->width, sess->height,
-				   &vc1->sequence_seen);
-	if (size < 0)
-		return size;
-	amvdec_input_set_size(vb, size);
+	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L) {
+		bool first = !vc1->sequence_seen;
+		u8 *data = amvdec_input_data(vb);
+		u8 type;
+
+		ret = wmv3_prepare_packet(amvdec_input_data(vb), amvdec_input_size(vb),
+					  amvdec_input_capacity(vb), sess->width, sess->height,
+					  &vc1->sequence_seen);
+		if (ret < 0)
+			return ret;
+		amvdec_input_set_size(vb, ret);
+		if (first)
+			vc1->wmv3_flags = data[29];
+		type = data[first ? 52 : 22];
+		type <<= 2 + !!(vc1->wmv3_flags & 2) + !!(vc1->wmv3_flags & 0x80);
+		nonreference = (vc1->wmv3_flags & 0x70) && !(type & 0xc0);
+	} else {
+		ret = vc1_input_picture(&vc1->sequence, amvdec_input_data(vb),
+					amvdec_input_size(vb), &skipped);
+		if (ret)
+			return ret;
+		nonreference = vc1->sequence.nonreference;
+	}
+
+	if (skipped) {
+		event = kzalloc(sizeof(*event), GFP_KERNEL);
+		if (!event)
+			return -ENOMEM;
+	} else {
+		frame = kzalloc(sizeof(*frame), GFP_KERNEL);
+		if (!frame)
+			return -ENOMEM;
+		event = &frame->picture;
+		frame->last = event;
+		frame->events = 1;
+		frame->offset = offset;
+		frame->nonreference = nonreference;
+	}
+	event->timestamp = vb->timestamp;
+	event->timecode = vbuf->timecode;
+	event->flags = vbuf->flags;
+
+	mutex_lock(&vc1->lock);
+	if (skipped) {
+		if (!vc1->input_tail || vc1->input_tail->closed) {
+			mutex_unlock(&vc1->lock);
+			kfree(event);
+			return -EINVAL;
+		}
+		vc1->input_tail->last->next = event;
+		vc1->input_tail->last = event;
+		vc1->input_tail->events++;
+	} else {
+		if (nonreference) {
+			frame->closed = true;
+		} else {
+			if (vc1->input_tail)
+				vc1->input_tail->closed = true;
+			vc1->input_tail = frame;
+		}
+		list_add_tail(&frame->input, &vc1->inputs);
+		vc1->pending++;
+		codec_vc1_publish(sess);
+	}
+	mutex_unlock(&vc1->lock);
 	return 0;
+}
+
+/* Firmware reports distinct pictures; skipped inputs retain that picture's slot. */
+static void codec_vc1_finish_picture(struct amvdec_session *sess, u32 slot,
+				     u32 offset, u32 field, int tail_type)
+{
+	struct codec_vc1 *vc1 = sess->priv;
+	struct vc1_frame *frame, *match = NULL;
+
+	mutex_lock(&vc1->lock);
+	list_for_each_entry(frame, &vc1->completed, done) {
+		if (frame->slot == slot)
+			goto unlock;
+	}
+	list_for_each_entry(frame, &vc1->inputs, input) {
+		if (frame->complete ||
+		    (tail_type >= 0 && frame->nonreference != !!tail_type))
+			continue;
+		if (!match)
+			match = frame;
+		if (offset == (u32)-1 || (s32)(frame->offset - offset) > 0)
+			break;
+		match = frame;
+	}
+	if (!match)
+		goto unlock;
+	match->slot = slot;
+	match->field = field;
+	match->complete = true;
+	vc1->pending--;
+	list_add_tail(&match->done, &vc1->completed);
+	codec_vc1_publish(sess);
+unlock:
+	mutex_unlock(&vc1->lock);
+}
+
+static void codec_vc1_picture_done(struct amvdec_session *sess, u32 slot,
+				   u32 offset, u32 field)
+{
+	codec_vc1_finish_picture(sess, slot, offset, field, -1);
+}
+
+static void codec_vc1_tail_done(struct amvdec_session *sess, u32 slot, bool nonreference)
+{
+	codec_vc1_finish_picture(sess, slot, -1, V4L2_FIELD_NONE, nonreference);
 }
 
 /* End of sequence; trailing slots are flushed from LMEM once idle. */
@@ -90,6 +253,13 @@ static int codec_vc1_can_recycle(struct amvdec_core *core)
 static void codec_vc1_recycle(struct amvdec_core *core, u32 buf_idx)
 {
 	amvdec_write_dos(core, VC1_BUFFERIN, ~(1 << buf_idx));
+}
+
+static void codec_vc1_quiesce(struct amvdec_session *sess)
+{
+	struct codec_vc1 *vc1 = sess->priv;
+
+	cancel_delayed_work_sync(&vc1->drain_work);
 }
 
 static void codec_vc1_drain_work(struct work_struct *work);
@@ -115,6 +285,9 @@ static int codec_vc1_start(struct amvdec_session *sess)
 	if (!vc1)
 		return -ENOMEM;
 
+	mutex_init(&vc1->lock);
+	INIT_LIST_HEAD(&vc1->inputs);
+	INIT_LIST_HEAD(&vc1->completed);
 	vc1->workspace_vaddr = dma_alloc_coherent(core->dev, SIZE_WORKSPACE,
 						  &vc1->workspace_paddr,
 						  GFP_KERNEL);
@@ -144,6 +317,7 @@ static int codec_vc1_start(struct amvdec_session *sess)
 	return 0;
 
 free_vc1:
+	mutex_destroy(&vc1->lock);
 	kfree(vc1);
 
 	return ret;
@@ -159,6 +333,9 @@ static void codec_vc1_resume(struct amvdec_session *sess)
 	struct amvdec_core *core = sess->core;
 	struct codec_vc1 *vc1 = sess->priv;
 
+	mutex_lock(&vc1->lock);
+	codec_vc1_forget_inputs(vc1);
+	mutex_unlock(&vc1->lock);
 	if (amvdec_set_canvases(sess, (u32[]){ AV_SCRATCH_0, 0 },
 				(u32[]){ VC1_NUM_BUFFERS, 0 })) {
 		amvdec_abort(sess);
@@ -180,6 +357,8 @@ static void codec_vc1_resume(struct amvdec_session *sess)
 		amvdec_read_dos(core, DOS_SW_RESET0);
 		amvdec_read_dos(core, DOS_SW_RESET0);
 		amvdec_read_dos(core, DOS_SW_RESET0);
+		amvdec_write_dos(core, VC1_BUFFERIN, 0);
+		amvdec_write_dos(core, VC1_BUFFEROUT, 0);
 		amvdec_write_dos(core, MPSR, 1);
 	}
 }
@@ -198,7 +377,7 @@ static void codec_vc1_drain_work(struct work_struct *work)
 	bool irq_quiet = false;
 
 	while (polls++ < max_polls) {
-		int in_flight = atomic_read(&sess->esparser_queued_bufs);
+		u32 in_flight = READ_ONCE(vc1->pending);
 		u64 quiet_after = max_t(u64, READ_ONCE(sess->last_irq_jiffies),
 					vc1->drain_jiffies);
 
@@ -217,7 +396,10 @@ static void codec_vc1_drain_work(struct work_struct *work)
 		amvdec_abort(sess);
 		return;
 	}
-	amvdec_flush_lmem_tail(sess);
+	if (amvdec_flush_lmem_tail(sess)) {
+		amvdec_abort(sess);
+		return;
+	}
 	amvdec_flush_capture_buffers(sess);
 }
 
@@ -228,6 +410,11 @@ static void codec_vc1_drain(struct amvdec_session *sess)
 	if (vc1->draining)
 		return;
 
+	mutex_lock(&vc1->lock);
+	if (vc1->input_tail)
+		vc1->input_tail->closed = true;
+	codec_vc1_publish(sess);
+	mutex_unlock(&vc1->lock);
 	/* VC1 end-of-sequence */
 	if (esparser_queue_eos(sess->core, eos_sequence, sizeof(eos_sequence))) {
 		amvdec_abort(sess);
@@ -244,8 +431,10 @@ static int codec_vc1_stop(struct amvdec_session *sess)
 	struct codec_vc1 *vc1 = sess->priv;
 	struct amvdec_core *core = sess->core;
 
-	cancel_delayed_work_sync(&vc1->drain_work);
-
+	mutex_lock(&vc1->lock);
+	codec_vc1_forget_inputs(vc1);
+	mutex_unlock(&vc1->lock);
+	mutex_destroy(&vc1->lock);
 	if (vc1->workspace_vaddr)
 		dma_free_coherent(core->dev, SIZE_WORKSPACE,
 				  vc1->workspace_vaddr,
@@ -276,11 +465,7 @@ static irqreturn_t codec_vc1_threaded_isr(struct amvdec_session *sess)
 	}
 	buffer_index--;
 	offset = amvdec_read_dos(core, VC1_OFFSET_REG);
-	/*
-	 * V4L2 stateful decoders emit one CAPTURE buffer per decoded picture;
-	 * firmware VC1_REPEAT_COUNT (RPTFRM pulldown metadata) does not create
-	 * duplicate pixel frames.
-	 */
+	/* Repeat metadata does not replace the timestamps of explicit skipped inputs. */
 	repeat_count = amvdec_read_dos(core, VC1_REPEAT_COUNT);
 	dev_dbg(core->dev, "vc1 buffer %u type %u repeat %u\n",
 		buffer_index, (reg >> 3) & 7, repeat_count);
@@ -305,6 +490,7 @@ static irqreturn_t codec_vc1_isr(struct amvdec_session *sess)
 struct amvdec_codec_ops codec_vc1_ops = {
 	.start = codec_vc1_start,
 	.stop = codec_vc1_stop,
+	.quiesce = codec_vc1_quiesce,
 	.isr = codec_vc1_isr,
 	.threaded_isr = codec_vc1_threaded_isr,
 	.can_recycle = codec_vc1_can_recycle,
@@ -312,4 +498,7 @@ struct amvdec_codec_ops codec_vc1_ops = {
 	.drain = codec_vc1_drain,
 	.resume = codec_vc1_resume,
 	.inspect_input = codec_vc1_inspect_input,
+	.owns_timestamps = true,
+	.picture_done = codec_vc1_picture_done,
+	.tail_done = codec_vc1_tail_done,
 };

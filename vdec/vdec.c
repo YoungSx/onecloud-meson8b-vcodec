@@ -526,6 +526,7 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 	}
 	enable_irq(core->vdec_irq);
 
+	sess->session_generation++;
 	sess->sequence_cap = 0;
 	sess->sequence_out = 0;
 	if (vdec_codec_needs_recycle(sess)) {
@@ -633,11 +634,13 @@ static void vdec_stop_streaming_locked(struct vb2_queue *q)
 	    (sess->status == STATUS_NEEDS_RESUME &&
 	     (!sess->streamon_out || !sess->streamon_cap))) {
 		disable_irq(core->vdec_irq);
-		if (vdec_codec_needs_recycle(sess))
-			kthread_stop(sess->recycle_thread);
-		/* No delivery may run into the codec being stopped. */
+		/* Drain work can queue delivery; stop its producers before consumers. */
+		if (sess->priv && codec_ops->quiesce)
+			codec_ops->quiesce(sess);
 		if (amvdec_has_pool(sess))
 			cancel_work_sync(&sess->pool.work);
+		if (vdec_codec_needs_recycle(sess))
+			kthread_stop(sess->recycle_thread);
 
 		vdec_poweroff(sess);
 		WRITE_ONCE(core->cur_sess, NULL);
@@ -735,6 +738,45 @@ static const struct vb2_ops vdec_vb2_ops = {
 	.wait_prepare = vb2_ops_wait_prepare,
 	.wait_finish = vb2_ops_wait_finish,
 };
+
+/*
+ * Legacy AMRISC decoders keep trailing slot state in LMEM across EOS; reset
+ * the processor and recycle queue before DEC_CMD_START begins a new segment.
+ */
+static void vdec_restart_legacy_decoder(struct amvdec_session *sess)
+{
+	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
+	struct amvdec_core *core = sess->core;
+	unsigned long flags;
+
+	if (core->platform->revision != VDEC_REVISION_MESON8B ||
+	    codec_ops->firmware_eos || !codec_ops->drain ||
+	    !codec_ops->resume || sess->status != STATUS_RUNNING ||
+	    (sess->fmt_out->pixfmt != V4L2_PIX_FMT_MPEG4 &&
+	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_G &&
+	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_L))
+		return;
+
+	if (vdec_codec_needs_recycle(sess)) {
+		WRITE_ONCE(sess->recycle_paused, true);
+		mutex_lock(&sess->bufs_recycle_lock);
+		vdec_reset_bufs_recycle(sess);
+		mutex_unlock(&sess->bufs_recycle_lock);
+	}
+	disable_irq(core->vdec_irq);
+	if (codec_ops->quiesce)
+		codec_ops->quiesce(sess);
+	if (amvdec_has_pool(sess))
+		cancel_work_sync(&sess->pool.work);
+	spin_lock_irqsave(&sess->ts_spinlock, flags);
+	vdec_reset_timestamps(sess);
+	spin_unlock_irqrestore(&sess->ts_spinlock, flags);
+	atomic_set(&sess->esparser_queued_bufs, 0);
+	vdec_free_canvas(sess);
+	codec_ops->resume(sess);
+	enable_irq(core->vdec_irq);
+	WRITE_ONCE(sess->recycle_paused, false);
+}
 
 static int
 vdec_querycap(struct file *file, void *fh, struct v4l2_capability *cap)
@@ -1107,26 +1149,41 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 		container_of(file->private_data, struct amvdec_session, fh);
 	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
 	struct device *dev = sess->core->dev;
+	u32 generation;
 	int ret;
 
 	ret = v4l2_m2m_ioctl_try_decoder_cmd(file, fh, cmd);
 	if (ret)
 		return ret;
 
+	mutex_lock(&sess->lock);
 	if (!(sess->streamon_out & sess->streamon_cap))
-		return 0;
+		goto unlock;
 
 	if (cmd->cmd == V4L2_DEC_CMD_START) {
+		struct vb2_queue *dst_vq = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
+		bool stopped = v4l2_m2m_has_stopped(sess->m2m_ctx) ||
+			       READ_ONCE(sess->stop_requested) ||
+			       sess->should_stop;
+
 		v4l2_m2m_clear_state(sess->m2m_ctx);
+		vb2_clear_last_buffer_dequeued(dst_vq);
 		sess->should_stop = 0;
 		WRITE_ONCE(sess->stop_requested, false);
+		if (stopped)
+			vdec_restart_legacy_decoder(sess);
 		schedule_work(&sess->esparser_queue_work);
-		return 0;
+		goto unlock;
 	}
 
 	/* Should not happen */
-	if (cmd->cmd != V4L2_DEC_CMD_STOP)
-		return -EINVAL;
+	if (cmd->cmd != V4L2_DEC_CMD_STOP) {
+		ret = -EINVAL;
+		goto unlock;
+	}
+	generation = sess->session_generation;
+	/* Feeding takes this same queue lock; recheck lifetime after feeding. */
+	mutex_unlock(&sess->lock);
 
 	dev_dbg(dev, "Received V4L2_DEC_CMD_STOP\n");
 	/* A terminator must follow every OUTPUT buffer, for every codec. */
@@ -1139,14 +1196,21 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 				msleep(10);
 		}
 		if (v4l2_m2m_num_src_bufs_ready(sess->m2m_ctx)) {
-			amvdec_abort(sess);
-			return -ETIMEDOUT;
+			mutex_lock(&sess->lock);
+			if ((sess->streamon_out & sess->streamon_cap) &&
+			    generation == sess->session_generation) {
+				amvdec_abort(sess);
+				ret = -ETIMEDOUT;
+			}
+			goto unlock;
 		}
 	}
 	/* A worker can already have removed the final OUTPUT buffer for submission. */
 	mutex_lock(&sess->lock);
+	if (!(sess->streamon_out & sess->streamon_cap) ||
+	    generation != sess->session_generation)
+		goto unlock;
 	WRITE_ONCE(sess->stop_requested, true);
-	mutex_unlock(&sess->lock);
 
 	if (!codec_ops->firmware_eos) {
 		sess->should_stop = 1;
@@ -1173,6 +1237,8 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 		}
 	}
 
+unlock:
+	mutex_unlock(&sess->lock);
 	return ret;
 }
 

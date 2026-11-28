@@ -69,6 +69,13 @@ static void codec_mpeg12_recycle(struct amvdec_core *core, u32 buf_idx)
 	amvdec_write_dos(core, MREG_BUFFERIN, buf_idx + 1);
 }
 
+static void codec_mpeg12_quiesce(struct amvdec_session *sess)
+{
+	struct codec_mpeg12 *mpeg12 = sess->priv;
+
+	cancel_delayed_work_sync(&mpeg12->drain_work);
+}
+
 static void codec_mpeg12_drain_work(struct work_struct *work);
 
 static int codec_mpeg12_start(struct amvdec_session *sess)
@@ -167,6 +174,8 @@ static void codec_mpeg12_resume(struct amvdec_session *sess)
 		amvdec_read_dos(core, DOS_SW_RESET0);
 		amvdec_read_dos(core, DOS_SW_RESET0);
 		amvdec_read_dos(core, DOS_SW_RESET0);
+		amvdec_write_dos(core, MREG_BUFFERIN, 0);
+		amvdec_write_dos(core, MREG_BUFFEROUT, 0);
 		amvdec_write_dos(core, MPSR, 1);
 	}
 }
@@ -231,8 +240,6 @@ static int codec_mpeg12_stop(struct amvdec_session *sess)
 {
 	struct codec_mpeg12 *mpeg12 = sess->priv;
 	struct amvdec_core *core = sess->core;
-
-	cancel_delayed_work_sync(&mpeg12->drain_work);
 
 	if (mpeg12->workspace_vaddr)
 		dma_free_coherent(core->dev, SIZE_WORKSPACE,
@@ -322,6 +329,7 @@ static irqreturn_t codec_mpeg12_isr(struct amvdec_session *sess)
 struct amvdec_codec_ops codec_mpeg12_ops = {
 	.start = codec_mpeg12_start,
 	.stop = codec_mpeg12_stop,
+	.quiesce = codec_mpeg12_quiesce,
 	.isr = codec_mpeg12_isr,
 	.threaded_isr = codec_mpeg12_threaded_isr,
 	.can_recycle = codec_mpeg12_can_recycle,

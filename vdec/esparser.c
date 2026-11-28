@@ -405,7 +405,8 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 		return 0;
 	}
 
-	ret = amvdec_add_ts(sess, vb->timestamp, vbuf->timecode, offset, vbuf->flags);
+	ret = codec_ops->owns_timestamps ? 0 :
+		amvdec_add_ts(sess, vb->timestamp, vbuf->timecode, offset, vbuf->flags);
 	if (ret) {
 		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 		amvdec_abort(sess);
@@ -426,7 +427,8 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 
 	if (ret <= 0) {
 		dev_warn(core->dev, "esparser: input parsing error\n");
-		amvdec_remove_ts(sess, vb->timestamp);
+		if (!codec_ops->owns_timestamps)
+			amvdec_remove_ts(sess, vb->timestamp);
 		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 		/* Consumption is uncertain after a timeout: end this session. */
 		amvdec_abort(sess);
@@ -439,7 +441,8 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 
 		ret = esparser_queue_eos(core, jpeg_tail, sizeof(jpeg_tail));
 		if (ret) {
-			amvdec_remove_ts(sess, vb->timestamp);
+			if (!codec_ops->owns_timestamps)
+				amvdec_remove_ts(sess, vb->timestamp);
 			v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 			amvdec_abort(sess);
 			return ret;

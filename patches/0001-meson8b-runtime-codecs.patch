@@ -995,7 +995,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_hevc.c
-@@ -0,0 +1,1941 @@
+@@ -0,0 +1,1945 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 Maxime Jourdan <mjourdan@baylibre.com>
@@ -1593,7 +1593,6 @@
 +	amvdec_write_dos(core, HEVC_DBLK_CFG4, wkaddr + DBLK_PARA_OFFSET);
 +	amvdec_write_dos(core, HEVC_DBLK_CFG5, wkaddr + DBLK_DATA_OFFSET);
 +
-+
 +	return 0;
 +}
 +
@@ -1607,6 +1606,13 @@
 + * just before a check still gets its full period.
 + */
 +#define HEVC_WATCHDOG_MS	5000
++
++static void codec_hevc_quiesce(struct amvdec_session *sess)
++{
++	struct codec_hevc *hevc = sess->priv;
++
++	cancel_delayed_work_sync(&hevc->watchdog);
++}
 +
 +static void codec_hevc_watchdog(struct work_struct *work)
 +{
@@ -1887,7 +1893,6 @@
 +	struct codec_hevc *hevc = sess->priv;
 +	struct amvdec_core *core = sess->core;
 +
-+	cancel_delayed_work_sync(&hevc->watchdog);
 +	mutex_lock(&hevc->lock);
 +	/* STREAMOFF discards pictures; do not requeue work after it was cancelled. */
 +	codec_hevc_forget_frames(hevc);
@@ -1897,7 +1902,6 @@
 +		dma_free_coherent(core->dev, SIZE_WORKSPACE,
 +				  hevc->workspace_vaddr,
 +				  hevc->workspace_paddr);
-+
 +
 +	mutex_unlock(&hevc->lock);
 +	mutex_destroy(&hevc->lock);
@@ -2021,7 +2025,6 @@
 +	val |= BIT(0); /* Disable compressed output. */
 +
 +	amvdec_write_dos(core, HEVC_SAO_CTRL1, val);
-+
 +
 +	val = amvdec_read_dos(core, HEVCD_IPP_AXIIF_CONFIG) & ~0x30;
 +	val = (val & ~0xf) | 0x8;
@@ -2928,6 +2931,7 @@
 +struct amvdec_codec_ops codec_hevc_ops = {
 +	.start = codec_hevc_start,
 +	.stop = codec_hevc_stop,
++	.quiesce = codec_hevc_quiesce,
 +	.isr = codec_hevc_isr,
 +	.threaded_isr = codec_hevc_threaded_isr,
 +	.num_pending_bufs = codec_hevc_num_pending_bufs,
@@ -3322,7 +3326,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_jpeg.c
-@@ -0,0 +1,584 @@
+@@ -0,0 +1,591 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Standalone JPEG picture decoder for Meson8b (S805) using VDEC_1 + PSCALE.
@@ -3653,6 +3657,13 @@
 +		amvdec_abort(sess);
 +}
 +
++static void codec_jpeg_quiesce(struct amvdec_session *sess)
++{
++	struct codec_jpeg *jpeg = sess->priv;
++
++	cancel_delayed_work_sync(&jpeg->drain_work);
++}
++
 +static void codec_jpeg_drain_work(struct work_struct *work)
 +{
 +	struct codec_jpeg *jpeg =
@@ -3751,7 +3762,6 @@
 +	struct codec_jpeg *jpeg = sess->priv;
 +	struct amvdec_core *core = sess->core;
 +
-+	cancel_delayed_work_sync(&jpeg->drain_work);
 +	if (jpeg->out_vaddr)
 +		dma_free_coherent(core->dev, jpeg->out_size,
 +				  jpeg->out_vaddr, jpeg->out_paddr);
@@ -3901,6 +3911,7 @@
 +struct amvdec_codec_ops codec_jpeg_ops = {
 +	.start = codec_jpeg_start,
 +	.stop = codec_jpeg_stop,
++	.quiesce = codec_jpeg_quiesce,
 +	.isr = codec_jpeg_isr,
 +	.threaded_isr = codec_jpeg_threaded_isr,
 +	.drain = codec_jpeg_drain,
@@ -3925,7 +3936,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_mjpeg.c
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,319 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -3988,6 +3999,13 @@
 +static void codec_mjpeg_recycle(struct amvdec_core *core, u32 buf_idx)
 +{
 +	amvdec_write_dos(core, MREG_TO_AMRISC, buf_idx + 1);
++}
++
++static void codec_mjpeg_quiesce(struct amvdec_session *sess)
++{
++	struct codec_mjpeg *mjpeg = sess->priv;
++
++	cancel_delayed_work_sync(&mjpeg->drain_work);
 +}
 +
 +static void codec_mjpeg_drain_work(struct work_struct *work);
@@ -4181,10 +4199,6 @@
 +
 +static int codec_mjpeg_stop(struct amvdec_session *sess)
 +{
-+	struct codec_mjpeg *mjpeg = sess->priv;
-+
-+	cancel_delayed_work_sync(&mjpeg->drain_work);
-+
 +	return 0;
 +}
 +
@@ -4233,6 +4247,7 @@
 +struct amvdec_codec_ops codec_mjpeg_ops = {
 +	.start = codec_mjpeg_start,
 +	.stop = codec_mjpeg_stop,
++	.quiesce = codec_mjpeg_quiesce,
 +	.isr = codec_mjpeg_isr,
 +	.threaded_isr = codec_mjpeg_threaded_isr,
 +	.can_recycle = codec_mjpeg_can_recycle,
@@ -4260,7 +4275,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_mpeg12.c
-@@ -0,0 +1,331 @@
+@@ -0,0 +1,339 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -4330,6 +4345,13 @@
 +static void codec_mpeg12_recycle(struct amvdec_core *core, u32 buf_idx)
 +{
 +	amvdec_write_dos(core, MREG_BUFFERIN, buf_idx + 1);
++}
++
++static void codec_mpeg12_quiesce(struct amvdec_session *sess)
++{
++	struct codec_mpeg12 *mpeg12 = sess->priv;
++
++	cancel_delayed_work_sync(&mpeg12->drain_work);
 +}
 +
 +static void codec_mpeg12_drain_work(struct work_struct *work);
@@ -4430,6 +4452,8 @@
 +		amvdec_read_dos(core, DOS_SW_RESET0);
 +		amvdec_read_dos(core, DOS_SW_RESET0);
 +		amvdec_read_dos(core, DOS_SW_RESET0);
++		amvdec_write_dos(core, MREG_BUFFERIN, 0);
++		amvdec_write_dos(core, MREG_BUFFEROUT, 0);
 +		amvdec_write_dos(core, MPSR, 1);
 +	}
 +}
@@ -4494,8 +4518,6 @@
 +{
 +	struct codec_mpeg12 *mpeg12 = sess->priv;
 +	struct amvdec_core *core = sess->core;
-+
-+	cancel_delayed_work_sync(&mpeg12->drain_work);
 +
 +	if (mpeg12->workspace_vaddr)
 +		dma_free_coherent(core->dev, SIZE_WORKSPACE,
@@ -4585,6 +4607,7 @@
 +struct amvdec_codec_ops codec_mpeg12_ops = {
 +	.start = codec_mpeg12_start,
 +	.stop = codec_mpeg12_stop,
++	.quiesce = codec_mpeg12_quiesce,
 +	.isr = codec_mpeg12_isr,
 +	.threaded_isr = codec_mpeg12_threaded_isr,
 +	.can_recycle = codec_mpeg12_can_recycle,
@@ -4611,7 +4634,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_mpeg4.c
-@@ -0,0 +1,332 @@
+@@ -0,0 +1,343 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -4723,6 +4746,13 @@
 +	amvdec_write_dos(core, MREG_BUFFERIN, ~(1 << buf_idx));
 +}
 +
++static void codec_mpeg4_quiesce(struct amvdec_session *sess)
++{
++	struct codec_mpeg4 *mpeg4 = sess->priv;
++
++	cancel_delayed_work_sync(&mpeg4->drain_work);
++}
++
 +static void codec_mpeg4_drain_work(struct work_struct *work);
 +
 +static int codec_mpeg4_start(struct amvdec_session *sess)
@@ -4816,6 +4846,8 @@
 +		amvdec_read_dos(core, DOS_SW_RESET0);
 +		amvdec_read_dos(core, DOS_SW_RESET0);
 +		amvdec_read_dos(core, DOS_SW_RESET0);
++		amvdec_write_dos(core, MREG_BUFFERIN, 0);
++		amvdec_write_dos(core, MREG_BUFFEROUT, 0);
 +		amvdec_write_dos(core, MPSR, 1);
 +	}
 +}
@@ -4853,8 +4885,11 @@
 +		amvdec_abort(sess);
 +		return;
 +	}
-+	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263)
-+		amvdec_flush_lmem_tail(sess);
++	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263 &&
++	    amvdec_flush_lmem_tail(sess)) {
++		amvdec_abort(sess);
++		return;
++	}
 +	amvdec_flush_capture_buffers(sess);
 +}
 +
@@ -4881,8 +4916,6 @@
 +{
 +	struct codec_mpeg4 *mpeg4 = sess->priv;
 +	struct amvdec_core *core = sess->core;
-+
-+	cancel_delayed_work_sync(&mpeg4->drain_work);
 +
 +	if (mpeg4->workspace_vaddr)
 +		dma_free_coherent(core->dev, codec_mpeg4_workspace_size(core),
@@ -4936,6 +4969,7 @@
 +struct amvdec_codec_ops codec_mpeg4_ops = {
 +	.start = codec_mpeg4_start,
 +	.stop = codec_mpeg4_stop,
++	.quiesce = codec_mpeg4_quiesce,
 +	.isr = codec_mpeg4_isr,
 +	.threaded_isr = codec_mpeg4_threaded_isr,
 +	.can_recycle = codec_mpeg4_can_recycle,
@@ -4963,7 +4997,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_vc1.c
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,504 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -4981,6 +5015,7 @@
 +#include "vdec_helpers.h"
 +#include "vdec-input.h"
 +#include "wmv3-header.h"
++#include "vc1-header.h"
 +
 +/*
 + * The ucode addresses its workspace at DCAC_BUFF_START_ADDR and
@@ -5013,6 +5048,15 @@
 +
 +#define VC1_NUM_BUFFERS		4
 +
++struct vc1_frame {
++	struct list_head input;
++	struct list_head done;
++	struct amvdec_picture picture;
++	struct amvdec_picture *last;
++	u32 offset, slot, field, events;
++	bool complete, closed, nonreference;
++};
++
 +struct codec_vc1 {
 +	/* Buffer for the VC1 decoder's state */
 +	void	  *workspace_vaddr;
@@ -5023,24 +5067,177 @@
 +	u64 drain_jiffies;
 +	bool draining;
 +	bool sequence_seen;
++	struct vc1_sequence sequence;
++	/* Serializes input groups with IRQ completion and drain. */
++	struct mutex lock;
++	struct list_head inputs;
++	struct list_head completed;
++	struct vc1_frame *input_tail;
++	u32 pending;
++	u8 wmv3_flags;
++
 +};
++
++/* Only a closed input group has all timestamps of its skipped P-pictures. */
++static void codec_vc1_publish(struct amvdec_session *sess)
++{
++	struct codec_vc1 *vc1 = sess->priv;
++
++	while (!list_empty(&vc1->completed)) {
++		struct vc1_frame *frame = list_first_entry(&vc1->completed,
++							 struct vc1_frame, done);
++		struct amvdec_picture *event;
++
++		if (!frame->closed)
++			break;
++		for (event = &frame->picture; event; event = event->next)
++			event->field = frame->field;
++		atomic_sub(frame->events, &sess->esparser_queued_bufs);
++		amvdec_pool_queue_picture(sess, frame->slot, &frame->picture);
++		frame->picture.next = NULL;
++		list_del(&frame->done);
++		list_del(&frame->input);
++		if (vc1->input_tail == frame)
++			vc1->input_tail = NULL;
++		kfree(frame);
++	}
++}
++
++static void codec_vc1_forget_inputs(struct codec_vc1 *vc1)
++{
++	struct vc1_frame *frame, *next;
++
++	list_for_each_entry_safe(frame, next, &vc1->inputs, input) {
++		amvdec_picture_free_repeats(&frame->picture);
++		list_del(&frame->input);
++		kfree(frame);
++	}
++	INIT_LIST_HEAD(&vc1->completed);
++	vc1->input_tail = NULL;
++	vc1->pending = 0;
++}
 +
 +static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffer *vb,
 +				   u32 offset)
 +{
 +	struct codec_vc1 *vc1 = sess->priv;
-+	int size;
++	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
++	struct amvdec_picture *event;
++	struct vc1_frame *frame = NULL;
++	bool skipped = false, nonreference = false;
++	int ret;
 +
-+	(void)offset;
-+	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_L)
-+		return 0;
-+	size = wmv3_prepare_packet(amvdec_input_data(vb), amvdec_input_size(vb),
-+				   amvdec_input_capacity(vb), sess->width, sess->height,
-+				   &vc1->sequence_seen);
-+	if (size < 0)
-+		return size;
-+	amvdec_input_set_size(vb, size);
++	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L) {
++		bool first = !vc1->sequence_seen;
++		u8 *data = amvdec_input_data(vb);
++		u8 type;
++
++		ret = wmv3_prepare_packet(amvdec_input_data(vb), amvdec_input_size(vb),
++					  amvdec_input_capacity(vb), sess->width, sess->height,
++					  &vc1->sequence_seen);
++		if (ret < 0)
++			return ret;
++		amvdec_input_set_size(vb, ret);
++		if (first)
++			vc1->wmv3_flags = data[29];
++		type = data[first ? 52 : 22];
++		type <<= 2 + !!(vc1->wmv3_flags & 2) + !!(vc1->wmv3_flags & 0x80);
++		nonreference = (vc1->wmv3_flags & 0x70) && !(type & 0xc0);
++	} else {
++		ret = vc1_input_picture(&vc1->sequence, amvdec_input_data(vb),
++					amvdec_input_size(vb), &skipped);
++		if (ret)
++			return ret;
++		nonreference = vc1->sequence.nonreference;
++	}
++
++	if (skipped) {
++		event = kzalloc(sizeof(*event), GFP_KERNEL);
++		if (!event)
++			return -ENOMEM;
++	} else {
++		frame = kzalloc(sizeof(*frame), GFP_KERNEL);
++		if (!frame)
++			return -ENOMEM;
++		event = &frame->picture;
++		frame->last = event;
++		frame->events = 1;
++		frame->offset = offset;
++		frame->nonreference = nonreference;
++	}
++	event->timestamp = vb->timestamp;
++	event->timecode = vbuf->timecode;
++	event->flags = vbuf->flags;
++
++	mutex_lock(&vc1->lock);
++	if (skipped) {
++		if (!vc1->input_tail || vc1->input_tail->closed) {
++			mutex_unlock(&vc1->lock);
++			kfree(event);
++			return -EINVAL;
++		}
++		vc1->input_tail->last->next = event;
++		vc1->input_tail->last = event;
++		vc1->input_tail->events++;
++	} else {
++		if (nonreference) {
++			frame->closed = true;
++		} else {
++			if (vc1->input_tail)
++				vc1->input_tail->closed = true;
++			vc1->input_tail = frame;
++		}
++		list_add_tail(&frame->input, &vc1->inputs);
++		vc1->pending++;
++		codec_vc1_publish(sess);
++	}
++	mutex_unlock(&vc1->lock);
 +	return 0;
++}
++
++/* Firmware reports distinct pictures; skipped inputs retain that picture's slot. */
++static void codec_vc1_finish_picture(struct amvdec_session *sess, u32 slot,
++				     u32 offset, u32 field, int tail_type)
++{
++	struct codec_vc1 *vc1 = sess->priv;
++	struct vc1_frame *frame, *match = NULL;
++
++	mutex_lock(&vc1->lock);
++	list_for_each_entry(frame, &vc1->completed, done) {
++		if (frame->slot == slot)
++			goto unlock;
++	}
++	list_for_each_entry(frame, &vc1->inputs, input) {
++		if (frame->complete ||
++		    (tail_type >= 0 && frame->nonreference != !!tail_type))
++			continue;
++		if (!match)
++			match = frame;
++		if (offset == (u32)-1 || (s32)(frame->offset - offset) > 0)
++			break;
++		match = frame;
++	}
++	if (!match)
++		goto unlock;
++	match->slot = slot;
++	match->field = field;
++	match->complete = true;
++	vc1->pending--;
++	list_add_tail(&match->done, &vc1->completed);
++	codec_vc1_publish(sess);
++unlock:
++	mutex_unlock(&vc1->lock);
++}
++
++static void codec_vc1_picture_done(struct amvdec_session *sess, u32 slot,
++				   u32 offset, u32 field)
++{
++	codec_vc1_finish_picture(sess, slot, offset, field, -1);
++}
++
++static void codec_vc1_tail_done(struct amvdec_session *sess, u32 slot, bool nonreference)
++{
++	codec_vc1_finish_picture(sess, slot, -1, V4L2_FIELD_NONE, nonreference);
 +}
 +
 +/* End of sequence; trailing slots are flushed from LMEM once idle. */
@@ -5056,6 +5253,13 @@
 +static void codec_vc1_recycle(struct amvdec_core *core, u32 buf_idx)
 +{
 +	amvdec_write_dos(core, VC1_BUFFERIN, ~(1 << buf_idx));
++}
++
++static void codec_vc1_quiesce(struct amvdec_session *sess)
++{
++	struct codec_vc1 *vc1 = sess->priv;
++
++	cancel_delayed_work_sync(&vc1->drain_work);
 +}
 +
 +static void codec_vc1_drain_work(struct work_struct *work);
@@ -5081,6 +5285,9 @@
 +	if (!vc1)
 +		return -ENOMEM;
 +
++	mutex_init(&vc1->lock);
++	INIT_LIST_HEAD(&vc1->inputs);
++	INIT_LIST_HEAD(&vc1->completed);
 +	vc1->workspace_vaddr = dma_alloc_coherent(core->dev, SIZE_WORKSPACE,
 +						  &vc1->workspace_paddr,
 +						  GFP_KERNEL);
@@ -5110,6 +5317,7 @@
 +	return 0;
 +
 +free_vc1:
++	mutex_destroy(&vc1->lock);
 +	kfree(vc1);
 +
 +	return ret;
@@ -5125,6 +5333,9 @@
 +	struct amvdec_core *core = sess->core;
 +	struct codec_vc1 *vc1 = sess->priv;
 +
++	mutex_lock(&vc1->lock);
++	codec_vc1_forget_inputs(vc1);
++	mutex_unlock(&vc1->lock);
 +	if (amvdec_set_canvases(sess, (u32[]){ AV_SCRATCH_0, 0 },
 +				(u32[]){ VC1_NUM_BUFFERS, 0 })) {
 +		amvdec_abort(sess);
@@ -5146,6 +5357,8 @@
 +		amvdec_read_dos(core, DOS_SW_RESET0);
 +		amvdec_read_dos(core, DOS_SW_RESET0);
 +		amvdec_read_dos(core, DOS_SW_RESET0);
++		amvdec_write_dos(core, VC1_BUFFERIN, 0);
++		amvdec_write_dos(core, VC1_BUFFEROUT, 0);
 +		amvdec_write_dos(core, MPSR, 1);
 +	}
 +}
@@ -5164,7 +5377,7 @@
 +	bool irq_quiet = false;
 +
 +	while (polls++ < max_polls) {
-+		int in_flight = atomic_read(&sess->esparser_queued_bufs);
++		u32 in_flight = READ_ONCE(vc1->pending);
 +		u64 quiet_after = max_t(u64, READ_ONCE(sess->last_irq_jiffies),
 +					vc1->drain_jiffies);
 +
@@ -5183,7 +5396,10 @@
 +		amvdec_abort(sess);
 +		return;
 +	}
-+	amvdec_flush_lmem_tail(sess);
++	if (amvdec_flush_lmem_tail(sess)) {
++		amvdec_abort(sess);
++		return;
++	}
 +	amvdec_flush_capture_buffers(sess);
 +}
 +
@@ -5194,6 +5410,11 @@
 +	if (vc1->draining)
 +		return;
 +
++	mutex_lock(&vc1->lock);
++	if (vc1->input_tail)
++		vc1->input_tail->closed = true;
++	codec_vc1_publish(sess);
++	mutex_unlock(&vc1->lock);
 +	/* VC1 end-of-sequence */
 +	if (esparser_queue_eos(sess->core, eos_sequence, sizeof(eos_sequence))) {
 +		amvdec_abort(sess);
@@ -5210,8 +5431,10 @@
 +	struct codec_vc1 *vc1 = sess->priv;
 +	struct amvdec_core *core = sess->core;
 +
-+	cancel_delayed_work_sync(&vc1->drain_work);
-+
++	mutex_lock(&vc1->lock);
++	codec_vc1_forget_inputs(vc1);
++	mutex_unlock(&vc1->lock);
++	mutex_destroy(&vc1->lock);
 +	if (vc1->workspace_vaddr)
 +		dma_free_coherent(core->dev, SIZE_WORKSPACE,
 +				  vc1->workspace_vaddr,
@@ -5242,11 +5465,7 @@
 +	}
 +	buffer_index--;
 +	offset = amvdec_read_dos(core, VC1_OFFSET_REG);
-+	/*
-+	 * V4L2 stateful decoders emit one CAPTURE buffer per decoded picture;
-+	 * firmware VC1_REPEAT_COUNT (RPTFRM pulldown metadata) does not create
-+	 * duplicate pixel frames.
-+	 */
++	/* Repeat metadata does not replace the timestamps of explicit skipped inputs. */
 +	repeat_count = amvdec_read_dos(core, VC1_REPEAT_COUNT);
 +	dev_dbg(core->dev, "vc1 buffer %u type %u repeat %u\n",
 +		buffer_index, (reg >> 3) & 7, repeat_count);
@@ -5271,6 +5490,7 @@
 +struct amvdec_codec_ops codec_vc1_ops = {
 +	.start = codec_vc1_start,
 +	.stop = codec_vc1_stop,
++	.quiesce = codec_vc1_quiesce,
 +	.isr = codec_vc1_isr,
 +	.threaded_isr = codec_vc1_threaded_isr,
 +	.can_recycle = codec_vc1_can_recycle,
@@ -5278,6 +5498,9 @@
 +	.drain = codec_vc1_drain,
 +	.resume = codec_vc1_resume,
 +	.inspect_input = codec_vc1_inspect_input,
++	.owns_timestamps = true,
++	.picture_done = codec_vc1_picture_done,
++	.tail_done = codec_vc1_tail_done,
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_vc1.h
@@ -7639,7 +7862,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/esparser.c
-@@ -0,0 +1,563 @@
+@@ -0,0 +1,566 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -8047,7 +8270,8 @@
 +		return 0;
 +	}
 +
-+	ret = amvdec_add_ts(sess, vb->timestamp, vbuf->timecode, offset, vbuf->flags);
++	ret = codec_ops->owns_timestamps ? 0 :
++		amvdec_add_ts(sess, vb->timestamp, vbuf->timecode, offset, vbuf->flags);
 +	if (ret) {
 +		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 +		amvdec_abort(sess);
@@ -8068,7 +8292,8 @@
 +
 +	if (ret <= 0) {
 +		dev_warn(core->dev, "esparser: input parsing error\n");
-+		amvdec_remove_ts(sess, vb->timestamp);
++		if (!codec_ops->owns_timestamps)
++			amvdec_remove_ts(sess, vb->timestamp);
 +		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 +		/* Consumption is uncertain after a timeout: end this session. */
 +		amvdec_abort(sess);
@@ -8081,7 +8306,8 @@
 +
 +		ret = esparser_queue_eos(core, jpeg_tail, sizeof(jpeg_tail));
 +		if (ret) {
-+			amvdec_remove_ts(sess, vb->timestamp);
++			if (!codec_ops->owns_timestamps)
++				amvdec_remove_ts(sess, vb->timestamp);
 +			v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 +			amvdec_abort(sess);
 +			return ret;
@@ -9647,7 +9873,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,817 @@
+@@ -0,0 +1,847 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -10151,11 +10377,30 @@
 +	return amvdec_get_output_size(sess);
 +}
 +
++void amvdec_picture_free_repeats(struct amvdec_picture *pic)
++{
++	while (pic->next) {
++		struct amvdec_picture *next = pic->next;
++
++		pic->next = next->next;
++		kfree(next);
++	}
++}
++
++static void amvdec_pool_forget_pictures(struct amvdec_frame_pool *pool)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(pool->picture); i++)
++		amvdec_picture_free_repeats(&pool->picture[i]);
++}
++
 +static void amvdec_pool_free_slots(struct amvdec_session *sess)
 +{
 +	struct amvdec_frame_pool *pool = &sess->pool;
 +	unsigned int i;
 +
++	amvdec_pool_forget_pictures(pool);
 +	for (i = 0; i < ARRAY_SIZE(pool->slot); i++)
 +		if (pool->slot[i].vaddr)
 +			amvdec_shadow_free(sess, &pool->slot[i]);
@@ -10236,6 +10481,7 @@
 +		dev_warn(sess->core->dev,
 +			 "dropping %u undelivered pictures at a parameter change\n",
 +			 pool->state.len);
++		amvdec_pool_forget_pictures(pool);
 +		meson8b_pool_drop(&pool->state);
 +	}
 +	meson8b_pool_give_all(&pool->state);
@@ -10344,10 +10590,6 @@
 +		ret = amvdec_meson8b_copy_capture(sess, &pic->geo, &pool->slot[slot],
 +						  &vbuf->vb2_buf);
 +		mutex_lock(&pool->lock);
-+		meson8b_pool_pop(&pool->state);
-+		/* The picture is out of the slot; the firmware may reuse it. */
-+		if (codec_ops->recycle)
-+			amvdec_recycle(sess, slot);
 +		if (ret) {
 +			/* One picture that does not fit its buffer is no reason
 +			 * to end a session that is otherwise decoding. */
@@ -10371,6 +10613,16 @@
 +			sess->sequence_cap = 0;
 +		container_of(vbuf, struct amvdec_vb2_buffer, vb)->eos = pic->eos;
 +		v4l2_m2m_buf_done(vbuf, ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
++		if (pic->next) {
++			struct amvdec_picture *next = pic->next;
++
++			*pic = *next;
++			kfree(next);
++		} else {
++			meson8b_pool_pop(&pool->state);
++			if (codec_ops->recycle)
++				amvdec_recycle(sess, slot);
++		}
 +	}
 +
 +	amvdec_pool_end_locked(sess);
@@ -10384,7 +10636,10 @@
 +
 +	mutex_lock(&pool->lock);
 +	if (meson8b_pool_push(&pool->state, slot)) {
++		struct amvdec_picture rejected = *pic;
++
 +		mutex_unlock(&pool->lock);
++		amvdec_picture_free_repeats(&rejected);
 +		dev_err(sess->core->dev, "picture in unheld pool slot %u\n", slot);
 +		amvdec_abort(sess);
 +		return;
@@ -10446,6 +10701,7 @@
 +	cancel_work_sync(&sess->pool.work);
 +	mutex_lock(&sess->pool.delivery_lock);
 +	mutex_lock(&sess->pool.lock);
++	amvdec_pool_forget_pictures(&sess->pool);
 +	meson8b_pool_drop(&sess->pool.state);
 +	sess->pool.end = AMVDEC_POOL_RUNNING;
 +	memset(sess->pool.pad_cleared, 0, sizeof(sess->pool.pad_cleared));
@@ -10779,6 +11035,106 @@
 +
 +#endif
 --- /dev/null
++++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vc1-header.h
+@@ -0,0 +1,97 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#ifndef MESON8B_VC1_HEADER_H
++#define MESON8B_VC1_HEADER_H
++
++struct vc1_sequence {
++	bool valid;
++	bool interlace;
++	bool broadcast;
++	bool tfcntr;
++	bool nonreference;
++};
++
++/* SMPTE 421M advanced sequence header and progressive PTYPE, FFmpeg 7.0.2. */
++static inline int vc1_input_picture(struct vc1_sequence *sequence,
++				    const u8 *data, u32 length, bool *skipped)
++{
++	u32 i;
++	bool picture = false;
++
++	*skipped = false;
++	if (!data)
++		return -EINVAL;
++	for (i = 0; i + 4 <= length; i++) {
++		u32 start, end;
++		u8 code;
++
++		if (data[i] || data[i + 1] || data[i + 2] != 1)
++			continue;
++		code = data[i + 3];
++		start = i + 4;
++		end = start;
++		while (end + 3 <= length &&
++		       (data[end] || data[end + 1] || data[end + 2] != 1))
++			end++;
++		if (end + 3 > length)
++			end = length;
++		if (code == 0x0f) {
++			u8 header[6];
++			u32 pos, count = 0, zeros = 0;
++
++			for (pos = start; pos < end && count < sizeof(header); pos++) {
++				u8 byte = data[pos];
++
++				if (zeros >= 2 && byte == 3) {
++					zeros = 0;
++					continue;
++				}
++				header[count++] = byte;
++				zeros = byte ? 0 : zeros + 1;
++			}
++			if (count != sizeof(header) || (header[0] >> 6) != 3 ||
++			    ((header[0] >> 3) & 7) >= 5 || (header[0] & 6) != 2)
++				return -EINVAL;
++			sequence->interlace = !!(header[5] & 0x40);
++			sequence->broadcast = !!(header[5] & 0x80);
++			sequence->tfcntr = !!(header[5] & 0x20);
++			sequence->valid = true;
++		} else if (code == 0x0e) {
++			if (end - start < 2)
++				return -EINVAL;
++			if (data[start] & 0x20)
++				return -EOPNOTSUPP;
++		} else if (code == 0x0d) {
++			u32 type = 0;
++			u8 byte;
++
++			if (picture || start == end || !sequence->valid)
++				return -EINVAL;
++			byte = data[start];
++			/* Interlaced FCM=0 adds one bit before progressive PTYPE. */
++			if (sequence->interlace) {
++				if (byte & 0x80)
++					return -EOPNOTSUPP;
++				byte <<= 1;
++			}
++			while (type < 4 && (byte & 0x80)) {
++				type++;
++				byte <<= 1;
++			}
++			*skipped = type == 4;
++			if (*skipped) {
++				u32 bits = 4 + sequence->interlace +
++					   8 * sequence->tfcntr + 2 * sequence->broadcast;
++
++				if (end - start < (bits + 7) / 8)
++					return -EINVAL;
++			} else {
++				sequence->nonreference = type == 1 || type == 3;
++			}
++			picture = true;
++		}
++		i = end ? end - 1 : i;
++	}
++	return picture ? 0 : -EINVAL;
++}
++
++#endif
+--- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec-input.h
 @@ -0,0 +1,28 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
@@ -10811,7 +11167,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,1717 @@
+@@ -0,0 +1,1783 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -11340,6 +11696,7 @@
 +	}
 +	enable_irq(core->vdec_irq);
 +
++	sess->session_generation++;
 +	sess->sequence_cap = 0;
 +	sess->sequence_out = 0;
 +	if (vdec_codec_needs_recycle(sess)) {
@@ -11447,11 +11804,13 @@
 +	    (sess->status == STATUS_NEEDS_RESUME &&
 +	     (!sess->streamon_out || !sess->streamon_cap))) {
 +		disable_irq(core->vdec_irq);
-+		if (vdec_codec_needs_recycle(sess))
-+			kthread_stop(sess->recycle_thread);
-+		/* No delivery may run into the codec being stopped. */
++		/* Drain work can queue delivery; stop its producers before consumers. */
++		if (sess->priv && codec_ops->quiesce)
++			codec_ops->quiesce(sess);
 +		if (amvdec_has_pool(sess))
 +			cancel_work_sync(&sess->pool.work);
++		if (vdec_codec_needs_recycle(sess))
++			kthread_stop(sess->recycle_thread);
 +
 +		vdec_poweroff(sess);
 +		WRITE_ONCE(core->cur_sess, NULL);
@@ -11549,6 +11908,45 @@
 +	.wait_prepare = vb2_ops_wait_prepare,
 +	.wait_finish = vb2_ops_wait_finish,
 +};
++
++/*
++ * Legacy AMRISC decoders keep trailing slot state in LMEM across EOS; reset
++ * the processor and recycle queue before DEC_CMD_START begins a new segment.
++ */
++static void vdec_restart_legacy_decoder(struct amvdec_session *sess)
++{
++	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
++	struct amvdec_core *core = sess->core;
++	unsigned long flags;
++
++	if (core->platform->revision != VDEC_REVISION_MESON8B ||
++	    codec_ops->firmware_eos || !codec_ops->drain ||
++	    !codec_ops->resume || sess->status != STATUS_RUNNING ||
++	    (sess->fmt_out->pixfmt != V4L2_PIX_FMT_MPEG4 &&
++	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_G &&
++	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_L))
++		return;
++
++	if (vdec_codec_needs_recycle(sess)) {
++		WRITE_ONCE(sess->recycle_paused, true);
++		mutex_lock(&sess->bufs_recycle_lock);
++		vdec_reset_bufs_recycle(sess);
++		mutex_unlock(&sess->bufs_recycle_lock);
++	}
++	disable_irq(core->vdec_irq);
++	if (codec_ops->quiesce)
++		codec_ops->quiesce(sess);
++	if (amvdec_has_pool(sess))
++		cancel_work_sync(&sess->pool.work);
++	spin_lock_irqsave(&sess->ts_spinlock, flags);
++	vdec_reset_timestamps(sess);
++	spin_unlock_irqrestore(&sess->ts_spinlock, flags);
++	atomic_set(&sess->esparser_queued_bufs, 0);
++	vdec_free_canvas(sess);
++	codec_ops->resume(sess);
++	enable_irq(core->vdec_irq);
++	WRITE_ONCE(sess->recycle_paused, false);
++}
 +
 +static int
 +vdec_querycap(struct file *file, void *fh, struct v4l2_capability *cap)
@@ -11921,26 +12319,41 @@
 +		container_of(file->private_data, struct amvdec_session, fh);
 +	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
 +	struct device *dev = sess->core->dev;
++	u32 generation;
 +	int ret;
 +
 +	ret = v4l2_m2m_ioctl_try_decoder_cmd(file, fh, cmd);
 +	if (ret)
 +		return ret;
 +
++	mutex_lock(&sess->lock);
 +	if (!(sess->streamon_out & sess->streamon_cap))
-+		return 0;
++		goto unlock;
 +
 +	if (cmd->cmd == V4L2_DEC_CMD_START) {
++		struct vb2_queue *dst_vq = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
++		bool stopped = v4l2_m2m_has_stopped(sess->m2m_ctx) ||
++			       READ_ONCE(sess->stop_requested) ||
++			       sess->should_stop;
++
 +		v4l2_m2m_clear_state(sess->m2m_ctx);
++		vb2_clear_last_buffer_dequeued(dst_vq);
 +		sess->should_stop = 0;
 +		WRITE_ONCE(sess->stop_requested, false);
++		if (stopped)
++			vdec_restart_legacy_decoder(sess);
 +		schedule_work(&sess->esparser_queue_work);
-+		return 0;
++		goto unlock;
 +	}
 +
 +	/* Should not happen */
-+	if (cmd->cmd != V4L2_DEC_CMD_STOP)
-+		return -EINVAL;
++	if (cmd->cmd != V4L2_DEC_CMD_STOP) {
++		ret = -EINVAL;
++		goto unlock;
++	}
++	generation = sess->session_generation;
++	/* Feeding takes this same queue lock; recheck lifetime after feeding. */
++	mutex_unlock(&sess->lock);
 +
 +	dev_dbg(dev, "Received V4L2_DEC_CMD_STOP\n");
 +	/* A terminator must follow every OUTPUT buffer, for every codec. */
@@ -11953,14 +12366,21 @@
 +				msleep(10);
 +		}
 +		if (v4l2_m2m_num_src_bufs_ready(sess->m2m_ctx)) {
-+			amvdec_abort(sess);
-+			return -ETIMEDOUT;
++			mutex_lock(&sess->lock);
++			if ((sess->streamon_out & sess->streamon_cap) &&
++			    generation == sess->session_generation) {
++				amvdec_abort(sess);
++				ret = -ETIMEDOUT;
++			}
++			goto unlock;
 +		}
 +	}
 +	/* A worker can already have removed the final OUTPUT buffer for submission. */
 +	mutex_lock(&sess->lock);
++	if (!(sess->streamon_out & sess->streamon_cap) ||
++	    generation != sess->session_generation)
++		goto unlock;
 +	WRITE_ONCE(sess->stop_requested, true);
-+	mutex_unlock(&sess->lock);
 +
 +	if (!codec_ops->firmware_eos) {
 +		sess->should_stop = 1;
@@ -11987,6 +12407,8 @@
 +		}
 +	}
 +
++unlock:
++	mutex_unlock(&sess->lock);
 +	return ret;
 +}
 +
@@ -12531,7 +12953,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,418 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -12604,6 +13026,7 @@
 +};
 +
 +struct amvdec_picture {
++	struct amvdec_picture *next;
 +	u64 timestamp;
 +	struct v4l2_timecode timecode;
 +	u32 flags;
@@ -12751,7 +13174,8 @@
 + * struct amvdec_codec_ops - codec operations
 + *
 + * @start: mandatory call when the codec needs to initialize
-+ * @stop: mandatory call when the codec needs to stop
++ * @quiesce: optional call to join asynchronous codec work before hardware stop
++ * @stop: mandatory resource cleanup after hardware stop
 + * @load_extended_firmware: optional call to load additional firmware bits
 + * @num_pending_bufs: optional call to get the number of dst buffers on hold
 + * @hold_capture_buf: optional call to keep a requeued buffer still used as a
@@ -12759,6 +13183,8 @@
 + * @capture_queued: optional call after a CAPTURE buffer was queued, or with a
 + *		    frame pool after waiting pictures were delivered
 + * @inspect_input: optional AU preparation and metadata inspection at its VIFIFO offset
++ * @owns_timestamps: codec tracks input timestamps and completion accounting itself
++ * @picture_done: optional pool completion handler for codec-specific display events
 + * @can_recycle: optional call to know if the codec is ready to recycle
 + *		 a dst buffer
 + * @recycle: optional call to tell the codec to recycle a dst buffer. Must go
@@ -12773,6 +13199,7 @@
 +struct amvdec_codec_ops {
 +	int (*start)(struct amvdec_session *sess);
 +	int (*stop)(struct amvdec_session *sess);
++	void (*quiesce)(struct amvdec_session *sess);
 +	int (*load_extended_firmware)(struct amvdec_session *sess,
 +				      const u8 *data, u32 len);
 +	u32 (*num_pending_bufs)(struct amvdec_session *sess);
@@ -12781,6 +13208,9 @@
 +	void (*capture_queued)(struct amvdec_session *sess);
 +	int (*inspect_input)(struct amvdec_session *sess, struct vb2_buffer *vb, u32 offset);
 +	bool firmware_eos;
++	bool owns_timestamps;
++	void (*picture_done)(struct amvdec_session *sess, u32 slot, u32 offset, u32 field);
++	void (*tail_done)(struct amvdec_session *sess, u32 slot, bool nonreference);
 +	int (*can_recycle)(struct amvdec_core *core);
 +	void (*recycle)(struct amvdec_core *core, u32 buf_idx);
 +	void (*drain)(struct amvdec_session *sess);
@@ -12900,6 +13330,7 @@
 +
 +	unsigned int streamon_cap, streamon_out;
 +	unsigned int sequence_cap, sequence_out;
++	u32 session_generation;
 +	unsigned int should_stop;
 +	bool stop_requested;
 +	unsigned int keyframe_found;
@@ -12943,7 +13374,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_1.c
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,323 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -13090,6 +13521,9 @@
 +	u32 iso_reg = AO_RTI_GEN_PWR_ISO0 - core->platform->ao_sysctrl_offset;
 +	u32 val;
 +	int ret;
++
++	if (sess->priv && codec_ops->quiesce)
++		codec_ops->quiesce(sess);
 +
 +	amvdec_write_dos(core, MPSR, 0);
 +	amvdec_write_dos(core, CPSR, 0);
@@ -13283,7 +13717,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_helpers.c
-@@ -0,0 +1,855 @@
+@@ -0,0 +1,872 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -13887,20 +14321,34 @@
 +}
 +EXPORT_SYMBOL_GPL(amvdec_dst_buf_done_offset);
 +
++/* Transfers the repeat chain to the pool; each event keeps the same slot. */
++void amvdec_pool_queue_picture(struct amvdec_session *sess, u32 slot,
++			       struct amvdec_picture *pic)
++{
++	struct amvdec_picture *event;
++
++	for (event = pic; event; event = event->next)
++		amvdec_mark_picture(sess, event);
++	amvdec_pool_push(sess, slot, pic);
++}
++
 +void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
 +			      u32 offset, u32 field)
 +{
 +	struct amvdec_picture pic = { .field = field };
 +	bool matched;
 +
-+	if (offset == -1)
++	if (offset == -1) {
 +		matched = amvdec_take_oldest_ts(sess, &pic);
-+	else
++	} else {
 +		matched = amvdec_take_offset_ts(sess, offset, &pic);
-+	if (!matched)
-+		dev_err(sess->core->dev_dec,
-+			"Picture in slot %u done but can't match offset (%08X)\n",
-+			slot, offset);
++		if (!matched) {
++			dev_err(sess->core->dev_dec,
++				"Picture in slot %u done but can't match offset (%08X)\n",
++				slot, offset);
++			matched = amvdec_take_oldest_ts(sess, &pic);
++		}
++	}
 +
 +	amvdec_mark_picture(sess, &pic);
 +	amvdec_pool_push(sess, slot, &pic);
@@ -13933,7 +14381,10 @@
 +			amvdec_abort(sess);
 +			return;
 +		}
-+		amvdec_pool_picture_done(sess, buf_idx, offset, field);
++		if (sess->fmt_out->codec_ops->picture_done)
++			sess->fmt_out->codec_ops->picture_done(sess, buf_idx, offset, field);
++		else
++			amvdec_pool_picture_done(sess, buf_idx, offset, field);
 +		return;
 +	}
 +
@@ -13995,33 +14446,42 @@
 +}
 +EXPORT_SYMBOL_GPL(amvdec_flush_capture_buffers);
 +
++void amvdec_dst_buf_done_tail(struct amvdec_session *sess, u32 slot, bool nonreference)
++{
++	struct amvdec_codec_ops *ops = sess->fmt_out->codec_ops;
++
++	if (ops->tail_done)
++		ops->tail_done(sess, slot, nonreference);
++	else
++		amvdec_dst_buf_done_idx(sess, slot, -1, V4L2_FIELD_NONE);
++}
++
 +/*
 + * Flush trailing pictures left in AMRISC local memory slots 0x52..0x57 by
 + * legacy firmware (vmpeg4_mc_5 and vc1_mc) that completes the final 1-2
 + * pictures only when another VOP begins.
 + */
-+void amvdec_flush_lmem_tail(struct amvdec_session *sess)
++int amvdec_flush_lmem_tail(struct amvdec_session *sess)
 +{
 +	struct amvdec_core *core = sess->core;
-+	static const u8 clear_idx[] = { 0x52, 0x54, 0x55, 0x56, 0x57 };
-+	static const u32 clear_val[] = { 0, 0, 0xff, 0xff, 0xff };
-+	u32 kind, b_slot, new_ref, old_ref, keep_mask = 0;
++	u32 kind, b_slot, new_ref, old_ref;
 +	u32 status = 0, wrrsp = 0;
-+	unsigned int i;
 +	int first = -1;
 +
 +	if (core->platform->revision != VDEC_REVISION_MESON8B)
-+		return;
++		return 0;
 +
 +	read_poll_timeout(amvdec_read_dos, status, !(status & 1),
 +			  100, 50000, false, core, MC_STATUS0);
 +	/* Bit 31 stays set on idle hardware; the write-response counter is in [30:0]. */
 +	read_poll_timeout(amvdec_read_dos, wrrsp, !(wrrsp & ~BIT(31)),
 +			  100, 50000, false, core, MCW_DBLK_WRRSP_CNT);
-+	if ((status & 1) || (wrrsp & ~BIT(31)))
++	if ((status & 1) || (wrrsp & ~BIT(31))) {
 +		dev_warn(core->dev,
 +			 "MC/DBLK busy at tail flush (mc=%#x wrrsp=%#x)\n",
 +			 status, wrrsp);
++		return -ETIMEDOUT;
++	}
 +
 +	amvdec_write_dos(core, MPSR, 0);
 +	amvdec_read_dos(core, MPSR);
@@ -14035,31 +14495,22 @@
 +	new_ref = amvdec_read_dos(core, MDB_DATA_REG);
 +	amvdec_write_dos(core, MDB_ADDR_REG, 0x57);
 +	old_ref = amvdec_read_dos(core, MDB_DATA_REG);
++	amvdec_write_dos(core, MDB_CTRL, 0);
 +
 +	if (kind == 2 && old_ref < 4)
 +		first = old_ref;
 +	else if (kind == 3 && b_slot < 4)
 +		first = b_slot;
 +
-+	if (first >= 0)
-+		keep_mask |= BIT(first);
-+	if (new_ref < 4 && (first < 0 || new_ref != (u32)first))
-+		keep_mask |= BIT(new_ref);
-+
-+	for (i = 0; i < ARRAY_SIZE(clear_idx); i++) {
-+		amvdec_write_dos(core, MDB_ADDR_REG, clear_idx[i]);
-+		amvdec_write_dos(core, MDB_DATA_REG, clear_val[i]);
-+	}
-+	/* Keep newly flushed slots locked until pool_work recycles them. */
-+	amvdec_write_dos(core, MDB_ADDR_REG, 0x53);
-+	amvdec_write_dos(core, MDB_DATA_REG, keep_mask);
++	/* MDB_DATA_REG is read-only on S805; clear host recycle mailbox before resume. */
 +	amvdec_write_dos(core, AV_SCRATCH_8, 0);
 +	amvdec_write_dos(core, MPSR, 1);
 +
 +	if (first >= 0)
-+		amvdec_dst_buf_done_idx(sess, first, -1, V4L2_FIELD_NONE);
++		amvdec_dst_buf_done_tail(sess, first, kind == 3);
 +	if (new_ref < 4 && (first < 0 || new_ref != (u32)first))
-+		amvdec_dst_buf_done_idx(sess, new_ref, -1, V4L2_FIELD_NONE);
++		amvdec_dst_buf_done_tail(sess, new_ref, false);
++	return 0;
 +}
 +EXPORT_SYMBOL_GPL(amvdec_flush_lmem_tail);
 +
@@ -14141,7 +14592,7 @@
 +EXPORT_SYMBOL_GPL(amvdec_abort);
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_helpers.h
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,138 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -14237,7 +14688,8 @@
 + */
 +void amvdec_abort(struct amvdec_session *sess);
 +void amvdec_flush_capture_buffers(struct amvdec_session *sess);
-+void amvdec_flush_lmem_tail(struct amvdec_session *sess);
++void amvdec_dst_buf_done_tail(struct amvdec_session *sess, u32 slot, bool nonreference);
++int amvdec_flush_lmem_tail(struct amvdec_session *sess);
 +
 +/* Hand firmware buffer @fw_idx back to the firmware (recycle thread). */
 +void amvdec_recycle(struct amvdec_session *sess, u32 fw_idx);
@@ -14264,8 +14716,8 @@
 +void amvdec_pool_capture_stop(struct amvdec_session *sess);
 +void amvdec_pool_free(struct amvdec_session *sess);
 +
-+/**
-+ * amvdec_pool_picture_done() - The picture in a pool slot is finished
++/*
++ * Pool completion helpers; amvdec_pool_picture_done() finishes a slot.
 + *
 + * @sess: current session
 + * @slot: pool slot holding the picture
@@ -14273,12 +14725,15 @@
 + *	    queued timestamp
 + * @field: V4L2 interlaced field
 + */
++void amvdec_picture_free_repeats(struct amvdec_picture *pic);
++void amvdec_pool_queue_picture(struct amvdec_session *sess, u32 slot,
++			       struct amvdec_picture *pic);
 +void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
 +			      u32 offset, u32 field);
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_hevc.c
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,272 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 Maxime Jourdan <maxi.jourdan@wanadoo.fr>
@@ -14403,6 +14858,9 @@
 +{
 +	struct amvdec_core *core = sess->core;
 +	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
++
++	if (sess->priv && codec_ops->quiesce)
++		codec_ops->quiesce(sess);
 +
 +	/* Disable interrupt */
 +	amvdec_write_dos(core, HEVC_ASSIST_MBOX1_MASK, 0);

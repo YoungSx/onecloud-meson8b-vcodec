@@ -93,7 +93,8 @@ void amvdec_src_change(struct amvdec_session *sess, u32 width,
  */
 void amvdec_abort(struct amvdec_session *sess);
 void amvdec_flush_capture_buffers(struct amvdec_session *sess);
-void amvdec_flush_lmem_tail(struct amvdec_session *sess);
+void amvdec_dst_buf_done_tail(struct amvdec_session *sess, u32 slot, bool nonreference);
+int amvdec_flush_lmem_tail(struct amvdec_session *sess);
 
 /* Hand firmware buffer @fw_idx back to the firmware (recycle thread). */
 void amvdec_recycle(struct amvdec_session *sess, u32 fw_idx);
@@ -120,8 +121,8 @@ void amvdec_pool_end(struct amvdec_session *sess, enum amvdec_pool_end end);
 void amvdec_pool_capture_stop(struct amvdec_session *sess);
 void amvdec_pool_free(struct amvdec_session *sess);
 
-/**
- * amvdec_pool_picture_done() - The picture in a pool slot is finished
+/*
+ * Pool completion helpers; amvdec_pool_picture_done() finishes a slot.
  *
  * @sess: current session
  * @slot: pool slot holding the picture
@@ -129,6 +130,9 @@ void amvdec_pool_free(struct amvdec_session *sess);
  *	    queued timestamp
  * @field: V4L2 interlaced field
  */
+void amvdec_picture_free_repeats(struct amvdec_picture *pic);
+void amvdec_pool_queue_picture(struct amvdec_session *sess, u32 slot,
+			       struct amvdec_picture *pic);
 void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
 			      u32 offset, u32 field);
 #endif

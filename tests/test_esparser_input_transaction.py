@@ -77,7 +77,7 @@ struct dma_buf {struct dma_resv *resv;};
 struct vb2_buffer {u32 size;u64 timestamp;struct {u32 data_offset;struct dma_buf *dbuf;}planes[1];};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 flags,field,sequence;int timecode;};
 struct amvdec_session;
-struct amvdec_codec_ops {int (*inspect_input)(struct amvdec_session *,struct vb2_buffer *,u32);u32 (*num_pending_bufs)(struct amvdec_session *);};
+struct amvdec_codec_ops {bool owns_timestamps;int (*inspect_input)(struct amvdec_session *,struct vb2_buffer *,u32);u32 (*num_pending_bufs)(struct amvdec_session *);};
 struct amvdec_format {u32 pixfmt;struct amvdec_codec_ops *codec_ops;};
 struct amvdec_core {void *dev;};
 struct amvdec_session {struct amvdec_core *core;struct amvdec_format *fmt_out;void *m2m_ctx;u32 sequence_out;int esparser_queued_bufs;};

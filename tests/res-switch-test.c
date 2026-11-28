@@ -4,6 +4,7 @@
  * poll(POLLPRI) -> DQEVENT(SOURCE_CHANGE) -> STREAMOFF(CAPTURE)
  * -> G_FMT/S_FMT(CAPTURE) -> REQBUFS(CAPTURE) -> STREAMON(CAPTURE).
  * Prints one line per decoded frame; exits 0 on clean EOS.
+ * FOURCC uses V4L2 names: VC1G for advanced VC-1, VC1L for WMV3/RCV.
  * FRAME_DUMP=FILE appends every picture to FILE; FRAME_HASH=FILE writes one
  * line per picture (index, bytes, FNV-1a 64 of the planes); CAPTURE_BUFFERS=N
  * requests N CAPTURE buffers (default 8); STOP_DELAY_MS=N waits N ms after
@@ -11,6 +12,7 @@
  * CAPTURE_DMABUF=/dev/dri/cardN imports DRM dumb buffers into CAPTURE.
  * CAPTURE_SIZE=WxH requests an exact scaled output after SOURCE_CHANGE.
  * CAPTURE_DELAY_MS=0..1000 holds each dequeued picture before returning it.
+ * FRAME_PTS=FILE records one returned presentation timestamp per picture.
  * INPUT_PTS=FILE supplies one nonnegative presentation timestamp in microseconds
  * per input access unit, in coded order (needed to order H.264 EOS B pictures).
  * ENCODE_DEVICE=PATH ENCODE_STREAM=FILE encodes each imported NV12M picture
@@ -67,6 +69,7 @@ static int out_queued;
  * there (Y then UV) so the output can be diffed against software
  * decode frame by frame */
 static FILE *dumpf;
+static FILE *ptsf;
 /* when FRAME_HASH is set, one line per non-empty picture goes there, so
  * runs can be compared picture by picture without storing the pictures */
 static FILE *hashf;
@@ -535,6 +538,9 @@ static int dump_frame(struct v4l2_buffer *b, bool *requeue_vdec)
 		if (dumpf || hashf)
 			capture_sync(&capbufs[b->index].planes[j], DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
 	}
+	if (ptsf && bytes)
+		fprintf(ptsf, "%lld\n", (long long)b->timestamp.tv_sec * 1000000 +
+			b->timestamp.tv_usec);
 	if (hashf && bytes)
 		fprintf(hashf, "%lu %zu %016llx\n", pictures, bytes, hash);
 	if (bytes)
@@ -564,10 +570,13 @@ static int stop_early(unsigned long frames)
 
 	if (!streamoff_after || frames < streamoff_after)
 		return 0;
+	fprintf(stderr, "STREAMOFF begin capture_first=%d\n", streamoff_capture_first);
 	xioctl(VIDIOC_STREAMOFF, streamoff_capture_first ? &cap : &out,
 	       "early STREAMOFF(first)");
+	fprintf(stderr, "STREAMOFF first done\n");
 	xioctl(VIDIOC_STREAMOFF, streamoff_capture_first ? &out : &cap,
 	       "early STREAMOFF(second)");
+	fprintf(stderr, "STREAMOFF second done\n");
 	printf("STREAMOFF frames=%lu capture_first=%d\n", frames,
 	       streamoff_capture_first);
 	return 1;
@@ -585,6 +594,11 @@ static void setup_output(int w, int h)
 	fmt.fmt.pix_mp.plane_fmt[0].sizeimage = 1 << 20;
 	fmt.fmt.pix_mp.num_planes = 1;
 	xioctl(VIDIOC_S_FMT, &fmt, "S_FMT(OUTPUT)");
+	if (fmt.fmt.pix_mp.pixelformat != out_fourcc) {
+		fprintf(stderr, "OUTPUT S_FMT changed FOURCC %#x to %#x\n",
+			out_fourcc, fmt.fmt.pix_mp.pixelformat);
+		exit(1);
+	}
 
 	rb.count = N_OUT;
 	rb.type = fmt.type;
@@ -816,6 +830,30 @@ static int access_unit_start(const unsigned char *p, unsigned int fourcc,
 	return *picture ? p[1] & 0x80 : code >= 6 && code <= 9;
 }
 
+static size_t access_unit_end(const unsigned char *data, size_t size,
+			      size_t pos, unsigned int fourcc)
+{
+	size_t tail = fourcc == V4L2_PIX_FMT_VC1_ANNEX_G ? 2 : 3;
+	int have_slice = 0;
+
+	for (size_t scan = pos + 2; scan + tail < size; scan++) {
+		int slice, starts_au;
+
+		if (data[scan - 2] || data[scan - 1] || data[scan] != 1)
+			continue;
+		starts_au = access_unit_start(data + scan + 1, fourcc, &slice);
+		if (have_slice && starts_au) {
+			size_t next = scan - 2;
+
+			if (next > pos && data[next - 1] == 0)
+				next--;
+			return next;
+		}
+		have_slice |= slice;
+	}
+	return size;
+}
+
 int main(int argc, char **argv)
 {
 	enum v4l2_buf_type out_type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
@@ -907,6 +945,14 @@ int main(int argc, char **argv)
 		if (p) {
 			dumpf = fopen(p, "wb");
 			if (!dumpf) {
+				perror(p);
+				return 1;
+			}
+		}
+		p = getenv("FRAME_PTS");
+		if (p) {
+			ptsf = fopen(p, "w");
+			if (!ptsf) {
 				perror(p);
 				return 1;
 			}
@@ -1023,26 +1069,8 @@ int main(int argc, char **argv)
 			}
 		} else
 		while (pos < eslen) {
-			long next = eslen;
-			long scan;
-			int have_slice = 0;
+			long next = access_unit_end(esbuf, eslen, pos, out_fourcc);
 
-			for (scan = pos + 2; scan < eslen - 3; scan++) {
-				int slice, starts_au;
-
-				if (esbuf[scan - 2] || esbuf[scan - 1] || esbuf[scan] != 1)
-					continue;
-				starts_au = access_unit_start(esbuf + scan + 1,
-							     out_fourcc, &slice);
-				if (have_slice && starts_au) {
-					/* 4-byte start codes keep their leading zero */
-					next = scan - 2;
-					if (next > pos && esbuf[next - 1] == 0)
-						next--;
-					break;
-				}
-				have_slice |= slice;
-			}
 			if (next > pos) {
 				chunks[nchunks++] = next - pos;
 				pos = next;

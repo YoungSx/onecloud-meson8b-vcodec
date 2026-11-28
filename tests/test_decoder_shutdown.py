@@ -8,6 +8,41 @@ ROOT = pathlib.Path(__file__).parents[1]
 
 
 class DecoderShutdownTests(unittest.TestCase):
+    def test_active_drain_and_parser_cannot_outlive_hardware(self):
+        paths = [
+            ('vdec/vdec_helpers.c', 'int amvdec_flush_lmem_tail(',
+             'EXPORT_SYMBOL_GPL(amvdec_flush_lmem_tail)'),
+            ('vdec/codec_vc1.c',
+             'static void codec_vc1_drain_work(struct work_struct *work)\n{',
+             '\nstatic void codec_vc1_drain('),
+            ('vdec/codec_vc1.c', 'static void codec_vc1_quiesce(',
+             '\nstatic void codec_vc1_drain_work('),
+            ('vdec/codec_vc1.c', 'static int codec_vc1_stop(',
+             '\nstatic irqreturn_t codec_vc1_threaded_isr'),
+            ('vdec/vdec_1.c', 'static int vdec_1_stop(', '/* An exact divider'),
+            ('vdec/vdec.c', 'static void vdec_poweroff(', '\nvoid amvdec_recycle('),
+            ('vdec/vdec.c', 'static void vdec_stop_streaming_locked(',
+             '\nstatic void vdec_stop_streaming('),
+            ('vdec/esparser.c', 'void esparser_queue_all(',
+             '\nvoid esparser_queue_all_src('),
+        ]
+        functions = []
+        for file, start, end in paths:
+            source = (ROOT / file).read_text()
+            begin = source.index(start)
+            functions.append(source[begin:source.index(end, begin)])
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            (path / 'shutdown-paths.inc').write_text('\n'.join(functions))
+            subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-Wno-unused-but-set-variable', '-Wno-misleading-indentation',
+                            '-pthread', '-fsanitize=address,undefined',
+                            '-fno-pie', '-no-pie', '-I', str(ROOT / 'vdec'),
+                            '-I', str(path), str(ROOT / 'tests/test_decoder_shutdown_race.c'),
+                            '-o', str(path / 'check')], check=True)
+            for mode in (0, 1, 2, 3, 4):
+                subprocess.run([str(path / 'check'), str(mode)], check=True, timeout=10)
+
     def test_hevc_stop_does_not_queue_delivery_from_freed_codec(self):
         source = (ROOT / 'vdec/codec_hevc.c').read_text()
         start = source.index('static int codec_hevc_stop(')
@@ -22,7 +57,6 @@ struct amvdec_core {void *dev;};
 struct codec_hevc {int watchdog,lock;void *workspace_vaddr;dma_addr_t workspace_paddr;};
 struct amvdec_session {struct amvdec_core *core;void *priv;};
 static int locked,freed,forgotten,queued;
-static void cancel_delayed_work_sync(int *p){(void)p;}
 static void mutex_lock(int *p){(void)p;assert(!locked);locked=1;}
 static void mutex_unlock(int *p){(void)p;assert(locked);locked=0;}
 static void mutex_destroy(int *p){(void)p;assert(!locked);}

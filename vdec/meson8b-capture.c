@@ -501,11 +501,30 @@ static u32 amvdec_pool_luma(struct amvdec_session *sess)
 	return amvdec_get_output_size(sess);
 }
 
+void amvdec_picture_free_repeats(struct amvdec_picture *pic)
+{
+	while (pic->next) {
+		struct amvdec_picture *next = pic->next;
+
+		pic->next = next->next;
+		kfree(next);
+	}
+}
+
+static void amvdec_pool_forget_pictures(struct amvdec_frame_pool *pool)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(pool->picture); i++)
+		amvdec_picture_free_repeats(&pool->picture[i]);
+}
+
 static void amvdec_pool_free_slots(struct amvdec_session *sess)
 {
 	struct amvdec_frame_pool *pool = &sess->pool;
 	unsigned int i;
 
+	amvdec_pool_forget_pictures(pool);
 	for (i = 0; i < ARRAY_SIZE(pool->slot); i++)
 		if (pool->slot[i].vaddr)
 			amvdec_shadow_free(sess, &pool->slot[i]);
@@ -586,6 +605,7 @@ void amvdec_pool_give_all(struct amvdec_session *sess)
 		dev_warn(sess->core->dev,
 			 "dropping %u undelivered pictures at a parameter change\n",
 			 pool->state.len);
+		amvdec_pool_forget_pictures(pool);
 		meson8b_pool_drop(&pool->state);
 	}
 	meson8b_pool_give_all(&pool->state);
@@ -694,10 +714,6 @@ static void amvdec_pool_deliver_locked(struct amvdec_session *sess)
 		ret = amvdec_meson8b_copy_capture(sess, &pic->geo, &pool->slot[slot],
 						  &vbuf->vb2_buf);
 		mutex_lock(&pool->lock);
-		meson8b_pool_pop(&pool->state);
-		/* The picture is out of the slot; the firmware may reuse it. */
-		if (codec_ops->recycle)
-			amvdec_recycle(sess, slot);
 		if (ret) {
 			/* One picture that does not fit its buffer is no reason
 			 * to end a session that is otherwise decoding. */
@@ -721,6 +737,16 @@ static void amvdec_pool_deliver_locked(struct amvdec_session *sess)
 			sess->sequence_cap = 0;
 		container_of(vbuf, struct amvdec_vb2_buffer, vb)->eos = pic->eos;
 		v4l2_m2m_buf_done(vbuf, ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
+		if (pic->next) {
+			struct amvdec_picture *next = pic->next;
+
+			*pic = *next;
+			kfree(next);
+		} else {
+			meson8b_pool_pop(&pool->state);
+			if (codec_ops->recycle)
+				amvdec_recycle(sess, slot);
+		}
 	}
 
 	amvdec_pool_end_locked(sess);
@@ -734,7 +760,10 @@ void amvdec_pool_push(struct amvdec_session *sess, u32 slot,
 
 	mutex_lock(&pool->lock);
 	if (meson8b_pool_push(&pool->state, slot)) {
+		struct amvdec_picture rejected = *pic;
+
 		mutex_unlock(&pool->lock);
+		amvdec_picture_free_repeats(&rejected);
 		dev_err(sess->core->dev, "picture in unheld pool slot %u\n", slot);
 		amvdec_abort(sess);
 		return;
@@ -796,6 +825,7 @@ void amvdec_pool_capture_stop(struct amvdec_session *sess)
 	cancel_work_sync(&sess->pool.work);
 	mutex_lock(&sess->pool.delivery_lock);
 	mutex_lock(&sess->pool.lock);
+	amvdec_pool_forget_pictures(&sess->pool);
 	meson8b_pool_drop(&sess->pool.state);
 	sess->pool.end = AMVDEC_POOL_RUNNING;
 	memset(sess->pool.pad_cleared, 0, sizeof(sess->pool.pad_cleared));

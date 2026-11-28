@@ -36,6 +36,12 @@ int main(void) {
     check(V4L2_PIX_FMT_H264,0x41,0x40,0,0,1);
     check(V4L2_PIX_FMT_HEVC,0x02,1,0x80,1,1);
     check(V4L2_PIX_FMT_HEVC,0x02,1,0,0,1);
+    const unsigned char skips[]={0,0,1,0x0d,0xf2,0,0,1,0x0d,0xf2};
+    assert(access_unit_end(skips,sizeof(skips),0,V4L2_PIX_FMT_VC1_ANNEX_G)==5);
+    assert(access_unit_end(skips,sizeof(skips),5,V4L2_PIX_FMT_VC1_ANNEX_G)==10);
+    const unsigned char h264[]={0,0,0,1,0x65,0x80,0,0,0,1,0x41,0x80,0};
+    assert(access_unit_end(h264,sizeof(h264),0,V4L2_PIX_FMT_H264)==6);
+    assert(access_unit_end(h264,sizeof(h264),6,V4L2_PIX_FMT_H264)==sizeof(h264));
     unsigned char packet[47]={0};packet[40]=0x39;packet[41]=0x30;packet[39]=0x80;
     struct v4l2_buffer b={0};out_fourcc=V4L2_PIX_FMT_VC1_ANNEX_L;
     packet_timestamp(&b,packet,sizeof(packet),0);

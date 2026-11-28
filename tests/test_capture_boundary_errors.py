@@ -21,6 +21,8 @@ class CaptureBoundaryErrorTests(unittest.TestCase):
 #include <stdint.h>
 #include <stddef.h>
 #include <errno.h>
+#include <stdlib.h>
+#define kfree free
 #include <string.h>
 #include <linux/videodev2.h>
 typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
@@ -36,7 +38,7 @@ struct vb2_buffer {unsigned type,num_planes;void *vb2_queue;u32 size[2],payload[
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 sequence,flags,field;struct v4l2_timecode timecode;};
 struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;bool eos;int state;};
 struct amvdec_geometry {u32 width,height;};
-struct amvdec_picture {struct amvdec_geometry geo;u64 timestamp;u32 flags,field;struct v4l2_timecode timecode;bool restart,eos;};
+struct amvdec_picture {struct amvdec_picture *next;struct amvdec_geometry geo;u64 timestamp;u32 flags,field;struct v4l2_timecode timecode;bool restart,eos;};
 struct amvdec_shadow {int unused;};
 struct amvdec_frame_pool {int lock;struct meson8b_pool state;struct amvdec_picture picture[4];struct amvdec_shadow slot[4];enum amvdec_pool_end end;};
 struct amvdec_codec_ops {void *recycle;};struct format {struct amvdec_codec_ops *codec_ops;};

@@ -601,20 +601,34 @@ void amvdec_dst_buf_done_offset(struct amvdec_session *sess,
 }
 EXPORT_SYMBOL_GPL(amvdec_dst_buf_done_offset);
 
+/* Transfers the repeat chain to the pool; each event keeps the same slot. */
+void amvdec_pool_queue_picture(struct amvdec_session *sess, u32 slot,
+			       struct amvdec_picture *pic)
+{
+	struct amvdec_picture *event;
+
+	for (event = pic; event; event = event->next)
+		amvdec_mark_picture(sess, event);
+	amvdec_pool_push(sess, slot, pic);
+}
+
 void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
 			      u32 offset, u32 field)
 {
 	struct amvdec_picture pic = { .field = field };
 	bool matched;
 
-	if (offset == -1)
+	if (offset == -1) {
 		matched = amvdec_take_oldest_ts(sess, &pic);
-	else
+	} else {
 		matched = amvdec_take_offset_ts(sess, offset, &pic);
-	if (!matched)
-		dev_err(sess->core->dev_dec,
-			"Picture in slot %u done but can't match offset (%08X)\n",
-			slot, offset);
+		if (!matched) {
+			dev_err(sess->core->dev_dec,
+				"Picture in slot %u done but can't match offset (%08X)\n",
+				slot, offset);
+			matched = amvdec_take_oldest_ts(sess, &pic);
+		}
+	}
 
 	amvdec_mark_picture(sess, &pic);
 	amvdec_pool_push(sess, slot, &pic);
@@ -647,7 +661,10 @@ void amvdec_dst_buf_done_idx(struct amvdec_session *sess,
 			amvdec_abort(sess);
 			return;
 		}
-		amvdec_pool_picture_done(sess, buf_idx, offset, field);
+		if (sess->fmt_out->codec_ops->picture_done)
+			sess->fmt_out->codec_ops->picture_done(sess, buf_idx, offset, field);
+		else
+			amvdec_pool_picture_done(sess, buf_idx, offset, field);
 		return;
 	}
 
@@ -709,33 +726,42 @@ void amvdec_flush_capture_buffers(struct amvdec_session *sess)
 }
 EXPORT_SYMBOL_GPL(amvdec_flush_capture_buffers);
 
+void amvdec_dst_buf_done_tail(struct amvdec_session *sess, u32 slot, bool nonreference)
+{
+	struct amvdec_codec_ops *ops = sess->fmt_out->codec_ops;
+
+	if (ops->tail_done)
+		ops->tail_done(sess, slot, nonreference);
+	else
+		amvdec_dst_buf_done_idx(sess, slot, -1, V4L2_FIELD_NONE);
+}
+
 /*
  * Flush trailing pictures left in AMRISC local memory slots 0x52..0x57 by
  * legacy firmware (vmpeg4_mc_5 and vc1_mc) that completes the final 1-2
  * pictures only when another VOP begins.
  */
-void amvdec_flush_lmem_tail(struct amvdec_session *sess)
+int amvdec_flush_lmem_tail(struct amvdec_session *sess)
 {
 	struct amvdec_core *core = sess->core;
-	static const u8 clear_idx[] = { 0x52, 0x54, 0x55, 0x56, 0x57 };
-	static const u32 clear_val[] = { 0, 0, 0xff, 0xff, 0xff };
-	u32 kind, b_slot, new_ref, old_ref, keep_mask = 0;
+	u32 kind, b_slot, new_ref, old_ref;
 	u32 status = 0, wrrsp = 0;
-	unsigned int i;
 	int first = -1;
 
 	if (core->platform->revision != VDEC_REVISION_MESON8B)
-		return;
+		return 0;
 
 	read_poll_timeout(amvdec_read_dos, status, !(status & 1),
 			  100, 50000, false, core, MC_STATUS0);
 	/* Bit 31 stays set on idle hardware; the write-response counter is in [30:0]. */
 	read_poll_timeout(amvdec_read_dos, wrrsp, !(wrrsp & ~BIT(31)),
 			  100, 50000, false, core, MCW_DBLK_WRRSP_CNT);
-	if ((status & 1) || (wrrsp & ~BIT(31)))
+	if ((status & 1) || (wrrsp & ~BIT(31))) {
 		dev_warn(core->dev,
 			 "MC/DBLK busy at tail flush (mc=%#x wrrsp=%#x)\n",
 			 status, wrrsp);
+		return -ETIMEDOUT;
+	}
 
 	amvdec_write_dos(core, MPSR, 0);
 	amvdec_read_dos(core, MPSR);
@@ -749,31 +775,22 @@ void amvdec_flush_lmem_tail(struct amvdec_session *sess)
 	new_ref = amvdec_read_dos(core, MDB_DATA_REG);
 	amvdec_write_dos(core, MDB_ADDR_REG, 0x57);
 	old_ref = amvdec_read_dos(core, MDB_DATA_REG);
+	amvdec_write_dos(core, MDB_CTRL, 0);
 
 	if (kind == 2 && old_ref < 4)
 		first = old_ref;
 	else if (kind == 3 && b_slot < 4)
 		first = b_slot;
 
-	if (first >= 0)
-		keep_mask |= BIT(first);
-	if (new_ref < 4 && (first < 0 || new_ref != (u32)first))
-		keep_mask |= BIT(new_ref);
-
-	for (i = 0; i < ARRAY_SIZE(clear_idx); i++) {
-		amvdec_write_dos(core, MDB_ADDR_REG, clear_idx[i]);
-		amvdec_write_dos(core, MDB_DATA_REG, clear_val[i]);
-	}
-	/* Keep newly flushed slots locked until pool_work recycles them. */
-	amvdec_write_dos(core, MDB_ADDR_REG, 0x53);
-	amvdec_write_dos(core, MDB_DATA_REG, keep_mask);
+	/* MDB_DATA_REG is read-only on S805; clear host recycle mailbox before resume. */
 	amvdec_write_dos(core, AV_SCRATCH_8, 0);
 	amvdec_write_dos(core, MPSR, 1);
 
 	if (first >= 0)
-		amvdec_dst_buf_done_idx(sess, first, -1, V4L2_FIELD_NONE);
+		amvdec_dst_buf_done_tail(sess, first, kind == 3);
 	if (new_ref < 4 && (first < 0 || new_ref != (u32)first))
-		amvdec_dst_buf_done_idx(sess, new_ref, -1, V4L2_FIELD_NONE);
+		amvdec_dst_buf_done_tail(sess, new_ref, false);
+	return 0;
 }
 EXPORT_SYMBOL_GPL(amvdec_flush_lmem_tail);
 
