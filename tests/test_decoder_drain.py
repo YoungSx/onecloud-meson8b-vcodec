@@ -98,10 +98,12 @@ int main(void) {
 #include <stdint.h>
 typedef uint32_t u32;typedef uint64_t u64;
 struct work_struct {int unused;};
-struct amvdec_session {u64 last_irq_jiffies;bool irq_active;int esparser_queued_bufs;};
+struct format {u32 pixfmt;};
+struct amvdec_session {struct format *fmt_out;u64 last_irq_jiffies;bool irq_active;int esparser_queued_bufs;};
 struct CODEC {struct amvdec_session *sess;u64 drain_jiffies;bool draining;};
 static struct CODEC state;
-static u64 now,finish_irq;static int continuous,aborts,flushes;
+static u64 now,finish_irq;static int continuous,aborts,flushes,lmem_flushes;
+#define V4L2_PIX_FMT_H263 1
 #define container_of(p,t,m) (&state)
 #define READ_ONCE(x) (x)
 #define max_t(type, a, b) ((type)(a) > (type)(b) ? (type)(a) : (type)(b))
@@ -110,12 +112,18 @@ static u64 now,finish_irq;static int continuous,aborts,flushes;
 static int atomic_read(int *p){return *p;}
 static void msleep(int n){now+=n;if(continuous)state.sess->last_irq_jiffies=now;if(finish_irq && now>=finish_irq){state.sess->irq_active=false;state.sess->last_irq_jiffies=now;finish_irq=0;}}
 static void amvdec_abort(struct amvdec_session *s){(void)s;aborts++;}
+__attribute__((unused)) static void amvdec_flush_lmem_tail(struct amvdec_session *s){(void)s;lmem_flushes++;}
 static void amvdec_flush_capture_buffers(struct amvdec_session *s){(void)s;flushes++;}
 """.replace("CODEC", "codec_" + codec)
                 body += source[start:end]
+                extra = ""
+                if codec == "mpeg4":
+                    extra = "assert(lmem_flushes==4);f.pixfmt=V4L2_PIX_FMT_H263;state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(lmem_flushes==4&&flushes==5&&!state.draining);"
+                elif codec == "vc1":
+                    extra = "assert(lmem_flushes==4);"
                 body += r"""
-int main(void){struct amvdec_session s={0};struct work_struct w={0};state.sess=&s;state.drain_jiffies=100;state.draining=true;now=200;DRAIN(&w);assert(flushes==1 && !aborts && !state.draining);state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(now==300 && flushes==2 && !aborts);state.drain_jiffies=0;state.draining=true;s.irq_active=true;finish_irq=400;DRAIN(&w);assert(now==500 && flushes==3 && !aborts);state.drain_jiffies=0;state.draining=true;s.last_irq_jiffies=now;continuous=1;DRAIN(&w);assert(aborts==1 && flushes==3 && !state.draining);continuous=0;s.esparser_queued_bufs=2;state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(aborts==1 && flushes==4 && !state.draining);return 0;}
-""".replace("DRAIN", "codec_" + codec + "_drain_work")
+int main(void){struct format f={0};struct amvdec_session s={.fmt_out=&f};struct work_struct w={0};state.sess=&s;state.drain_jiffies=100;state.draining=true;now=200;DRAIN(&w);assert(flushes==1 && !aborts && !state.draining);state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(now==300 && flushes==2 && !aborts);state.drain_jiffies=0;state.draining=true;s.irq_active=true;finish_irq=400;DRAIN(&w);assert(now==500 && flushes==3 && !aborts);state.drain_jiffies=0;state.draining=true;s.last_irq_jiffies=now;continuous=1;DRAIN(&w);assert(aborts==1 && flushes==3 && !state.draining);continuous=0;s.esparser_queued_bufs=2;state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(aborts==1 && flushes==4 && !state.draining);EXTRA return 0;}
+""".replace("EXTRA", extra).replace("DRAIN", "codec_" + codec + "_drain_work")
                 with tempfile.TemporaryDirectory() as directory:
                     path = pathlib.Path(directory)
                     (path / "test.c").write_text(body)
@@ -260,6 +268,135 @@ int main(void){struct ctx ctx={0};struct core core={0};struct amvdec_session s={
                     "-fsanitize=address,undefined",
                     "-fno-pie",
                     "-no-pie",
+                    str(path / "test.c"),
+                    "-o",
+                    str(path / "test"),
+                ],
+                check=True,
+            )
+            subprocess.run([str(path / "test")], check=True)
+
+    def test_flush_lmem_tail_ordering_and_sync(self):
+        source = (ROOT / "vdec/vdec_helpers.c").read_text()
+        start = source.index("void amvdec_flush_lmem_tail(")
+        end = source.index("EXPORT_SYMBOL_GPL(amvdec_flush_lmem_tail)", start)
+        body = (
+            r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint8_t u8;
+typedef uint32_t u32;
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define BIT(n) (1u << (n))
+#define VDEC_REVISION_MESON8B 1
+#define VDEC_REVISION_GXBB 2
+#define V4L2_FIELD_NONE 0
+#include "dos_regs.h"
+struct device { int unused; };
+struct vdec_platform { int revision; };
+struct amvdec_core { struct device *dev; const struct vdec_platform *platform; };
+struct amvdec_session { struct amvdec_core *core; };
+static u32 regs[65536];
+static u32 lmem[1024];
+static u32 mps_history[8];
+static unsigned int mps_count, done_count;
+static u32 done_slots[4], done_offsets[4];
+static u32 mc_polls;
+#define dev_warn(...) ((void)0)
+#define read_poll_timeout(op, val, cond, sleep_us, timeout_us, sleep_before, args...) \
+    ({ (void)(sleep_us); (void)(timeout_us); (void)(sleep_before); \
+       int _tries = 0; do { (val) = op(args); } while (!(cond) && ++_tries < 4); })
+static u32 amvdec_read_dos(struct amvdec_core *c, u32 r) {
+    (void)c;
+    if (r == MCW_DBLK_WRRSP_CNT && mc_polls < 2) { mc_polls++; return 0x80000003u; }
+    if (r == MCW_DBLK_WRRSP_CNT) return 0x80000000u;
+    if (r == MDB_DATA_REG) return lmem[regs[MDB_ADDR_REG / 4]];
+    return regs[r / 4];
+}
+static void amvdec_write_dos(struct amvdec_core *c, u32 r, u32 v) {
+    (void)c;
+    regs[r / 4] = v;
+    if (r == MPSR && mps_count < ARRAY_SIZE(mps_history)) mps_history[mps_count++] = v;
+    if (r == MDB_DATA_REG) {
+        assert(regs[MDB_CTRL / 4] == 2 && regs[MPSR / 4] == 0);
+        lmem[regs[MDB_ADDR_REG / 4]] = v;
+    }
+}
+static void amvdec_dst_buf_done_idx(struct amvdec_session *s, u32 idx, u32 off, u32 field) {
+    (void)s; (void)field;
+    done_slots[done_count] = idx;
+    done_offsets[done_count] = off;
+    done_count++;
+}
+"""
+            + source[start:end]
+            + r"""
+static void reset_sim(void) {
+    memset(regs, 0, sizeof(regs));
+    memset(lmem, 0, sizeof(lmem));
+    mps_count = done_count = mc_polls = 0;
+}
+int main(void) {
+    struct device dev = {0};
+    struct vdec_platform gx = { .revision = VDEC_REVISION_GXBB };
+    struct vdec_platform m8b = { .revision = VDEC_REVISION_MESON8B };
+    struct amvdec_core core = { .dev = &dev, .platform = &gx };
+    struct amvdec_session s = { .core = &core };
+
+    lmem[0x52] = 2; lmem[0x56] = 1; lmem[0x57] = 0;
+    amvdec_flush_lmem_tail(&s);
+    assert(done_count == 0);
+
+    core.platform = &m8b;
+    reset_sim();
+    lmem[0x52] = 2; lmem[0x53] = 0x7; lmem[0x55] = 0xff; lmem[0x56] = 1; lmem[0x57] = 0;
+    regs[AV_SCRATCH_8 / 4] = 0xfffffff7u;
+    amvdec_flush_lmem_tail(&s);
+    assert(mc_polls == 2 && done_count == 2);
+    assert(done_slots[0] == 0 && done_slots[1] == 1);
+    assert(done_offsets[0] == (u32)-1 && done_offsets[1] == (u32)-1);
+    assert(lmem[0x52] == 0 && lmem[0x53] == 0x3 && lmem[0x54] == 0);
+    assert(lmem[0x55] == 0xff && lmem[0x56] == 0xff && lmem[0x57] == 0xff);
+    assert(regs[AV_SCRATCH_8 / 4] == 0 && mps_count == 2 && mps_history[0] == 0 && mps_history[1] == 1);
+
+    done_count = 0;
+    amvdec_flush_lmem_tail(&s);
+    assert(done_count == 0 && lmem[0x53] == 0);
+
+    reset_sim();
+    lmem[0x52] = 3; lmem[0x53] = 0x5; lmem[0x55] = 2; lmem[0x56] = 0; lmem[0x57] = 1;
+    amvdec_flush_lmem_tail(&s);
+    assert(done_count == 2 && done_slots[0] == 2 && done_slots[1] == 0 && lmem[0x53] == 0x5);
+
+    reset_sim();
+    lmem[0x52] = 0; lmem[0x53] = 0x1; lmem[0x55] = 0xff; lmem[0x56] = 0; lmem[0x57] = 0xff;
+    amvdec_flush_lmem_tail(&s);
+    assert(done_count == 1 && done_slots[0] == 0 && lmem[0x53] == 0x1);
+
+    reset_sim();
+    lmem[0x55] = 0xff; lmem[0x56] = 0xff; lmem[0x57] = 0xff;
+    amvdec_flush_lmem_tail(&s);
+    assert(done_count == 0 && lmem[0x53] == 0);
+    return 0;
+}
+"""
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            (path / "test.c").write_text(body)
+            subprocess.run(
+                [
+                    "cc",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-fsanitize=address,undefined",
+                    "-fno-pie",
+                    "-no-pie",
+                    "-I",
+                    str(ROOT / "vdec"),
                     str(path / "test.c"),
                     "-o",
                     str(path / "test"),

@@ -22,6 +22,9 @@
 
 #define MPSR			0x0c04
 #define MCPU_INTR_MSK		0x0c10
+#define MDB_ADDR_REG		0x0c6c
+#define MDB_DATA_REG		0x0c70
+#define MDB_CTRL		0x0c74
 #define CPSR			0x0c84
 
 #define IMEM_DMA_CTRL		0x0d00
@@ -55,6 +58,7 @@
 #define MDEC_PIC_DC_STATUS	0x263c
 #define ANC0_CANVAS_ADDR	0x2640
 #define MDEC_PIC_DC_THRESH	0x26e0
+#define MCW_DBLK_WRRSP_CNT	0x26ec
 
 /* Firmware interface registers */
 #define AV_SCRATCH_0		0x2700

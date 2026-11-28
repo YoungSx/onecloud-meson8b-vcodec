@@ -61,9 +61,9 @@ int main(void){
  unsigned char pixels[4]={1,2,3,4};ncap=1;capbufs[0].nplanes=1;
  capbufs[0].planes[0]=(struct plane){.start=pixels,.length=sizeof(pixels)};
  struct v4l2_plane plane={.bytesused=4};struct v4l2_buffer b={.index=0,.length=1,.m.planes=&plane};
- assert(dump_frame(&b)&&pictures==1&&slept==50000);
- plane.bytesused=0;assert(!dump_frame(&b)&&slept==50000);
- assert(!parse_capture_delay("0"));plane.bytesused=4;assert(dump_frame(&b)&&slept==50000);
+ assert(dump_frame(&b,NULL)&&pictures==1&&slept==50000);
+ plane.bytesused=0;assert(!dump_frame(&b,NULL)&&slept==50000);
+ assert(!parse_capture_delay("0"));plane.bytesused=4;assert(dump_frame(&b,NULL)&&slept==50000);
  return 0;
 }
 '''
@@ -138,7 +138,7 @@ int main(void){
  struct v4l2_plane plane={.bytesused=8};struct v4l2_buffer b={.index=0,.length=1,.m.planes=&plane};
  capture_import_planes(&b);assert(plane.m.fd==17&&plane.length==sizeof(storage));
  hashf=tmpfile();assert(hashf);
- assert(dump_frame(&b)&&pictures==1&&syncs==2);fclose(hashf);hashf=NULL;
+ assert(dump_frame(&b,NULL)&&pictures==1&&syncs==2);fclose(hashf);hashf=NULL;
  capture_cleanup();assert(!ncap&&unmaps==1&&closes==1&&destroys==1);
  capture_cleanup();assert(unmaps==1&&closes==1&&destroys==1);return 0;
 }
@@ -194,16 +194,16 @@ int main(void) {
  capbufs[0].nplanes=2;
  capbufs[0].planes[0]=(struct plane){.start=y,.length=sizeof(y)};
  capbufs[0].planes[1]=(struct plane){.start=uv,.length=sizeof(uv)};
- assert(dump_frame(&b)==1 && pictures==1);
+ assert(dump_frame(&b,NULL)==1 && pictures==1);
  hashf=tmpfile();assert(hashf);
- assert(dump_frame(&b)==1 && pictures==2);
+ assert(dump_frame(&b,NULL)==1 && pictures==2);
  rewind(hashf);unsigned long index;unsigned long long hash;size_t bytes;
  assert(fscanf(hashf,"%lu %zu %llx",&index,&bytes,&hash)==3);
  assert(index==1 && bytes==6);
  planes[0].bytesused=planes[1].bytesused=0;
- assert(!dump_frame(&b) && pictures==2);
+ assert(!dump_frame(&b,NULL) && pictures==2);
  fclose(hashf);hashf=NULL;
- assert(!dump_frame(&b) && pictures==2);
+ assert(!dump_frame(&b,NULL) && pictures==2);
  pictures=0;out_queued=1;ncap=1;assert(!run_capture_loop());
  assert(stopped==1&&polls==2&&pictures==1&&!out_queued);
  for(fault=1;fault<=2;fault++){

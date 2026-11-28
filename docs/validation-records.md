@@ -2046,3 +2046,16 @@ S805 实机临时加载验收：
 - **慢消费回压**（`tile-dslice-crop-854x480`，`CAPTURE_BUFFERS=4 CAPTURE_DELAY_MS=20`）：`EOS frames=12`，`12/12` 精确一致；
 - **提前取消与重开**（`tile-dslice-nonuni-640x384`，`STREAMOFF_AFTER=3` 分别以 `STREAMOFF_CAPTURE_FIRST=0` 与 `1` 后同节点重开）：两轮均 `EOS frames=12`、`12/12` 精确一致；
 - **动态分辨率切换**（`tile-dslice-720p-3x2` -> `tile-dslice-crop-854x480`）：`EOS frames=24 resolutions=2`，两段全平面分别 `12/12` 精确一致，`pool_bytes=0`、`dmesg` 无错误/警告。
+
+## 11-28 LMEM 尾帧交付候选与 P0 现场记录
+
+1. **#9 / #10 / #17 共享 `amvdec_flush_lmem_tail()` 候选（工作机实现 + 目标机临时模块有界实测）**：
+   - 在 `vdec/vdec_helpers.c` 提取共享 `amvdec_flush_lmem_tail()`：等待 `MC_STATUS0`（bit 0 清零）与 `MCW_DBLK_WRRSP_CNT`（`& ~BIT(31)`，硬件空闲时 bit 31 常置 `0x80000000`）写回完成，暂停 `MPSR=0` 并通过 `MDB_CTRL=2` / `MDB_ADDR_REG` / `MDB_DATA_REG` 读取 `LMEM[0x52..0x57]`（`pending_kind`、`slot_mask`、`b_slot`、`new_ref`、`old_ref`），按显示顺序交付未释放槽位，并保留本轮已推入缓冲池的 `keep_mask` 在 `LMEM[0x53]` 直至 `pool_work` 回收、清理 `0x52/0x54..0x57` 与 `AV_SCRATCH_8` 后恢复 `MPSR=1`；
+   - `codec_mpeg4` 在非 `H263` 会话的 `drain_work` 中调用该辅助函数并将静态 `in_flight` 判定放宽到 `<= 2`（避免固定在 `in_flight == 2` 上空等 3 s），保留 `H263` 既有 `00 00 01 B6` 尾帧行为；`codec_vc1` 将 `eos_sequence` 简化为 `{ 0x00, 0x00, 0x01, 0x0A }` 后走同一套 `amvdec_flush_lmem_tail()`；
+   - **临时实机全平面像素比对通过**：`wmv3` `5/5`（`Y:MAD=0.002`、`min_Y_PSNR=72.39 dB`、`U:MAD=0.000`、`V:MAD=0.000`、`0.188 s`）、`wmv3` `CAPTURE_BUFFERS=1` `5/5`（哈希全一致）、`ip-1f` `1/1`（`Y:MAD=0.006`、`Y_PSNR=70.65 dB`）、`ip-50f` `50/50`（`max_Y_MAD=0.009`、`min_Y_PSNR=68.74 dB`）、`mpeg4-ip` `30/30`（`max_Y_MAD=0.029`、`min_Y_PSNR=63.07 dB`）、`mpeg4-b` `30/30`（`max_Y_MAD=0.011`、`min_Y_PSNR=67.65 dB`），以及 `mpeg4-b` `CAPTURE_BUFFERS=1`（`30/30`）、`STREAMOFF_AFTER=3` 两种顺序（`0/1`）+ 重开（`30/30`）逐帧哈希全一致；`h263`（`128×96` `2/2`、`164×100` `3/3`）无回归；
+   - **#11 补充定位**：用 `--ref-format nv12` 核对 `testsrc-q2` 确认 `hw 0`（I 帧）全 15 个宏块行零偏差（此前 `U/V_MAD~90` 源于参考文件为 NV12），B 帧在 `0..10` 行及第 11 行 `(0..5,11)` 正确解码后于 `(6,11)` 停止写入（`my>=12` 全零），且 `testsrc-q2` 在每 60 宏块带由 FFmpeg 插入了 MPEG-4 `0000` resync marker（`ts_bf1`/`ts_q6`/`ts_topcrop`/`ts_scroll` `-f m4v` 均已输出 `12/12`）；
+   - **#14 / #7 客户机缓冲并发扩展**：`tests/res-switch-test.c` 新增 `ENCODE_BUFFERS=1..4` 流水线支持，主机 `test_transcode_client` / `test_capture_client` 全通过；
+   - **主机回归与静态检查**：`tests/test_decoder_drain.py` 新增 `test_flush_lmem_tail_ordering_and_sync`（覆盖 `MCW_DBLK_WRRSP_CNT` bit31、显示顺序、单帧/空流、`keep_mask` 与非 Meson8b 跳过）；`vdec/` 变更通过 `checkpatch.pl --strict` 0 错误/0 警告/0 检查。
+2. **#34 与 #4 现场记录（实机恢复边界）**：
+   - 在前置多缓冲 `vdec->venc` 转码压测后，目标机 `meson8b-vcodec.service` 曾因 `/usr/bin/python3.8` 启动报错 `_PySys_InitCore` 失败；经对比页 516 缓存读取与 `iflag=direct` 磁盘读取发现 2119 B 页缓存瞬时差异（同期伴随大量 CMA 迁移扫描），执行 `echo 1 > /proc/sys/vm/drop_caches` 后缓存恢复与磁盘 `md5` 一致，`meson8b-vcodec.service` 与全部五业务容器恢复正常；
+   - 随后在验证 `stop-start-test`（`pass=0` `13/13 LAST` 与 `keep_mask` 无异常，`pass=1` 停留在 `revents=0x1` 空转返回）及四组 `ts_*` 变体（各 `12/12`）末尾回传压缩文件前，目标机经 Tailnet 失联（`last seen` 与失联时间戳吻合）；在设备重新上线前，`WVC1`（`SA00040`/`SA00050`）重测、`DEC_CMD_STOP -> START` `pass=1` 诊断与 `ts_*` 变体像素比对暂停，待硬件恢复窗口续测。

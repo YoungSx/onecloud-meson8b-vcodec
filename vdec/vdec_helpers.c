@@ -5,11 +5,13 @@
  */
 
 #include <linux/gcd.h>
+#include <linux/iopoll.h>
 #include <media/v4l2-mem2mem.h>
 #include <media/v4l2-event.h>
 #include <media/videobuf2-dma-contig.h>
 
 #include "vdec_helpers.h"
+#include "dos_regs.h"
 #include "codec-par.h"
 #include "../runtime/meson8b-runtime.h"
 
@@ -706,6 +708,74 @@ void amvdec_flush_capture_buffers(struct amvdec_session *sess)
 	v4l2_m2m_buf_done(last, VB2_BUF_STATE_DONE);
 }
 EXPORT_SYMBOL_GPL(amvdec_flush_capture_buffers);
+
+/*
+ * Flush trailing pictures left in AMRISC local memory slots 0x52..0x57 by
+ * legacy firmware (vmpeg4_mc_5 and vc1_mc) that completes the final 1-2
+ * pictures only when another VOP begins.
+ */
+void amvdec_flush_lmem_tail(struct amvdec_session *sess)
+{
+	struct amvdec_core *core = sess->core;
+	static const u8 clear_idx[] = { 0x52, 0x54, 0x55, 0x56, 0x57 };
+	static const u32 clear_val[] = { 0, 0, 0xff, 0xff, 0xff };
+	u32 kind, b_slot, new_ref, old_ref, keep_mask = 0;
+	u32 status = 0, wrrsp = 0;
+	unsigned int i;
+	int first = -1;
+
+	if (core->platform->revision != VDEC_REVISION_MESON8B)
+		return;
+
+	read_poll_timeout(amvdec_read_dos, status, !(status & 1),
+			  100, 50000, false, core, MC_STATUS0);
+	/* Bit 31 stays set on idle hardware; the write-response counter is in [30:0]. */
+	read_poll_timeout(amvdec_read_dos, wrrsp, !(wrrsp & ~BIT(31)),
+			  100, 50000, false, core, MCW_DBLK_WRRSP_CNT);
+	if ((status & 1) || (wrrsp & ~BIT(31)))
+		dev_warn(core->dev,
+			 "MC/DBLK busy at tail flush (mc=%#x wrrsp=%#x)\n",
+			 status, wrrsp);
+
+	amvdec_write_dos(core, MPSR, 0);
+	amvdec_read_dos(core, MPSR);
+	amvdec_write_dos(core, MDB_CTRL, 2);
+
+	amvdec_write_dos(core, MDB_ADDR_REG, 0x52);
+	kind = amvdec_read_dos(core, MDB_DATA_REG);
+	amvdec_write_dos(core, MDB_ADDR_REG, 0x55);
+	b_slot = amvdec_read_dos(core, MDB_DATA_REG);
+	amvdec_write_dos(core, MDB_ADDR_REG, 0x56);
+	new_ref = amvdec_read_dos(core, MDB_DATA_REG);
+	amvdec_write_dos(core, MDB_ADDR_REG, 0x57);
+	old_ref = amvdec_read_dos(core, MDB_DATA_REG);
+
+	if (kind == 2 && old_ref < 4)
+		first = old_ref;
+	else if (kind == 3 && b_slot < 4)
+		first = b_slot;
+
+	if (first >= 0)
+		keep_mask |= BIT(first);
+	if (new_ref < 4 && (first < 0 || new_ref != (u32)first))
+		keep_mask |= BIT(new_ref);
+
+	for (i = 0; i < ARRAY_SIZE(clear_idx); i++) {
+		amvdec_write_dos(core, MDB_ADDR_REG, clear_idx[i]);
+		amvdec_write_dos(core, MDB_DATA_REG, clear_val[i]);
+	}
+	/* Keep newly flushed slots locked until pool_work recycles them. */
+	amvdec_write_dos(core, MDB_ADDR_REG, 0x53);
+	amvdec_write_dos(core, MDB_DATA_REG, keep_mask);
+	amvdec_write_dos(core, AV_SCRATCH_8, 0);
+	amvdec_write_dos(core, MPSR, 1);
+
+	if (first >= 0)
+		amvdec_dst_buf_done_idx(sess, first, -1, V4L2_FIELD_NONE);
+	if (new_ref < 4 && (first < 0 || new_ref != (u32)first))
+		amvdec_dst_buf_done_idx(sess, new_ref, -1, V4L2_FIELD_NONE);
+}
+EXPORT_SYMBOL_GPL(amvdec_flush_lmem_tail);
 
 /* Legacy firmware expands an extended PAR into numerator:denominator bytes. */
 void amvdec_set_par_from_ratio(struct amvdec_session *sess, u32 ratio, u32 idc_count)

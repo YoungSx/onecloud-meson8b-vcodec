@@ -77,14 +77,9 @@ static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffe
 	return 0;
 }
 
-/* End of sequence, then one frame start. Same firmware rule as MPEG1/2:
- * a picture completes only when the next one starts, so the end code alone
- * leaves the last picture pending. Exactly one start is sent; a second
- * would release the empty picture the first began.
- */
+/* End of sequence; trailing slots are flushed from LMEM once idle. */
 static const u8 eos_sequence[SZ_1K] = {
 	0x00, 0x00, 0x01, 0x0A,
-	0x00, 0x00, 0x01, 0x0D,
 };
 
 static int codec_vc1_can_recycle(struct amvdec_core *core)
@@ -210,7 +205,7 @@ static void codec_vc1_drain_work(struct work_struct *work)
 		irq_quiet = !READ_ONCE(sess->irq_active) &&
 			!time_is_after_jiffies64(quiet_after + msecs_to_jiffies(100));
 
-		if (irq_quiet && in_flight <= 1)
+		if (irq_quiet && in_flight <= 2)
 			break;
 
 		msleep(20);
@@ -222,6 +217,7 @@ static void codec_vc1_drain_work(struct work_struct *work)
 		amvdec_abort(sess);
 		return;
 	}
+	amvdec_flush_lmem_tail(sess);
 	amvdec_flush_capture_buffers(sess);
 }
 

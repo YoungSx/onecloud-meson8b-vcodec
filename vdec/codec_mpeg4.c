@@ -227,7 +227,7 @@ static void codec_mpeg4_drain_work(struct work_struct *work)
 		irq_quiet = !READ_ONCE(sess->irq_active) &&
 			!time_is_after_jiffies64(quiet_after + msecs_to_jiffies(100));
 
-		if (irq_quiet && in_flight <= 1)
+		if (irq_quiet && in_flight <= 2)
 			break;
 
 		msleep(20);
@@ -239,6 +239,8 @@ static void codec_mpeg4_drain_work(struct work_struct *work)
 		amvdec_abort(sess);
 		return;
 	}
+	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263)
+		amvdec_flush_lmem_tail(sess);
 	amvdec_flush_capture_buffers(sess);
 }
 

@@ -72,6 +72,9 @@ B 帧流三轮 `150/150` 且哈希全一致；#16 完成 720p no-slice 15/15 与
 [11-28 P1/P2/P3 补齐实机验证与一手源码审计](validation-records.md#11-28-p1p2p3-补齐实机验证与一手源码审计)
 与[11-28 #15 收尾验收](validation-records.md#11-28-15-hevc-tiles-与多-dependent-slice-混合收尾验收)。
 
+后续工作机与目标机临时加载推进 #9/#10/#17 共享 LMEM 尾帧交付候选（`amvdec_flush_lmem_tail()`）：在临时加载下已通过 WMV3 `5/5`（含 `CAPTURE_BUFFERS=1`、`0.188 s`）、MPEG-4 `ip-1f` `1/1`、`ip-50f` `50/50`、`mpeg4-ip` `30/30`、`mpeg4-b` `30/30`（含 `CAPTURE_BUFFERS=1` 与双 `STREAMOFF`+重开）及 H.263 `2/2`、`3/3` 无回归；但随后的 `stop-start-test` 复验中目标机经 Tailnet 失联（#4 再现），`DEC_CMD_STOP -> START` `pass=1` 与 `WVC1`（`SA00040`/`SA00050`）重测仍待设备恢复后补齐，生产在役包尚未更新，详见
+[11-28 LMEM 尾帧候选实机与中断记录](validation-records.md#11-28-lmem-尾帧交付候选与-p0-现场记录)。
+
 | 组件 | 当前记录 |
 | --- | --- |
 | 内核 / boot DT / CMA | 原版5.15.79-meson；启动文件未替换，CMA64 MiB。 |

@@ -88,7 +88,7 @@ static void scenario(void){
  if(fault==3)planes[0].data_offset=8;
  if(fault==4)b.flags=V4L2_BUF_FLAG_ERROR;
  for(unsigned frame=0;frame<3;frame++){
-  finished=0;assert(dump_frame(&b)&&finished==2&&!queued);
+  finished=0;assert(dump_frame(&b,NULL)&&finished==2&&!queued);
   for(unsigned i=0;i<sizeof(luma);i++)assert(luma[i]==0xa5);
   for(unsigned i=0;i<sizeof(chroma);i++)assert(chroma[i]==0x5a);
  }
@@ -126,3 +126,121 @@ int main(void){
                                     env=env, capture_output=True)
             self.assertEqual(result.returncode, 2)
             self.assertIn(b'requires CAPTURE_DMABUF and ENCODE_STREAM', result.stderr)
+
+    def test_pipelined_shared_buffers(self):
+        code = r'''
+#define ioctl mock_ioctl
+#define mmap mock_mmap
+#define munmap mock_munmap
+#define poll mock_poll
+#define open mock_open
+#define close mock_close
+#define main diagnostic_main
+#include "res-switch-test.c"
+#undef main
+#include <assert.h>
+#include <stdarg.h>
+static unsigned char encoded[2][4096], luma[3][65536], chroma[3][32768];
+static unsigned inflight_cap, inflight_out, requeued, unmapped, closed;
+static struct { unsigned vdec_idx; long sec; unsigned bytes; } ring[8];
+static unsigned rhead, rtail;
+int mock_open(const char *path, int flags, ...){(void)path;(void)flags;return 33;}
+int mock_close(int file){assert(file==33);closed++;return 0;}
+void *mock_mmap(void *p, size_t n, int prot, int flags, int file, off_t off){
+ (void)p;(void)n;(void)prot;(void)flags;(void)file;
+ return encoded[off == 8192 ? 0 : 1];
+}
+int mock_munmap(void *p, size_t n){(void)p;(void)n;unmapped++;return 0;}
+int mock_poll(struct pollfd *p, nfds_t count, int t){(void)count;(void)t;p->revents=POLLIN;return 1;}
+int mock_ioctl(int file, unsigned long request, ...){
+ va_list ap; va_start(ap, request); void *arg = va_arg(ap, void *); va_end(ap);
+ if (file == 99) {
+  struct v4l2_buffer *vb = arg;
+  assert(request == VIDIOC_QBUF && vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+  assert(vb->index == requeued);
+  requeued++;
+  return 0;
+ }
+ assert(file == 33);
+ if (request == VIDIOC_S_FMT) {
+  struct v4l2_format *f = arg;
+  if (V4L2_TYPE_IS_OUTPUT(f->type)) {
+   f->fmt.pix_mp.plane_fmt[0].sizeimage = 2048;
+   f->fmt.pix_mp.plane_fmt[1].sizeimage = 1024;
+  } else f->fmt.pix_mp.num_planes = 1;
+  return 0;
+ }
+ if (request == VIDIOC_REQBUFS) {
+  struct v4l2_requestbuffers *r = arg;
+  assert(r->count == 2);
+  return 0;
+ }
+ if (request == VIDIOC_QUERYBUF) {
+  struct v4l2_buffer *b = arg;
+  b->m.planes[0].length = 4096;
+  b->m.planes[0].m.mem_offset = b->index ? 16384 : 8192;
+  return 0;
+ }
+ if (request == VIDIOC_STREAMON || request == VIDIOC_STREAMOFF || request == VIDIOC_ENCODER_CMD)
+  return 0;
+ struct v4l2_buffer *b = arg;
+ if (request == VIDIOC_QBUF) {
+  if (V4L2_TYPE_IS_CAPTURE(b->type)) { inflight_cap++; return 0; }
+  assert(b->memory == V4L2_MEMORY_DMABUF && b->length == 2);
+  assert(b->m.planes[0].m.fd == 20 + b->timestamp.tv_sec);
+  ring[rtail].sec = b->timestamp.tv_sec;
+  ring[rtail].bytes = 20 + (unsigned)b->timestamp.tv_sec;
+  rtail++;
+  inflight_out++;
+  return 0;
+ }
+ assert(request == VIDIOC_DQBUF);
+ if (V4L2_TYPE_IS_CAPTURE(b->type)) {
+  if (!inflight_out && inflight_cap) {
+   b->flags = V4L2_BUF_FLAG_LAST; b->m.planes[0].bytesused = 0; inflight_cap--; return 0;
+  }
+  assert(inflight_cap && inflight_out);
+  b->index = rhead % 2;
+  b->timestamp.tv_sec = ring[rhead].sec;
+  b->timestamp.tv_usec = 0;
+  b->m.planes[0].bytesused = ring[rhead].bytes;
+  inflight_cap--;
+  return 0;
+ }
+ assert(inflight_out);
+ b->index = rhead % 2;
+ rhead++;
+ inflight_out--;
+ return 0;
+}
+int main(void){
+ fd = 99; capture_drm = 44; encode_device = "/dev/enc"; encode_buffers = 2; ncap = 3;
+ for (int i = 0; i < 3; i++) {
+  capbufs[i].nplanes = 2;
+  capbufs[i].planes[0] = (struct plane){.start = luma[i], .length = 65536, .dma_fd = 20 + i};
+  capbufs[i].planes[1] = (struct plane){.start = chroma[i], .length = 32768, .dma_fd = 30 + i};
+ }
+ struct v4l2_pix_format_mplane pix = {.width=64,.height=32,.pixelformat=V4L2_PIX_FMT_NV12M,.num_planes=2,
+  .plane_fmt={{.sizeimage=65536,.bytesperline=64},{.sizeimage=32768,.bytesperline=64}}};
+ encode_stream = tmpfile(); assert(encode_stream); encode_setup(&pix);
+ for (int i = 0; i < 3; i++) {
+  struct v4l2_plane planes[2] = {{.bytesused = 65536}, {.bytesused = 32768}};
+  struct v4l2_buffer b = {.index = (unsigned)i, .length = 2, .m.planes = planes, .timestamp = {.tv_sec = i}};
+  bool req = true;
+  assert(dump_frame(&b, &req) && !req);
+ }
+ assert(requeued == 1 && enc_inflight == 2);
+ encode_stop(true);
+ assert(!enc_inflight && ftell(encode_stream) == 20 + 21 + 22 && unmapped == 2 && closed == 1);
+ fclose(encode_stream);
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'test.c').write_text(code)
+            subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                            '-I', str(ROOT / 'tests'), str(root / 'test.c'),
+                            '-o', str(root / 'test')], check=True)
+            subprocess.run([str(root / 'test')], check=True)

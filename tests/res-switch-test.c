@@ -37,6 +37,7 @@ typedef uint32_t u32;
 
 #define N_OUT 4
 #define MAX_CAP 32
+#define MAX_ENC 4
 
 struct plane {
 	void *start;
@@ -77,10 +78,19 @@ static uint64_t *input_pts;
 static const char *encode_device;
 static FILE *encode_stream;
 static int encode_fd = -1;
-static void *encode_data;
-static unsigned int encode_size;
+static unsigned int encode_buffers = 1;
+static void *encode_caps[MAX_ENC];
+static unsigned int encode_sizes[MAX_ENC];
 static unsigned int encode_streaming;
 static struct v4l2_pix_format_mplane encode_format;
+struct enc_pending {
+	unsigned int vdec_idx;
+	unsigned int slot;
+	struct timeval ts;
+};
+static struct enc_pending enc_ring[MAX_ENC];
+static bool enc_slot_busy[MAX_ENC];
+static unsigned int enc_head, enc_tail, enc_inflight;
 
 static void encode_ioctl(unsigned long request, void *argument, const char *what)
 {
@@ -111,13 +121,55 @@ static struct v4l2_buffer encode_dequeue(unsigned int type, unsigned int count,
 	exit(1);
 }
 
-static void encode_capture_queue(void)
+static void capture_import_planes(struct v4l2_buffer *b);
+static void xioctl(unsigned long req, void *arg, const char *what);
+
+static void encode_capture_queue(unsigned int slot)
 {
-	struct v4l2_plane plane = { .length = encode_size };
+	struct v4l2_plane plane = { .length = encode_sizes[slot] };
 	struct v4l2_buffer b = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
-		.memory = V4L2_MEMORY_MMAP, .length = 1, .m.planes = &plane };
+		.memory = V4L2_MEMORY_MMAP, .index = slot,
+		.length = 1, .m.planes = &plane };
 
 	encode_ioctl(VIDIOC_QBUF, &b, "encoder CAPTURE QBUF");
+}
+
+static void encode_finish_one(bool requeue_vdec)
+{
+	struct enc_pending item = enc_ring[enc_head];
+	struct v4l2_plane planes[2] = {0};
+	struct v4l2_buffer b;
+
+	b = encode_dequeue(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, 1, planes);
+	if (b.index >= encode_buffers || (b.flags & V4L2_BUF_FLAG_ERROR) ||
+	    !planes[0].bytesused || planes[0].bytesused > encode_sizes[b.index] ||
+	    b.timestamp.tv_sec != item.ts.tv_sec ||
+	    b.timestamp.tv_usec != item.ts.tv_usec) {
+		fprintf(stderr, "invalid encoder completion\n");
+		exit(1);
+	}
+	if (fwrite(encode_caps[b.index], 1, planes[0].bytesused, encode_stream) != planes[0].bytesused) {
+		perror("encoded stream write");
+		exit(1);
+	}
+	memset(planes, 0, sizeof(planes));
+	b = encode_dequeue(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, 2, planes);
+	if (b.index >= encode_buffers || (b.flags & V4L2_BUF_FLAG_ERROR)) {
+		fprintf(stderr, "encoder did not return shared input\n");
+		exit(1);
+	}
+	enc_slot_busy[b.index] = false;
+	enc_head = (enc_head + 1) % encode_buffers;
+	enc_inflight--;
+	if (requeue_vdec) {
+		struct v4l2_plane vplanes[VIDEO_MAX_PLANES] = {0};
+		struct v4l2_buffer vb = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+			.memory = V4L2_MEMORY_DMABUF, .index = item.vdec_idx,
+			.length = capbufs[item.vdec_idx].nplanes, .m.planes = vplanes };
+
+		capture_import_planes(&vb);
+		xioctl(VIDIOC_QBUF, &vb, "QBUF(CAPTURE)");
+	}
 }
 
 /* Stop the consumer before releasing any imported producer buffers. */
@@ -132,7 +184,9 @@ static void encode_stop(bool drain)
 		struct v4l2_plane plane = {0};
 		struct v4l2_buffer b;
 
-		encode_capture_queue();
+		while (enc_inflight > 0)
+			encode_finish_one(false);
+		encode_capture_queue(0);
 		encode_ioctl(VIDIOC_ENCODER_CMD, &command, "encoder STOP");
 		b = encode_dequeue(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, 1, &plane);
 		if (!(b.flags & V4L2_BUF_FLAG_LAST) || (b.flags & V4L2_BUF_FLAG_ERROR) || plane.bytesused) {
@@ -148,21 +202,25 @@ static void encode_stop(bool drain)
 		type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 		encode_ioctl(VIDIOC_STREAMOFF, &type, "encoder CAPTURE STREAMOFF");
 	}
-	if (encode_data && encode_data != MAP_FAILED)
-		munmap(encode_data, encode_size);
+	for (unsigned int i = 0; i < encode_buffers; i++) {
+		if (encode_caps[i] && encode_caps[i] != MAP_FAILED)
+			munmap(encode_caps[i], encode_sizes[i]);
+		encode_caps[i] = NULL;
+		encode_sizes[i] = 0;
+		enc_slot_busy[i] = false;
+	}
+	enc_head = 0;
+	enc_tail = 0;
+	enc_inflight = 0;
 	close(encode_fd);
 	encode_fd = -1;
 	encode_streaming = 0;
-	encode_data = NULL;
 }
 
 static void encode_setup(const struct v4l2_pix_format_mplane *source)
 {
 	struct v4l2_format f = { .type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE };
-	struct v4l2_requestbuffers r = { .type = f.type, .memory = V4L2_MEMORY_DMABUF, .count = 1 };
-	struct v4l2_plane plane = {0};
-	struct v4l2_buffer b = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
-		.memory = V4L2_MEMORY_MMAP, .length = 1, .m.planes = &plane };
+	struct v4l2_requestbuffers r = { .type = f.type, .memory = V4L2_MEMORY_DMABUF, .count = encode_buffers };
 	unsigned int type;
 
 	if (!encode_device)
@@ -199,19 +257,30 @@ static void encode_setup(const struct v4l2_pix_format_mplane *source)
 		exit(1);
 	}
 	encode_ioctl(VIDIOC_REQBUFS, &r, "encoder OUTPUT REQBUFS");
-	r.type = b.type;
-	r.memory = b.memory;
-	r.count = 1;
+	r.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	r.memory = V4L2_MEMORY_MMAP;
+	r.count = encode_buffers;
 	encode_ioctl(VIDIOC_REQBUFS, &r, "encoder CAPTURE REQBUFS");
-	encode_ioctl(VIDIOC_QUERYBUF, &b, "encoder CAPTURE QUERYBUF");
-	encode_size = plane.length;
-	encode_data = mmap(NULL, encode_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-			   encode_fd, plane.m.mem_offset);
-	if (encode_data == MAP_FAILED) {
-		perror("encoder capture mmap");
-		exit(1);
+	for (unsigned int i = 0; i < encode_buffers; i++) {
+		struct v4l2_plane plane = {0};
+		struct v4l2_buffer b = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+			.memory = V4L2_MEMORY_MMAP, .index = i,
+			.length = 1, .m.planes = &plane };
+
+		encode_ioctl(VIDIOC_QUERYBUF, &b, "encoder CAPTURE QUERYBUF");
+		encode_sizes[i] = plane.length;
+		encode_caps[i] = mmap(NULL, encode_sizes[i], PROT_READ | PROT_WRITE,
+				      MAP_SHARED, encode_fd, plane.m.mem_offset);
+		if (encode_caps[i] == MAP_FAILED) {
+			perror("encoder capture mmap");
+			exit(1);
+		}
+		enc_slot_busy[i] = false;
 	}
-	type = b.type;
+	enc_head = 0;
+	enc_tail = 0;
+	enc_inflight = 0;
+	type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	encode_ioctl(VIDIOC_STREAMON, &type, "encoder CAPTURE STREAMON");
 	encode_streaming |= 2;
 	type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
@@ -220,16 +289,17 @@ static void encode_setup(const struct v4l2_pix_format_mplane *source)
 }
 
 /* The decoder's DQBUF grants ownership until both encoder queues return. */
-static void encode_frame(const struct v4l2_buffer *source)
+static bool encode_frame(const struct v4l2_buffer *source)
 {
 	struct v4l2_plane planes[2] = {0};
 	struct v4l2_buffer b = { .type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
 		.memory = V4L2_MEMORY_DMABUF, .length = 2, .m.planes = planes,
 		.timestamp = source->timestamp };
 	const struct buffer *buffer;
+	unsigned int slot = 0;
 
 	if (!encode_device || !source->m.planes[0].bytesused)
-		return;
+		return true;
 	if (encode_fd < 0 || source->index >= (unsigned int)ncap || source->length != 2 ||
 	    (source->flags & V4L2_BUF_FLAG_ERROR)) {
 		fprintf(stderr, "invalid decoder picture for encoder\n");
@@ -251,26 +321,28 @@ static void encode_frame(const struct v4l2_buffer *source)
 		planes[i].length = buffer->planes[i].length;
 		planes[i].bytesused = source->m.planes[i].bytesused;
 	}
-	encode_capture_queue();
+	if (enc_inflight >= encode_buffers)
+		encode_finish_one(encode_buffers > 1);
+	while (slot < encode_buffers && enc_slot_busy[slot])
+		slot++;
+	if (slot >= encode_buffers) {
+		fprintf(stderr, "no free encoder slot\n");
+		exit(1);
+	}
+	b.index = slot;
+	encode_capture_queue(slot);
 	encode_ioctl(VIDIOC_QBUF, &b, "encoder OUTPUT QBUF");
-	memset(planes, 0, sizeof(planes));
-	b = encode_dequeue(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, 1, planes);
-	if (b.index || (b.flags & V4L2_BUF_FLAG_ERROR) || !planes[0].bytesused ||
-	    planes[0].bytesused > encode_size ||
-	    b.timestamp.tv_sec != source->timestamp.tv_sec ||
-	    b.timestamp.tv_usec != source->timestamp.tv_usec) {
-		fprintf(stderr, "invalid encoder completion\n");
-		exit(1);
+	enc_slot_busy[slot] = true;
+	enc_ring[enc_tail] = (struct enc_pending){
+		.vdec_idx = source->index, .slot = slot, .ts = source->timestamp,
+	};
+	enc_tail = (enc_tail + 1) % encode_buffers;
+	enc_inflight++;
+	if (encode_buffers == 1) {
+		encode_finish_one(false);
+		return true;
 	}
-	if (fwrite(encode_data, 1, planes[0].bytesused, encode_stream) != planes[0].bytesused) {
-		perror("encoded stream write");
-		exit(1);
-	}
-	b = encode_dequeue(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, 2, planes);
-	if (b.index || (b.flags & V4L2_BUF_FLAG_ERROR)) {
-		fprintf(stderr, "encoder did not return shared input\n");
-		exit(1);
-	}
+	return false;
 }
 
 static int parse_capture_size(const char *text)
@@ -442,10 +514,11 @@ static void packet_timestamp(struct v4l2_buffer *buffer, const unsigned char *pa
 		buffer->flags |= V4L2_BUF_FLAG_KEYFRAME;
 }
 
-static int dump_frame(struct v4l2_buffer *b)
+static int dump_frame(struct v4l2_buffer *b, bool *requeue_vdec)
 {
 	unsigned long long hash = 0xcbf29ce484222325ULL;
 	size_t bytes = 0;
+	bool req = true;
 
 	for (int j = 0; j < capbufs[b->index].nplanes; j++) {
 		const unsigned char *p = capbufs[b->index].planes[j].start;
@@ -467,13 +540,15 @@ static int dump_frame(struct v4l2_buffer *b)
 	if (bytes)
 		pictures++;
 	if (bytes)
-		encode_frame(b);
+		req = encode_frame(b);
+	if (requeue_vdec)
+		*requeue_vdec = req;
 	if (bytes && capture_delay_ms)
 		usleep(capture_delay_ms * 1000);
 	return bytes != 0;
 }
 
-static void xioctl(int req, void *arg, const char *what)
+static void xioctl(unsigned long req, void *arg, const char *what)
 {
 	if (ioctl(fd, req, arg) < 0) {
 		fprintf(stderr, "%s: %s\n", what, strerror(errno));
@@ -658,6 +733,7 @@ static void setup_capture(void)
 static void drain_capture(enum v4l2_buf_type type)
 {
 	for (;;) {
+		bool requeue = true;
 		struct pollfd pfd = { .fd = fd, .events = POLLIN };
 		struct v4l2_buffer b = {0};
 		struct v4l2_plane planes[VIDEO_MAX_PLANES] = {0};
@@ -678,11 +754,13 @@ static void drain_capture(enum v4l2_buf_type type)
 			fprintf(stderr, "drain DQBUF: %s\n", strerror(errno));
 			return;
 		}
-		dump_frame(&b);
+		dump_frame(&b, &requeue);
 		if (b.flags & V4L2_BUF_FLAG_LAST)
 			return;
-		capture_import_planes(&b);
-		xioctl(VIDIOC_QBUF, &b, "QBUF(CAPTURE)");
+		if (requeue) {
+			capture_import_planes(&b);
+			xioctl(VIDIOC_QBUF, &b, "QBUF(CAPTURE)");
+		}
 	}
 }
 
@@ -775,6 +853,16 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	encode_device = getenv("ENCODE_DEVICE");
+	if (getenv("ENCODE_BUFFERS")) {
+		char *end;
+		unsigned long n = strtoul(getenv("ENCODE_BUFFERS"), &end, 10);
+
+		if (*end || n < 1 || n > MAX_ENC) {
+			fprintf(stderr, "ENCODE_BUFFERS must be 1..%d\n", MAX_ENC);
+			return 2;
+		}
+		encode_buffers = n;
+	}
 	if (encode_device) {
 		const char *path = getenv("ENCODE_STREAM");
 
@@ -1083,11 +1171,13 @@ int main(int argc, char **argv)
 			b.length = VIDEO_MAX_PLANES;
 			b.m.planes = planes;
 			if (ioctl(fd, VIDIOC_DQBUF, &b) == 0) {
+				bool requeue = true;
+
 				if (b.flags & V4L2_BUF_FLAG_ERROR) {
 					fprintf(stderr, "decoder returned a corrupt picture\n");
 					return 1;
 				}
-				dump_frame(&b);
+				dump_frame(&b, &requeue);
 				if (stop_early(pictures))
 					return 0;
 				if (b.flags & V4L2_BUF_FLAG_LAST) {
@@ -1100,8 +1190,10 @@ int main(int argc, char **argv)
 					       pictures, resolutions);
 					return 0;
 				}
-				capture_import_planes(&b);
-				xioctl(VIDIOC_QBUF, &b, "QBUF(CAPTURE)");
+				if (requeue) {
+					capture_import_planes(&b);
+					xioctl(VIDIOC_QBUF, &b, "QBUF(CAPTURE)");
+				}
 			} else if (errno != EAGAIN) {
 				perror("DQBUF(CAPTURE)");
 				return 1;
