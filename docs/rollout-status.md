@@ -1,5 +1,17 @@
 # 生产部署快照 / Deployment snapshot
 
+取消/显示事件候选已完成临时实机验收：VC-1 `15/15`、`30/30` 与 WMV3 `5/5`，
+完整输入/输出时间戳、单缓冲、两种取消顺序+重开与并发 STOP/STREAMOFF 通过；
+随后恢复原生产模块，三个服务、五业务容器与四项 HTTP 200 正常，`pool_bytes=0`。
+候选尚未替换生产整包；历史整机失联因果仍开放。详见
+[完整事件与取消验收](validation-records.md#11-28-完整显示事件与命令停机验收)。
+
+**11-28 13:36 UTC 重启恢复已核对**：此前 WMV3 取消矩阵中断、SSH 不可达，
+用户重启后重新连通。生产三个模块均已加载，安装文件 SHA256 与测试前一致；
+`meson8b-vcodec` / `containerd` / `docker` 为 active，五业务容器运行、四项 HTTP
+均 200，`pool_bytes=0`。本轮未重新加载候选或重跑取消测试；取消故障根因与
+恢复矩阵仍未闭环。详见[FOURCC 复验与中断](validation-records.md#11-28-vc-1-fourcc-复验与取消矩阵中断)。
+
 2026-11-27 UTC最后核对的精确来源。用户重启后验证恢复；后续Tailnet故障期间
 本地网页正常，远程现已恢复，链路根因仍未闭环。本文是部署记录；新设备按
 [安装指南](installation.md)，历史版本按[验证记录](validation-records.md)复核。
@@ -72,7 +84,7 @@ B 帧流三轮 `150/150` 且哈希全一致；#16 完成 720p no-slice 15/15 与
 [11-28 P1/P2/P3 补齐实机验证与一手源码审计](validation-records.md#11-28-p1p2p3-补齐实机验证与一手源码审计)
 与[11-28 #15 收尾验收](validation-records.md#11-28-15-hevc-tiles-与多-dependent-slice-混合收尾验收)。
 
-后续工作机与目标机临时加载推进 #9/#10/#17 共享 LMEM 尾帧交付候选（`amvdec_flush_lmem_tail()`）：在临时加载下已通过 WMV3 `5/5`（含 `CAPTURE_BUFFERS=1`、`0.188 s`）、MPEG-4 `ip-1f` `1/1`、`ip-50f` `50/50`、`mpeg4-ip` `30/30`、`mpeg4-b` `30/30`（含 `CAPTURE_BUFFERS=1` 与双 `STREAMOFF`+重开）及 H.263 `2/2`、`3/3` 无回归；但随后的 `stop-start-test` 复验中目标机经 Tailnet 失联（#4 再现），`DEC_CMD_STOP -> START` `pass=1` 与 `WVC1`（`SA00040`/`SA00050`）重测仍待设备恢复后补齐，生产在役包尚未更新，详见
+后续工作机与目标机临时加载推进 #9/#10/#17 共享 LMEM 尾帧交付与 #10 `DEC_CMD_STOP -> START` 恢复修复：在临时加载下已通过 WMV3 `5/5`（含 `CAPTURE_BUFFERS=1`、`0.188 s`）、MPEG-4 `ip-1f` `1/1`、`ip-50f` `50/50`、`mpeg4-ip` `30/30`、`mpeg4-b` `30/30`（含 `CAPTURE_BUFFERS=1` 与双 `STREAMOFF`+重开）、闭环 GOP `DEC_CMD_STOP -> DEC_CMD_START`（`SPLIT=13` `30/30` 哈希一致、`0.156 + 0.119 s`）及 `MPEG-2`/`H.264`/`H.263`/`MJPEG`/`HEVC` 无回归，并定位 #11 为 `vmpeg4_mc_5` B-VOP `resync_marker` 边界（`-threads 1` 与 `-ps 500` 均 `30/30` 零误差）；测试后已卸载临时模块并恢复在役默认 NEON，设备在用户重启后保持在线健康，`VC1G`（`SA00040`/`SA00050`）后续完整事件与取消矩阵已由上述最终候选通过，生产整包发布仍待闭环，详见
 [11-28 LMEM 尾帧候选实机与中断记录](validation-records.md#11-28-lmem-尾帧交付候选与-p0-现场记录)。
 
 | 组件 | 当前记录 |

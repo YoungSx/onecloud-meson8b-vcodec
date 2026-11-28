@@ -35,7 +35,7 @@
 
 | 优先级 | 工作与尚未完成的门槛 | Issue |
 | --- | --- | --- |
-| P0 | 第二次LAN/Tailnet同时失联的独立现场、机制与修复；不套用第一轮共享时钟解释（尾帧候选复验末尾再次失联，待设备恢复后排查） | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4) |
+| P0 | 第二次LAN/Tailnet同时失联的独立现场、机制与修复；不套用第一轮共享时钟解释（最新 WMV3 单缓冲复验后取消阶段未回传，SSH 不可达，用户重启后生产恢复已核对；drain 停机/忙超时与命令生命周期候选已通过主机及 WMV3/VC1 双顺序取消、重开和并发取消；历史整机失联因果仍待取证） | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4) |
 | P0 | containerd/FFmpeg/SFTP运行时异常及瞬时哈希差异取证；补充 `/usr/bin/python3.8` 页 516 缓存与 `iflag=direct` 2119 B 瞬时差异（`drop_caches` 清缓存后校验恢复） | [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
 | P0 | 历史H.264 299/300与IRQ/LAST/EOS的因果关系；已有主机重放和300/300短测，仍按原选择暂停主动复现 | [#5](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/5) |
 | P1 | 当前包冷启动、异常重启及实际v0.4.0整包降级；热升级和备份不能替代 | [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6) |
@@ -56,10 +56,10 @@ decoder缩放接口接入完整标准链的内容与收益尚未验收。
 
 | 工作 | 当前进度与剩余条件 | Issue |
 | --- | --- | --- |
-| VC-1 advanced | 已增加 `VC1_REPEAT_COUNT` 诊断与 `amvdec_flush_lmem_tail()`、`eos_sequence` 精简为 `00 00 01 0A`；`SA00040`/`SA00050` 新候选重测及隔行/HD 仍缺 | [#9](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/9) |
-| MPEG-4 Part2尾帧 | `amvdec_flush_lmem_tail()` 实机临时通过 `ip-1f` `1/1`、`ip-50f` `50/50`、`mpeg4-ip` `30/30`、`mpeg4-b` `30/30`（含 `CAPTURE_BUFFERS=1` 与双 `STREAMOFF`+重开）；`DEC_CMD_STOP -> START` `pass=1` 仍待诊断 | [#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10) |
-| MPEG-4 B图内容 | `testsrc-q2` I 帧全平面正常（`nv12` 参考 `MAD=0.007`）、B 帧前 11 行正常并于 `(6,11)` 停写且含 `0000` resync marker；`ts_*` 变体 `12/12` 已输出但待设备恢复后比对 | [#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11) |
-| WMV3 simple/main | Annex L/RCV + `amvdec_flush_lmem_tail()` 实机临时通过 `320×240` `5/5`（`min_Y_PSNR 72.39 dB`、`0.188 s`、`CAPTURE_BUFFERS=1` 哈希一致）；仍缺完整 simple/main 与官方 FFmpeg 映射 | [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17) |
+| VC-1 advanced | skipped P-picture 完整交付候选实机 `SA00040` `15/15`、`SA00050` `30/30`；输入/输出时间戳、单缓冲回压、双顺序取消+重开与并发 STOP/STREAMOFF 通过；隔行/HD、精确小尺寸协商及生产整包仍缺 | [#9](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/9) |
+| MPEG-4 Part2尾帧 | `amvdec_flush_lmem_tail()`、`amvdec_pool_picture_done()` 失配回退与 `DEC_CMD_START` 恢复修复通过实机闭环 GOP `SPLIT=13` `30/30` 哈希全一致（drain 耗时由 `6.1 s` 降至 `0.12–0.18 s`），仍待生产整包发布验收 | [#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10) |
+| MPEG-4 B图内容 | 已实机隔离为 `vmpeg4_mc_5` B-VOP `resync_marker` 边界：`ts-q2-1t`（`-threads 1`）与 `ts-q2-ps500`（仅 I/P 含 resync）均 `30/30` 零像素误差，`ts-q2-ps100`（B 帧含 resync）仅 B 帧 band 5..7 退化、`ts-q2`/`ts-q6`（多线程每 VOP 4 个 `0000` resync）`11/30`、`ts-bf1` `29/30`、`ts-q2-vflip` `30/30` | [#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11) |
+| WMV3 simple/main | 完整 `320×240` `5/5` 与 B/参考尾帧时间戳候选通过，含单缓冲回压、双顺序取消+重开和并发 STOP/STREAMOFF；仍缺完整 simple/main 素材覆盖、官方 FFmpeg 映射及生产整包 | [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17) |
 | 码控 | 实测 `640×360 @ 500k`（`qp=32` 饱和 `57/60`）与 `1080p @ 1000k`（`qp=32` 饱和 `28/30`）；固定 `encoder.c` 无 S805 CBR 路径，继续评估 | [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
 | 原厂对照 | 获取原厂配置及可恢复环境，按同输入/质量/内存分别比较播放、解码和转码 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33) |
 

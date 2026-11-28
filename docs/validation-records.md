@@ -2053,9 +2053,158 @@ S805 实机临时加载验收：
    - 在 `vdec/vdec_helpers.c` 提取共享 `amvdec_flush_lmem_tail()`：等待 `MC_STATUS0`（bit 0 清零）与 `MCW_DBLK_WRRSP_CNT`（`& ~BIT(31)`，硬件空闲时 bit 31 常置 `0x80000000`）写回完成，暂停 `MPSR=0` 并通过 `MDB_CTRL=2` / `MDB_ADDR_REG` / `MDB_DATA_REG` 读取 `LMEM[0x52..0x57]`（`pending_kind`、`slot_mask`、`b_slot`、`new_ref`、`old_ref`），按显示顺序交付未释放槽位，并保留本轮已推入缓冲池的 `keep_mask` 在 `LMEM[0x53]` 直至 `pool_work` 回收、清理 `0x52/0x54..0x57` 与 `AV_SCRATCH_8` 后恢复 `MPSR=1`；
    - `codec_mpeg4` 在非 `H263` 会话的 `drain_work` 中调用该辅助函数并将静态 `in_flight` 判定放宽到 `<= 2`（避免固定在 `in_flight == 2` 上空等 3 s），保留 `H263` 既有 `00 00 01 B6` 尾帧行为；`codec_vc1` 将 `eos_sequence` 简化为 `{ 0x00, 0x00, 0x01, 0x0A }` 后走同一套 `amvdec_flush_lmem_tail()`；
    - **临时实机全平面像素比对通过**：`wmv3` `5/5`（`Y:MAD=0.002`、`min_Y_PSNR=72.39 dB`、`U:MAD=0.000`、`V:MAD=0.000`、`0.188 s`）、`wmv3` `CAPTURE_BUFFERS=1` `5/5`（哈希全一致）、`ip-1f` `1/1`（`Y:MAD=0.006`、`Y_PSNR=70.65 dB`）、`ip-50f` `50/50`（`max_Y_MAD=0.009`、`min_Y_PSNR=68.74 dB`）、`mpeg4-ip` `30/30`（`max_Y_MAD=0.029`、`min_Y_PSNR=63.07 dB`）、`mpeg4-b` `30/30`（`max_Y_MAD=0.011`、`min_Y_PSNR=67.65 dB`），以及 `mpeg4-b` `CAPTURE_BUFFERS=1`（`30/30`）、`STREAMOFF_AFTER=3` 两种顺序（`0/1`）+ 重开（`30/30`）逐帧哈希全一致；`h263`（`128×96` `2/2`、`164×100` `3/3`）无回归；
-   - **#11 补充定位**：用 `--ref-format nv12` 核对 `testsrc-q2` 确认 `hw 0`（I 帧）全 15 个宏块行零偏差（此前 `U/V_MAD~90` 源于参考文件为 NV12），B 帧在 `0..10` 行及第 11 行 `(0..5,11)` 正确解码后于 `(6,11)` 停止写入（`my>=12` 全零），且 `testsrc-q2` 在每 60 宏块带由 FFmpeg 插入了 MPEG-4 `0000` resync marker（`ts_bf1`/`ts_q6`/`ts_topcrop`/`ts_scroll` `-f m4v` 均已输出 `12/12`）；
+   - **#11 补充定位与实机矩阵比对**：用 `--ref-format nv12` 核对 `testsrc-q2` 确认 I 帧零偏差；对比实验定位该缺陷触发条件为 `vmpeg4_mc_5` B-VOP 内的 `0000` `resync_marker`——`-threads 1`（`ts-q2-1t`，0 个 resync marker）实机 `30/30` 全匹配、0 像素误差（`PSNR >= 66.5 dB`）；`-threads 1 -ps 500`（仅 I/P 含 resync marker、B 帧无）`30/30` 全匹配、0 像素误差（`PSNR >= 66.0 dB`）；`-threads 1 -ps 100`（B 帧亦含 resync marker）I/P 正常、仅 B 帧自 MB `186..196` 后在 band 5..7 退化（`PSNR 25..32 dB`）；多线程 `ts-q2`/`ts-q6` 均 `11/30`、`ts-bf1` `29/30`、`ts-q2-vflip` `30/30`；
+   - **#10 `DEC_CMD_STOP -> DEC_CMD_START` 与 drain 时延修复**：实测证实 S805 上 `MDB_DATA_REG` 对 LMEM 只读（写入后回读保持原值），且 `amvdec_pool_picture_done()` 在 `can't match offset`（如 `B11` `0xdc40` 略滞后于 `WP`）时跳过 `atomic_dec(&sess->esparser_queued_bufs)` 会使 `drain_work` 满轮询等待 `6 s`；同时 `V4L2_DEC_CMD_START` 未调用 `vb2_clear_last_buffer_dequeued()` 导致 `pass=1` `poll()` `EPOLLIN` 空转、且 `0xB1` 停滞/未复位 LMEM 会重复发射尾帧。现移除无效 `MDB_DATA_REG` 写操作并恢复 `MDB_CTRL=0`，在 `amvdec_pool_picture_done()` 失配时回退 `amvdec_take_oldest_ts()`，并在 `vdec_decoder_cmd(V4L2_DEC_CMD_START)` 调用 `vb2_clear_last_buffer_dequeued()` 与 `vdec_restart_legacy_decoder()`（仅针对 `MPEG4`/`VC1_ANNEX_G`/`VC1_ANNEX_L`，同步清空回收队列/时间戳与画布并执行 `resume()` 清零 `BUFFERIN/OUT`）。实机复验：`ts-q2-1t`、`ts-q2-ps500` 与 `MPEG-2` drain 耗时由 `~6.1 s` 降至 `0.18–0.21 s`，闭环 GOP `ts-cgop.m4v`（`SPLIT=13` `DEC_CMD_STOP -> START`）`pass=0 LAST frames=13`（`0.156 s`）-> `pass=1 EOS frames=30`（`0.119 s`）`30/30` 逐帧哈希完全一致，`MPEG-2` `30/30`、`H.264` `30/30`、`H.263` `2/2`&`3/3`、`MJPEG` `yuvj420p` `15/15`、`HEVC` `15/15` 无回归；
    - **#14 / #7 客户机缓冲并发扩展**：`tests/res-switch-test.c` 新增 `ENCODE_BUFFERS=1..4` 流水线支持，主机 `test_transcode_client` / `test_capture_client` 全通过；
-   - **主机回归与静态检查**：`tests/test_decoder_drain.py` 新增 `test_flush_lmem_tail_ordering_and_sync`（覆盖 `MCW_DBLK_WRRSP_CNT` bit31、显示顺序、单帧/空流、`keep_mask` 与非 Meson8b 跳过）；`vdec/` 变更通过 `checkpatch.pl --strict` 0 错误/0 警告/0 检查。
-2. **#34 与 #4 现场记录（实机恢复边界）**：
+   - **主机回归与静态检查**：`tests/test_decoder_drain.py` 扩展验证 `V4L2_DEC_CMD_START` 清理 `last_buffer_dequeued` 与重启传统解码器，并保留 `amvdec_flush_lmem_tail` 的 `MCW_DBLK_WRRSP_CNT` bit31/顺序/`MDB_CTRL=0` 同步回归；`vdec/` 变更通过 `checkpatch.pl --strict` 0 错误/0 警告/0 检查。
+2. **#34 与 #4 现场记录与恢复进展**：
    - 在前置多缓冲 `vdec->venc` 转码压测后，目标机 `meson8b-vcodec.service` 曾因 `/usr/bin/python3.8` 启动报错 `_PySys_InitCore` 失败；经对比页 516 缓存读取与 `iflag=direct` 磁盘读取发现 2119 B 页缓存瞬时差异（同期伴随大量 CMA 迁移扫描），执行 `echo 1 > /proc/sys/vm/drop_caches` 后缓存恢复与磁盘 `md5` 一致，`meson8b-vcodec.service` 与全部五业务容器恢复正常；
-   - 随后在验证 `stop-start-test`（`pass=0` `13/13 LAST` 与 `keep_mask` 无异常，`pass=1` 停留在 `revents=0x1` 空转返回）及四组 `ts_*` 变体（各 `12/12`）末尾回传压缩文件前，目标机经 Tailnet 失联（`last seen` 与失联时间戳吻合）；在设备重新上线前，`WVC1`（`SA00040`/`SA00050`）重测、`DEC_CMD_STOP -> START` `pass=1` 诊断与 `ts_*` 变体像素比对暂停，待硬件恢复窗口续测。
+   - 随后目标机经 Tailnet 短暂失联（#4 再现），用户重启设备后恢复在线并保持在役默认 NEON 正常运行；在卸载临时测试模块并恢复生产模块后，本轮完成上述 #10/#11 实机验证；`WVC1`（`SA00040`/`SA00050`）新候选重测仍待样片可用窗口续测。
+
+
+## 11-28 VC-1 FOURCC 复验与取消矩阵中断
+
+基于 `d657d5a` 加工作区中的 drain/START 修复，在原 `5.15.79-meson`、CMA 64 MiB
+上临时加载；候选 `meson-vdec.ko` SHA256
+`1d0736bca1974e70325310a48d88060f717d7586162d0b2c2aaf8147e75b702c`，
+`meson8b-runtime.ko` SHA256
+`6b213613461e76e8dbb442eae8abd599ddb4a55ce824ce3a285fa344e384a4ee`。
+客户端 SHA256 `5b63f6305cc7e7bde84ba3169973e4a93144dc33446a2a5330002ef482636231`；
+仓库 VC-1 固件 SHA256 `af8166265eccd516d3a6bf43aaa58c2e6bc35e5869634f39d43c1c30555e1976`；
+设备日志确认加载 `meson8b_vc1.bin`（16384 B），本轮未独立回读设备固件哈希。
+
+- 上轮命令误将媒体标签 `WVC1` / `WMV3` 当作 V4L2 FOURCC，驱动按标准协商回退到
+  `MPG2`；对应零帧结果无效。`res-switch-test` 现检查 `S_FMT(OUTPUT)` 返回格式，
+  不一致时在分配缓冲前失败；真实设备亦验证这两个错误标签被拒绝。正确输入为
+  `VC1G`（advanced）与 `VC1L`（WMV3/RCV）。
+- 工作机用发行版原版 FFmpeg 6.1.1 重新解码同一素材作为 YUV420P 参考。
+  `SA00040` / `SA00050` 软件显示图像 15 / 30 幅、连续去重后 7 / 15 幅；硬件
+  唯一图像 `7/7`、`15/15` 按序全 Y/U/V 逐像素一致。`SA00040` 的 176 宽请求被
+  当前驱动协商为 256 宽画布，比较使用 256 stride 并提取左侧 176 像素，不能算作
+  精确 176 宽协商通过。两例总耗时约 8.04 / 7.04 s，尚未定位分段耗时与根因。
+- WMV3 `320×240` RCV 为完整 `5/5`，逐帧对应；最大 Y/U/V MAD 为
+  `0.002318 / 0 / 0.000104`，最低 Y PSNR `72.24 dB`。基础三例结束后池占用为 0，
+  新增内核日志无驱动错误/警告；生产三个模块文件 SHA256 校验通过，
+  `meson8b-vcodec` / `containerd` / `docker` 为 active，四项 HTTP 均 200。
+- 随后的独立恢复矩阵先返回 WMV3 `CAPTURE_BUFFERS=1 CAPTURE_DELAY_MS=20` 的
+  `EOS frames=5`；按脚本下一项是 `STREAMOFF_AFTER=3`（OUTPUT 优先），该阶段未再回传。
+  SSH 连接超时，13:18 UTC 主机只读检查仍不可达。**取消/重开矩阵未通过，末次
+  生产回退未确认**；不能将基础轮次的恢复结果继承至此。未收到设备现场栈或
+  内核日志，不能确定停在哪个内核操作，也不能据此认定 DMA/共享时钟或网络根因。
+- 主机 `make test` 157 项及 C ASan/UBSan、文档检查通过，原内核符号、外部/additive
+  ARM 构建和 patch/source 一致性通过。原始基础输出已回传并逐文件 SHA256 校验；
+  中断轮次的设备侧日志尚未取回。隔行/HD、重复显示时间戳、取消恢复、生产整包
+  发布与完整厂商能力追平仍未验收；硬件续测先恢复生产并取证。
+
+
+用户重启后于 13:36 UTC 完成只读恢复核对：原三个生产模块已加载，安装文件
+SHA256 与基础轮次前一致；三个服务为 active、五业务容器运行、四项 HTTP 200，
+`pool_bytes=0`。重连初期曾再次超时，后续上述检查全部返回；本轮未装载候选或
+重跑取消矩阵。当前 `/sys/fs/pstore` 为空，上一启动的内核 journal 未返回条目；
+取回的中断目录仅保留测试前内核信息、dmesg 与生产模块清单，WMV3 单缓冲哈希、
+取消日志及回退记录未留存，不能进一步缩小阻塞位置。原件校验后独立归档，
+SSH/业务恢复不代表取消路径已修复，#4/#9/#17 验证边界保持开放。
+
+
+## 11-28 取消路径主机诊断与停机候选
+
+针对 WMV3 取消阶段中断，在 `d657d5a` 加前述工作区修复上，提取真实
+`vdec_stop_streaming_locked()`、`vdec_1_stop()`、VC-1 drain 与尾帧辅助函数，
+以 pthread 条件变量固定工作线程和停机线程的交错，使用 ASan/UBSan 验证。
+这证明下述软件顺序缺陷存在，不等同于重现 S805 整机失联。
+
+- **原现场阶段不可确定**：最后回传的只是单缓冲 `EOS frames=5`；脚本在该行后
+  还要检查帧数、比较哈希，随后才进入取消测试，失败又会执行 EXIT 回退。上述
+  阶段没有预先回传的边界标记，且新文件未持久保存，因此无法区分哈希检查后的
+  回退、首个 STREAMOFF、后续清理等位置。客户端现为提前停止的两次 STREAMOFF
+  在 stderr 输出调用前/后的阶段标记；后续报告须实时回传至主机并记录回退阶段，
+  不能仅在设备重定向后等待测试结束才 `cat`。
+- **异步 drain 越过硬件生命周期**：停机先取消 `pool.work`，VDEC_1 复位、隔离、
+  关电和关时钟后才由 codec `stop()` 取消 drain。暂停在 MC 状态读取前的 drain
+  可在关时钟后继续执行；修复前模型记录 16 次越界 MMIO、两幅尾图和两次重新
+  排入已取消交付工作。候选以独立、可重复调用的 `quiesce` 回调，在停止 IRQ 后
+  先等待 drain/watchdog，再等待交付工作、停止回收线程，最后停硬件和释放资源。
+  VDEC_1/HEVC 引擎错误清理入口也在复位前调用该回调；六个异步 codec 均接入。
+- **尾帧忙超时仍按成功交付**：分别注入 `MC_STATUS0.bit0` 与
+  `MCW_DBLK_WRRSP_CNT[30:0]` 持续忙，旧代码只警告，仍读 LMEM、恢复 MPSR 并
+  发布尾图。候选返回 `-ETIMEDOUT`，MPEG-4/VC-1 drain 转为会话错误，不发布成功
+  EOS；失败路径不再操作 LMEM 或恢复处理器。
+- **排除 esparser 假阳性**：初版模型遗漏 V4L2 队列锁，曾得到“释放 VIFIFO 后
+  继续提交”的结果；核对匹配 5.15 的 `v4l2_ioctl_get_lock()`、M2M `q_lock` 和
+  两队列的 `sess->lock` 后补齐调用约束，该现象消失。正常 STREAMOFF 的提交
+  已由队列锁串行化，关闭路径也先取消提交工作，未因此额外增加嵌套锁。
+- **另有多线程命令锁缺口，尚未修复**：`VIDIOC_DECODER_CMD` 使用 `core->lock`，
+  STREAMOFF 使用 `sess->lock`，两者没有覆盖整个命令的共同生命周期锁。真实 STOP
+  函数在 `vdec_wait_inactive()` 处暂停，另一线程按 STREAMOFF 完成状态释放后，
+  STOP 仍进入 codec drain（VC-1 随即访问已清空的 `sess->priv`）。主机实验模拟了
+  资源释放边界，未在设备触发；原失败客户端是单线程，不能把该问题归为原现场
+  的原因。后续须统一命令与停机的锁顺序，避免新增 `sess->lock`/`session_lock`
+  反向获取；本轮候选不宣称已覆盖多线程命令取消安全。
+- **VC-1 显示事件仍不完整**：重新核对 `SA00040` / `SA00050`，输入为 15 / 30
+  个访问单元，其中 8 / 15 个为 `00 00 01 0d f2` 五字节 skipped P-picture。
+  软件参考输出 15 / 30 幅，`repeat_pict=0`；FFmpeg 7.0.2 原版
+  `ff_vc1_parse_frame_header_adv()` 将 progressive PTYPE 的四个前导 1 识别为
+  skipped P-picture，并仍沿正常帧输出路径交付。此前硬件 7 / 15 幅去重图像的
+  像素一致只证明唯一内容齐全，不能替代这 15 / 30 个显示事件。不得将遗漏的
+  skipped picture 视为单纯 RPTFRM pulldown；缓冲交付、时间戳、槽位引用与
+  提交计数语义需另行修复，原始带序列的完整帧数应作为后续验收口径。
+- 可复用回归保留两种 STREAMOFF 顺序、正在运行的 drain、队列锁串行化、MC/DBLK
+  独立超时与调用者不发布成功 EOS。候选未加载设备，不继承旧模块的像素、取消、
+  重开或生产验收。整机失联仍缺现场栈及持久内核日志，#4/#17 根因未关闭。
+- 本次只读设备快照中三个服务 active、`pool_bytes=0`，未见新 Oops/panic。另有
+  USB bus 2 的 `usbfs -121`，而磁盘在 bus 1，不能直接归为同一存储故障；
+  `CmaFree=272 KiB` 仅是即时空闲页数，不能等同于 codec 已占满 CMA，也不能
+  据此认定 DMA 破坏。硬件复验应先补独立日志与恢复入口，再安排有界窗口。
+
+
+该停机候选通过 `make test` 158 项、ASan/UBSan、严格 checkpatch（0 错误/警告/
+检查项），以及从干净 5.15.79 树完成原符号、外部/additive ARM 双构建、补丁与
+源码一致性校验。完整构建仍有基线显示驱动未使用函数及通用 overlay 的 DTC
+警告；未将生成的 overlay 或候选模块部署设备。新的安全关闭行为与上述未修复
+问题仍需独立验收，完整厂商能力追平未完成。
+
+
+## 11-28 完整显示事件与命令停机验收
+
+基于 `d657d5a` 加工作区修复，原 `5.15.79-meson` / S805 / CMA 64 MiB 上临时
+加载；最终解码模块 SHA256
+`ca52787d52ec446b9242ee07624610c937f52f29060d522bcf99e2169269c727`，
+runtime 模块 `e88dd31947056dcc416357ac25cfdbd1eb99a43d53d5c4e65a6be3e1b28c1b02`，
+设备实读 VC-1 固件 `af8166265eccd516d3a6bf43aaa58c2e6bc35e5869634f39d43c1c30555e1976`。
+诊断客户端 `0e509c41df85a15b475be6c025ffa1539c7f840a7e775f7e52d4e4100da98957`，
+并发取消客户端 `67a557aa2124dce5910c4bf3b702956437e29548a43cfc94b234c26f2ba6c3fe`。
+
+- 命令在访问/重启 codec、提交终止符与发起 drain 时持有两队列共享锁；输入
+  提交阶段允许工作线程运行，重新取锁后核对流状态及会话代数，旧 STOP 不再
+  操作已停机或重新启动的会话。主机覆盖等待期间取消、提交期间取消/重开及
+  START 的锁约束，不新增队列锁/硬件 owner 锁的反向获取。
+- VC-1 显式 skipped P-picture 保留每个输入的时间戳与标志，使用最近的参考图像；
+  按硬件显示顺序交付同槽事件链，全部事件复制结束后才交回固件，取消/重新
+  配置会释放剩余事件。VC-1 与 WMV3 自行匹配输入记录，避免通用时间戳队列将
+  被跳过的输入当作遗漏图像；drain 等待未完成的独立图像数。
+- WMV3 尾帧依据解析出的 B/参考类型与 LMEM 尾状态匹配，而不是盲取最旧输入。
+  测试输入按编码顺序提供非单调 PTS，输出按软件参考的显示顺序逐项核对。
+  客户端同时修复末尾五字节 VC-1 访问单元被合并的扫描边界，并记录返回 PTS。
+- 最终模块三例的正常、`CAPTURE_BUFFERS=1 CAPTURE_DELAY_MS=20`、两种提前
+  STREAMOFF 顺序后的重开，共 12 次完整解码、200 幅内容通过：`SA00040` 每次
+  `15/15`、`SA00050` 每次 `30/30`，合计 180 幅全 Y/U/V 逐像素一致；WMV3 每次
+  `5/5`，20 幅最大 Y/U/V MAD `0.002318 / 0 / 0.000104`。全部返回 PTS 与完整
+  软件参考顺序一致，未使用去重图像数替代完整帧数。
+- 三例各完成两种 STREAMOFF 顺序的提前取消（每次 3 幅）和两次同 fd 双线程
+  STOP/STREAMOFF，共 6 次提前取消、6 次并发取消均成功，随后可正常重开。
+  阶段信息实时回传工作机；本轮没有再次失联，新增内核日志无驱动错误。
+- 同一最终模块的公共帧池回归：H.264 `50/50`、HEVC `10/10` 全平面精确一致；
+  MPEG-2/4 各 `10/10`、MJPEG `3/3`、H.263 `2/2` 与 `3/3` 均逐帧对应，最大
+  单平面 MAD 分别不超过 `0.0396 / 0.0339 / 0.0117 / 0.04`，共 88 幅通过。
+- 主机 `make test` 158 项、C ASan/UBSan、VC-1 头解析和长 skip/重排/内存回收
+  回归通过，原符号与外部/additive ARM 双构建、补丁一致性及严格 checkpatch
+  通过。软件参考由发行版原版 FFmpeg 生成；未修改生产 FFmpeg。
+- 所有临时测试结束后恢复原生产模块，安装文件逐项 SHA256 与测试前一致，
+  三个服务 active、五业务容器运行、四项 HTTP 200、`pool_bytes=0`，boot id 未变。
+  原始输出已按设备生成的清单逐文件校验，报告标识 `complete-cancel-vc1`；原件
+  校验后保存于工作区外的本地主机归档，非永久公开附件。
+
+上述停机、并发命令、完整 skipped picture 与尾帧 PTS 缺口在此有界范围闭环；
+历史整机失联仍无当时现场栈，不能反推唯一根因。候选尚未替换生产整包，
+完整 simple/main、隔行/HD、pan-scan、长稳及厂商全部能力仍未验收；176 宽例
+仍按协商后的 256 stride 提取可见区域，不计精确 176 宽格式协商通过。

@@ -4,9 +4,8 @@
 外部模块、固件和可移除的运行时设备树 Overlay；无需替换系统、启动内核、
 boot DT 或调整 CMA。构建在外部机器完成，目标机只负责检查和安装。
 
-**版本先选清楚：** 最新正式版是 v0.4.0，下面以它作为新设备安装示例。
-当前 WanOS 已部署较新的完整开发运行包，不要在它上面直接照抄首次安装
-或降级。版本与模块哈希见[部署快照](rollout-status.md)。新版只完成热更新和
+**版本先选清楚：** 最新正式版是 v0.5.0，下面以它作为新设备安装示例。
+已有安装的 WanOS 应走第8节的整包切换流程，不要直接照抄首次安装或降级。版本与模块哈希见[部署快照](rollout-status.md)。新版只完成热更新和
 有界检查；新的冷启动、异常重启与回退实机验收仍由
 [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)追踪。
 
@@ -66,7 +65,7 @@ fuser -v /dev/video0 /dev/video1
 不要复用曾放过另一版本模块的目录。
 
 ```sh
-version=v0.4.0
+version=v0.5.0
 archive="onecloud-meson8b-runtime-$version.tar.gz"
 mkdir -p build
 mkdir "build/deploy-$version"
@@ -84,7 +83,7 @@ Release 的外层 `SHA256SUMS` 同时列出源码包和 provenance；这里只�
 运行归档一项，不能因其他资产未下载而忽略运行包的校验失败。
 源码包用于外部重建，不需要传到约 990 MiB 内存的 OneCloud 上编译。
 从源码构建则按[构建指南](build.md)生成运行包，保留 `SOURCE_COMMIT` 和清单；
-自定义包不使用这里的 v0.4.0 下载地址或文件名。
+自定义包不使用这里的 v0.5.0 下载地址或文件名。
 
 运行包的 Overlay provider phandle 必须匹配目标机运行树，同型号也要检查。
 若目标检查报不匹配，应按构建指南从**未加载本项目 overlay 的**目标树生成 DTS，
@@ -96,22 +95,22 @@ Release 的外层 `SHA256SUMS` 同时列出源码包和 provenance；这里只�
 继续在外部主机刚才的下载目录执行：
 
 ```sh
-ssh root@onecloud 'mkdir -m 700 /root/codec-deploy-v0.4.0'
+ssh root@onecloud 'mkdir -m 700 /root/codec-deploy-v0.5.0'
 scp "$archive" runtime.sha256 SHA256SUMS \
-  root@onecloud:/root/codec-deploy-v0.4.0/
+  root@onecloud:/root/codec-deploy-v0.5.0/
 # 随包准备短冒烟样片和逐帧比较工具，它们位于仓库中。
 scp ../../samples/h264-320x240-smoke.mp4 ../../scripts/verify-hashes.py \
-  root@onecloud:/root/codec-deploy-v0.4.0/
+  root@onecloud:/root/codec-deploy-v0.5.0/
 ```
 
 目录已存在时先核查其用途，再改用新的目录名，不覆盖旧备份。
 然后在目标机执行：
 
 ```sh
-cd /root/codec-deploy-v0.4.0
+cd /root/codec-deploy-v0.5.0
 sha256sum -c runtime.sha256
 mkdir runtime-package
-tar -xzf onecloud-meson8b-runtime-v0.4.0.tar.gz -C runtime-package
+tar -xzf onecloud-meson8b-runtime-v0.5.0.tar.gz -C runtime-package
 python3 runtime-package/scripts/runtime-device.py check runtime-package
 cat runtime-package/KERNEL_RELEASE runtime-package/SOURCE_COMMIT
 ```
@@ -134,7 +133,7 @@ for file in /uImage /uInitrd /dtb/meson8b-onecloud.dtb; do
 done
 install -d -m 700 /root/codec-backups
 # state 最后一级必须不存在，父目录须已存在，且不能位于 /opt/meson8b-vcodec 内。
-state=/root/codec-backups/install-v0.4.0
+state=/root/codec-backups/install-v0.5.0
 bash runtime-package/scripts/install-autoload.sh runtime-package "$state"
 ```
 
@@ -157,9 +156,9 @@ cat /opt/meson8b-vcodec/state-path
 # 外部主机执行，不是在OneCloud上执行。
 umask 077
 ssh root@onecloud 'cat /opt/meson8b-vcodec/state-path' > state-path.txt
-scp -r root@onecloud:/root/codec-backups/install-v0.4.0 ./state-backup-v0.4.0
-scp root@onecloud:/root/codec-deploy-v0.4.0/kernel-before.txt \
-  root@onecloud:/root/codec-deploy-v0.4.0/boot-before.sha256 .
+scp -r root@onecloud:/root/codec-backups/install-v0.5.0 ./state-backup-v0.5.0
+scp root@onecloud:/root/codec-deploy-v0.5.0/kernel-before.txt \
+  root@onecloud:/root/codec-deploy-v0.5.0/boot-before.sha256 .
 ```
 
 后面的安装后验收、暂停和卸载步骤仍在**目标机**部署目录执行。
@@ -193,9 +192,9 @@ done
 probe成功不代表微码已执行；某些固件到第一次STREAMON才加载。接下来在所有
 其他codec客户端空闲时，用未修改的官方工具检查已传入的 **320×240、50帧**
 H.264样片。以下仍在部署目录，选用宿主已有的官方完整FFmpeg/ffprobe；
-不替换系统程序，也不默认假设包内工具功能相同。**v0.4.0包内工具没有H.264
-编码器，且包含历史解码bug修复**；当前默认构建则为未修改官方源码，但仍是
-裁剪功能的测试工具。先核对版本及能力，需要时使用另行准备的官方完整构建。
+不替换系统程序，也不默认假设包内工具功能相同。v0.5.0 配套工具基于未修改
+官方 FFmpeg 7.0.2，包含 H.264/HEVC M2M 与 H.264 编码器，但仍是裁剪功能的
+测试工具；历史 v0.4.0 工具不具备相同能力。先核对版本及能力，需要时使用另行准备的官方完整构建。
 详见[FFmpeg适配](ffmpeg-compatibility.md)。
 
 ```sh

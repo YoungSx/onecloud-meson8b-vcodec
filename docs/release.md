@@ -59,7 +59,7 @@ bash scripts/package-release.sh vX.Y.Z build/release-vX.Y.Z
 
 ## 发布和安装是两件事
 
-最新正式版v0.4.0；当前在役开发构建来源和验收范围只在
+最新正式版v0.5.0；当前在役开发构建来源和验收范围只在
 [部署快照](rollout-status.md)维护。推送代码、CI通过或创建Release不会自动部署。
 新稳定版仍需对应二进制的硬件验收；当前持续负载实验暂停。
 

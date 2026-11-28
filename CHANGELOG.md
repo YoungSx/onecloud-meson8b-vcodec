@@ -7,90 +7,26 @@ changed.
 
 ## Unreleased
 
-- Remove historical run reports and private experiments from the tracked tree;
-  retain concise validation/source records in docs and verified originals in
-  external archives. Enforce the content policy during host checks and exclude
-  local reports from source exports.
-- Archive obsolete deployment-specific scripts, including a benchmark with a
-  hardcoded gateway; keep public sources and examples free of device identifiers.
-- Discard pending HEVC pictures during STREAMOFF instead of scheduling delivery
-  while codec state is being destroyed; keep normal EOS flushing unchanged.
-- Order HCODEC firmware DMA and cancel it on timeout; reject invalid SPS/PPS
-  byte counters before allocating or copying headers. Add host failure regressions.
+## v0.5.0 — 2026-11-28
 
-- Defer EOS until its own LAST buffer is dequeued, track complete threaded IRQ
-  activity, and bound/recover drain and recycle allocation failures.
-- Pipeline conversion outside the firmware IRQ, keeping copied slots protected
-  while IRQs queue other pictures; preserve STREAMOFF/reconfiguration lifetime.
-- Publish H.264 crop/color/timing VUI, keep the streaming frame period stable,
-  and order/cancel firmware DMA before releasing staging memory.
-- Port runtime decode formats and completion fixes to the 27-patch Linux7.3.4
-  research series with shared DOS syscon and genpd bridge ownership.
-- Deploy new modules with the official-FFmpeg OpenList image, retain original
-  v0.4.0 rollback data, and record bounded browser/content/recovery evidence.
-  Stability,legacy tails and realtime throughput remain open.
-
-
-- Serialize parser writes, stop timed-out fetches and prevent further feeds
-  after abort; bound decoder inactivity waits and drain queued input for
-  custom codecs before STOP.
-- Validate YUV420M chroma capacities; test early queue shutdown and reopen.
-- Wake frame recycling on queued slots/IRQs rather than unconditional sleeps.
-- Port independent Meson8b frame pool to the Linux 7.3 research series, keep
-  syscon/runtime PM and GX behavior, add explicit divider clock binding/DT
-  and a dedicated research build workflow.
-- Guard VDEC1 rate changes against shared parent retuning; bounded hardware
-  checks preserve fixed PLL and MPLL2. Complete the small-buffer H.264/HEVC,
-  full-range MJPEG, JPEG and error/reopen matrices; retain legacy tail limits.
-- Isolate temporary development overlays from the installed firmware path;
-  clean up successful/failed loads and restore the original service on failure.
-  The runtime isolation parameter has host/build coverage, not board acceptance.
-- Record two device outages, original production recovery and an interrupted
-  19-minute mixed load at 182 MHz. Pause sustained production tests; stability
-  remains open. See [P0–P3 status](docs/validation.md).
-
-- Let custom decoder drains own LAST completion and propagate failed EOS
-  parser writes through queue errors and STOP returns. Cover the failure
-  paths with extracted-function tests and retain actual tail/content limits
-  in [drain regression](docs/validation-records.md#旧格式完整性).
-
-- Target unmodified official FFmpeg by default; remove the private peak/CPB
-  option and retain only optional reproducible bug fixes.
-- Accept standard contiguous NV12 on MPLANE queues alongside NV12M so official
-  FFmpeg software scaling can upload shared frames without a custom wrapper.
-- Use write-combined encoder staging and a whole-plane copy fast path, with a
-  DMA write barrier before hardware reads; expose verified Baseline/Level 4.0.
-
-- Publish parser completion and queued-input state before the fetch kick;
-  stop feeding when parser consumption is uncertain after timeout.
-- Correct diagnostic codec access-unit boundaries, nonempty-picture counts
-  and EOS/LAST handling. Bound standard checksum-output threads to avoid
-  retaining every capture buffer.
-- Record official encoder 30-minute/11880-picture soak, nine quality samples,
-  4500 H.264 hashes and full research-kernel builds; retain legacy tail and
-  throughput limitations explicitly.
-- Add opt-in media-time peak/CPB controls with sticky queue failure for an
-  oversized access unit, fractional carry and preserved credits on retargeting.
-- Keep peak/CPB enforcement in standard driver controls for direct V4L2
-  clients. Official FFmpeg maxrate/bufsize forwarding is not claimed; the
-  former private mapping experiment is retired. Optional bug patches cover
-  encoded ERROR buffers and terminal dequeue failures.
-- Fix shared raw NV12 input copying; package the patch and the independent
-  H.264/HEVC/AAC file/HTTP/HLS test tool while retaining production FFmpeg.
-- Record [peak/buffer silicon acceptance](docs/validation-records.md#编码质量与码率),
-  including independent decode/count, interval envelopes, errors and recovery.
-- Close the all-IDR rate-feedback loop and apply pending controls at picture
-  selection; retain force-key requests arriving during an IDR and reset
-  history on new hardware sessions or frame-period changes.
-- Bound bitstream overflow recovery to three failures per session, retain its
-  recovery QP floor and return already queued pictures without further hardware
-  attempts; reject invalid sizes and truncated SPS/PPS-plus-slice output.
-- Expose only VBR bitrate mode, approximate fractional periods without changing
-  their ratio arbitrarily, and provide locked media-rate/saturation diagnostics.
-- Validate reachable targets, QP saturation, restart/force-key behavior, VBR ABI,
-  JPEG and four-buffer terminal recovery on S805. Preserve the original
-  FFmpeg 7.0.2 raw-input client crash as a failed tool experiment. See
-  [rate-control evidence](docs/validation-records.md#编码质量与码率).
+- Join decoder drain/watchdog work before hardware shutdown and propagate
+  MC/DBLK tail timeouts instead of publishing successful EOS. Serialize
+  decoder commands with queue shutdown and reject commands from an older session.
+- Deliver VC-1 advanced skipped P-pictures with every input timestamp, retaining
+  the reference slot until all display events are copied. Correct WMV3 B/reference
+  tail timestamps and legacy MPEG-4 STOP/START recovery.
+- Add standalone JPEG decoding, HEVC tiles/dependent slices and H.263 coverage;
+  improve DMA-BUF synchronization, encoder input handling and optional GE2D paths.
+  GE2D remains disabled by default; hardware limits are documented per format.
+- Keep packaged FFmpeg on unmodified official 7.0.2 sources. Standard NV12 input,
+  VBR controls and codec/session recovery use the V4L2 interface.
+- Accept the final cancellation/display candidate on S805: 200 complete VC-1/WMV3
+  frames with timestamps, six early cancellations, six concurrent STOP/STREAMOFF
+  runs and 88 frames across other decode formats. Host checks include 158 Python
+  tests, ASan/UBSan, source-patch identity and matching ARM module builds.
+- Preserve verified rollback materials and concise validation records. Historical
+  network/cache incidents, cold boot/downgrade, interlaced/HD VC-1, long soak and
+  the 1080p throughput target remain open; bounded checks do not establish parity.
 
 ## v0.4.0 — 2026-11-20
 
