@@ -2423,3 +2423,44 @@ GE2D仍为 `a20812130463dac33347f0558dd2acb58d2534fce507744afc41edd63a2654b1`，
 1080p吞吐、任意音轨质量和长稳仍未闭环。最终核对原boot id、65个安装文件
 完整清单、enabled/active、五容器、四项HTTP200、GE2D关闭与pool0，containerd
 重启计数仍为0。官方FFmpeg源码与生产安装包均未替换。
+
+
+## 11-29 连续 CAPTURE 生命周期主机候选
+
+以 `b1e428b` 为基线的主机增量，仍针对 S805 / `5.15.79-meson` / 原64 MiB CMA。
+本轮仅在工作机实现、回归和构建，新模块未上传或运行；不替换生产包。
+候选VDEC SHA256为
+`41b4b6a20f2f91a9b9d7aa1458ef726e0c1db4b83e69d80347fa991c3c8df766`。
+
+- 显式 `capture_ge2d=1 capture_contiguous=1` 使用标准vb2-dma-contig分配和
+  导出MMAP面，GE2D直接写入，跳过共享中转面分配、缓存别名和CPU图片复制。
+  未启用GE2D时参数组合返回EINVAL；默认NEON、缓存GE2D MMAP及导入模式
+  保留原策略。连续面分配/初始化失败直接返回错误，不切换为分散分配。
+- vb2的buffer cleanup失效该index的padding清零缓存，覆盖REQBUFS释放重建、
+  DMA-BUF替换/重新映射与prepare失败。真实函数回归逐个检查32个index、
+  双平面、重复清理、非法index及OUTPUT不误清理；STREAMOFF继续清空全部缓存。
+  固件帧池、GE2D排空和交付锁规则不变；导出面由标准分配器引用计数保活。
+- 新增成功路径计数 `ge2d_direct_frames` 和中转面的 `capture_copy_ns`；导入/
+  连续MMAP成功直接写入才增加前者，中转同步和memcpy才计后者。真实交付函数
+  验证连续模式不分配stage、不复制图片、同几何复用不再CPU清理padding，
+  错误路径不增长成功计数，缩放超时保持ERROR返回并失效缓存。测量脚本支持
+  新计数并兼容旧模块缺少这些节点，计数不能替代完整像素/帧序验收。
+- 内存预算按实际源函数核算：1080p NV12M每幅CAPTURE3 MiB、720p1.40625 MiB；
+  24幅1080p本身72 MiB，不含参考池/VIFIFO/编码器，不能复用官方缓存MMAP的
+  CAPTURE24设置。COMPOSE不缩小已分配的缓冲；`pool_bytes=0`仅代表固件池/
+  stage释放，不能证明用户态不再持有导出面。详细预算见[性能说明](performance.md#连续-mmap-capture-主机候选)。
+- 主机164项回归及ASan/UBSan、严格checkpatch、原ARM外部/additive双入口与补丁/
+  源码一致性核对；测试只覆盖可离线证明的分配选择、错误处理、地址/stride、
+  清理和计数，不将其称为真实DMA缓存一致性、吞吐或最终恢复验收。
+
+此前单独临时加载的连续模式模块为
+`e0a720f717b83e5dbf2ec0104e787e13c8412f2c2609b85470a4cea620866df8`，
+已有轮询取回的原记录显示H.264/HEVC各60次交付、GE2D60和encoder direct60/
+copied0；原始媒体尚未完成独立工作机验图，不计通过。该次测试期间journal
+报告损坏，恢复时systemctl段错误、codec节点缺失，业务HTTP曾200，属于部分
+恢复；这些时序事实不证明连续分配导致故障，也不等于仅负载过高。
+
+报告标识 `contiguous-capture-host-followup`；主机候选源码/模块、测试和构建
+日志按SHA256独立归档，原始设备现场由单独只读轮询继续保存，无永久公开原件
+附件。实机硬件测试暂停；完整生产恢复后再用匹配二进制验图、核对导出寿命、
+CMA、回压/取消、尺寸切换及默认配置回退。#14/#32/#7与历史可靠性问题保持开放。

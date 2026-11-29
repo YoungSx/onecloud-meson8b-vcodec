@@ -56,6 +56,11 @@ v0.3 的每 CAPTURE buffer 独立 shadow 做不到这一点：resume 为分辨�
 可选GE2D接入由Overlay的明确引用和`capture_ge2d=1`启用，默认仍是NEON。
 MMAP CAPTURE使用普通缓存vmalloc内存，一张coherent中转面供GE2D复用，
 完成后复制给当前缓冲；连续DMA-BUF导入经vb2-dma-contig验证后直接写入。
+主机候选另提供显式 `capture_contiguous=1`，仅与GE2D一起启用，使用标准
+vb2-dma-contig分配/导出MMAP面，直接写入而不经共享中转复制。它按每个CAPTURE
+面消耗额外CMA，不能将参考池预算当作整条链的内存上限。导出引用由分配器
+保持，流停机不等于下游已释放导出；详细预算和未验收边界见
+[连续CAPTURE候选](performance.md#连续-mmap-capture-主机候选)。
 帧池保持原参考图像，不原地改其字节序；显式GE2D模式不建立cached别名，
 CPU回退直接读取coherent映射。默认NEON仍保留已验收的cached读取路径。
 V4L2设备链接/模块引用保持供应者，硬件锁串行用户态与内核请求。

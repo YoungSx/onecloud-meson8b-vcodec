@@ -198,6 +198,43 @@ CAPTURE20、encoder OUTPUT16下，官方7.0.2直接转码和CPU缩至720p再编�
 decoder缩放需要独立维护源与采集几何；上述格式保护版本将CAPTURE固定到
 源尺寸，没有把改写源尺寸当成硬件缩放支持。
 
+## 连续 MMAP CAPTURE 主机候选
+
+显式 `capture_ge2d=1 capture_contiguous=1` 选择内核的 `vb2_dma_contig` 分配器，
+让 MMAP CAPTURE 本身成为 GE2D 目的面并可经标准 EXPBUF 导出；未启用 GE2D
+时拒绝该参数组合。默认 NEON 和 GE2D 的缓存 MMAP 分配策略保持原值。
+分配/导出引用、用户映射及 DMA 同步沿用目标内核的 vb2 分配器，不另建缓存别名。
+转换成功并排空 GE2D 后才 DQBUF；下游用完后才能重新 QBUF，不能并发覆盖。
+
+这条路径省去 GE2D 中转面到 MMAP 的 CPU 复制，但每个 CAPTURE 缓冲都占 CMA。
+按当前源函数，NV12M 的亮度容量为
+`ALIGN(ALIGN(width,32) * ALIGN(height,32),65536)`，色度为其一半：
+
+| CAPTURE 可见尺寸 | 每幅 CAPTURE | 4 幅 | 8 幅 | 24 幅 |
+| --- | --- | --- | --- | --- |
+| 1920×1080 | 3 MiB | 12 MiB | 24 MiB | 72 MiB |
+| 1280×720 | 1.40625 MiB | 5.625 MiB | 11.25 MiB | 33.75 MiB |
+
+表中未计固件参考池、VIFIFO、压缩输入、编码参考/staging或其他设备。
+例如典型6槽1080p参考池另占18 MiB，DPB16可到48 MiB；24幅1080p CAPTURE
+本身已超过原64 MiB CMA，不能沿用缓存MMAP时的官方FFmpeg队列数量。
+COMPOSE只缩小可见区域，不能降低已协商的大缓冲容量。分配失败按原vb2错误
+返回，不静默换成分散内存；STREAMOFF/释放后仍被导出的面由DMA-BUF引用保活，
+不能从 `pool_bytes=0` 推断所有用户态导出已释放。
+
+新增 `ge2d_direct_frames` 统计GE2D直接写入导入或连续MMAP的成功图片；
+`ge2d_frames - ge2d_direct_frames` 才是经共享中转面的成功图片。
+`capture_copy_ns` 只累计共享中转面的CPU同步/复制耗时，不包含CPU解码字节序
+回退或编码器上传，也不能与其他引擎计时相加推导总墙钟。测量入口可读取
+这两个可选计数；旧模块缺少计数仍能测量。缓冲清理回调失效该index的padding
+缓存，覆盖REQBUFS重分配、DMA-BUF重新绑定和prepare失败，避免新面沿用旧标记。
+
+这轮仅完成主机回归与交叉构建，未安装或启动新候选。先前连续模式候选的
+设备记录虽有H.264/HEVC各60次交付和编码direct60/copied0，但未完成像素回传，
+且恢复时出现systemctl段错误及模块未恢复，不能作为硬件验收或可靠性通过。
+当前实机工作仅保留独立只读恢复轮询，后续验收须使用新二进制重新核对内容、
+回压/取消、导出寿命、CMA及服务恢复，见[主机候选记录](validation-records.md#11-29-连续-capture-生命周期主机候选)。
+
 ## decoder 独立 CAPTURE 缩放
 
 新源码`06504f3`在显式`capture_ge2d=1`且H.264/HEVC已解析源尺寸后，允许
