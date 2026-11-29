@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.6 — 2026-11-29
+
+- Decode frame- and field-interlaced VC-1 Advanced Profile pictures on
+  Meson8b and report field order on both normal and drained capture buffers.
+
 ## v0.6.5 — 2026-11-29
 
 - Keep MPEG-4 B-picture timestamps associated with their pictures during

@@ -2763,3 +2763,34 @@ PSNR 依次为 57.05、57.43、65.47 dB。官方 FFmpeg 7.0.2 H.264 硬解
 仍失败。试验后恢复 v0.6.5，解码池归零，五项 HTTP 检查通过。
 见 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17) 和
 [样片来源](https://samples.ffmpeg.org/V-codecs/WMV9/)。
+
+同属早期 WMV3 语法的 `niceday.wmv` 在 v0.6.5 上输出 16/16 幅。
+320×240 首帧亮度与软解一致，后续帧最低亮度 PSNR 为 7.39 dB。
+这三条损坏流的序列头均为 `RES_RTM_FLAG=0`，启用了可变大小变换。
+FFmpeg 7.0.2 根据该标志选择预测块解析规则，单独翻转序列标志会让
+软件解码报告读位越界。当前证据把差异缩小到早期语法，固件内的
+具体解析路径仍待确认。正式版语法的 `bloodyback.wmv` 用编码顺序
+PTS sidecar 验证 24/24 时间戳按展示顺序交付。
+
+## 11-29 VC-1 Advanced 隔行与场序
+
+驱动按 Annex G 的 FCM 区分逐行、帧隔行和场隔行编码。解析 PTYPE
+或 FPTYPE，保留跳过帧的显示语义，并将头部场序保留到 CAPTURE，
+包括通过 LMEM 交付的尾帧。
+
+S805 / Linux 5.15.79-meson 单 CAPTURE 缓冲实机验收。ARM 候选
+`meson-vdec.ko` SHA-256 为
+`aea82ab4943b629b9fee834416d5485bd86802035e37f9873042db7904bf4434`。
+四组 [FFmpeg FATE 样片](https://fate-suite.ffmpeg.org/vc1/) 共 103/103 帧，
+全 Y/U/V 与独立软件解码逐像素一致，逐帧 PTS 与场序均对齐。
+
+| 样片 | 格式 | 帧数 |
+| --- | --- | ---: |
+| `SA00050.vc1` | 320×240 逐行 | 30/30 |
+| `SA10091.vc1` | 720×480 逐行 | 30/30 |
+| `SA10143.vc1` | 720×480 隔行 | 30/30 |
+| `ilaced_twomv.vc1` | 1920×1080 隔行 | 13/13 |
+
+四组均收到 LAST/EOS，池归零。试验后恢复 v0.6.5，五项 HTTP
+检查通过。下场优先由主机解析和交付回归覆盖。见
+[#9](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/9)。

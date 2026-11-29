@@ -2,15 +2,23 @@
 #ifndef MESON8B_VC1_HEADER_H
 #define MESON8B_VC1_HEADER_H
 
+enum vc1_field_order {
+	VC1_PROGRESSIVE,
+	VC1_TOP_FIRST,
+	VC1_BOTTOM_FIRST,
+};
+
 struct vc1_sequence {
 	bool valid;
 	bool interlace;
 	bool broadcast;
 	bool tfcntr;
+	bool psf;
 	bool nonreference;
+	enum vc1_field_order order;
 };
 
-/* SMPTE 421M advanced sequence header and progressive PTYPE, FFmpeg 7.0.2. */
+/* SMPTE 421M advanced sequence and picture headers, FFmpeg 7.0.2. */
 static inline int vc1_input_picture(struct vc1_sequence *sequence,
 				    const u8 *data, u32 length, bool *skipped)
 {
@@ -54,6 +62,7 @@ static inline int vc1_input_picture(struct vc1_sequence *sequence,
 			sequence->interlace = !!(header[5] & 0x40);
 			sequence->broadcast = !!(header[5] & 0x80);
 			sequence->tfcntr = !!(header[5] & 0x20);
+			sequence->psf = !!(header[5] & 0x04);
 			sequence->valid = true;
 		} else if (code == 0x0e) {
 			if (end - start < 2)
@@ -61,31 +70,43 @@ static inline int vc1_input_picture(struct vc1_sequence *sequence,
 			if (data[start] & 0x20)
 				return -EOPNOTSUPP;
 		} else if (code == 0x0d) {
-			u32 type = 0;
+			u32 type = 0, bits = 0;
+			bool interlaced, field_coded;
 			u8 byte;
 
 			if (picture || start == end || !sequence->valid)
 				return -EINVAL;
 			byte = data[start];
-			/* Interlaced FCM=0 adds one bit before progressive PTYPE. */
-			if (sequence->interlace) {
-				if (byte & 0x80)
-					return -EOPNOTSUPP;
-				byte <<= 1;
-			}
-			while (type < 4 && (byte & 0x80)) {
-				type++;
-				byte <<= 1;
-			}
-			*skipped = type == 4;
-			if (*skipped) {
-				u32 bits = 4 + sequence->interlace +
-					   8 * sequence->tfcntr + 2 * sequence->broadcast;
-
-				if (end - start < (bits + 7) / 8)
-					return -EINVAL;
+			interlaced = sequence->interlace && (byte & 0x80);
+			field_coded = interlaced && (byte & 0x40);
+			if (sequence->interlace)
+				bits = interlaced ? 2 : 1;
+			byte <<= bits;
+			if (field_coded) {
+				/* FPTYPE bit 2 identifies a B/BI field pair. */
+				sequence->nonreference = !!(byte & 0x80);
+				bits += 3;
 			} else {
+				while (type < 4 && (byte & 0x80)) {
+					type++;
+					byte <<= 1;
+				}
+				bits += type + (type < 4);
+				*skipped = type == 4;
 				sequence->nonreference = type == 1 || type == 3;
+			}
+
+			bits += 8 * sequence->tfcntr;
+			if ((*skipped || interlaced) &&
+			    end - start < (bits + 2 * sequence->broadcast + 7) / 8)
+				return -EINVAL;
+			sequence->order = VC1_PROGRESSIVE;
+			if (interlaced && !sequence->psf) {
+				/* Without pulldown the specified default is top field first. */
+				sequence->order = VC1_TOP_FIRST;
+				if (sequence->broadcast &&
+				    !(data[start + bits / 8] & (0x80 >> (bits % 8))))
+					sequence->order = VC1_BOTTOM_FIRST;
 			}
 			picture = true;
 		}

@@ -16,6 +16,8 @@ typedef uintptr_t dma_addr_t;
 #define V4L2_PIX_FMT_VC1_ANNEX_G 2
 #define GFP_KERNEL 0
 #define V4L2_FIELD_NONE 0
+#define V4L2_FIELD_INTERLACED_TB 8
+#define V4L2_FIELD_INTERLACED_BT 9
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 struct list_head {struct list_head *next,*prev;};
 #define INIT_LIST_HEAD(h) ((h)->next=(h)->prev=(h))
@@ -93,6 +95,14 @@ int main(void){
  finish_input();codec_vc1_picture_done(&session,1,100,0);
  assert(delivered==3&&queued[1].timestamp==100&&queued[2].timestamp==200&&queued[2].next->timestamp==300);
  assert(!session.esparser_queued_bufs);reset();
+ /* The header supplies field order when the mailbox or tail has none. */
+ u8 bottom_first[]={0,0,1,0x0f,0xc2,0,0,0,0,0xc0,0,0,1,0x0d,0x80};
+ struct vb2_v4l2_buffer interlaced={.vb2_buf={.data=bottom_first,
+  .payload=sizeof(bottom_first),.capacity=sizeof(bottom_first),.timestamp=123},.flags=1};
+ assert(!codec_vc1_inspect_input(&session,&interlaced.vb2_buf,0));session.esparser_queued_bufs++;
+ finish_input();codec_vc1_tail_done(&session,2,false);
+ assert(delivered==1&&queued[0].field==V4L2_FIELD_INTERLACED_BT);
+ check_event(&queued[0],123,0);reset();
  /* Long runs of explicit skips retain every event, with no fixed repeat cap. */
  feed(true,false,0,0);for(u32 i=1;i<=100;i++)feed(false,true,i*5,i);
  finish_input();codec_vc1_picture_done(&session,3,(u32)-1,0);assert(delivered==1&&!session.esparser_queued_bufs);

@@ -27,7 +27,15 @@ int main(void)
  state.tfcntr=false;state.interlace=true;
  const u8 progressive[]={0,0,1,0x0d,0x79};
  assert(!vc1_input_picture(&state,progressive,sizeof(progressive),&skipped)&&skipped);
- assert(vc1_input_picture(&state,skip,sizeof(skip),&skipped)==-EOPNOTSUPP);
+ assert(state.order==VC1_PROGRESSIVE);
+ const u8 frame_b[]={0,0,1,0x0d,0xa0};
+ assert(!vc1_input_picture(&state,frame_b,sizeof(frame_b),&skipped)&&!skipped);
+ assert(state.nonreference&&state.order==VC1_TOP_FIRST);
+ state.broadcast=true;state.tfcntr=true;
+ const u8 field_b[]={0,0,1,0x0d,0xe0,0};
+ assert(vc1_input_picture(&state,field_b,sizeof(field_b)-1,&skipped)==-EINVAL);
+ assert(!vc1_input_picture(&state,field_b,sizeof(field_b),&skipped)&&!skipped);
+ assert(state.nonreference&&state.order==VC1_BOTTOM_FIRST);
  const u8 panscan[]={0,0,1,0x0e,0x20,0,0,0,1,0x0d,0};
  assert(vc1_input_picture(&state,panscan,sizeof(panscan),&skipped)==-EOPNOTSUPP);
  assert(vc1_input_picture(&state,NULL,10,&skipped)==-EINVAL);

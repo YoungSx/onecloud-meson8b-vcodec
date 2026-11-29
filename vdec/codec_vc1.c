@@ -125,6 +125,7 @@ static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffe
 	struct amvdec_picture *event;
 	struct vc1_frame *frame = NULL;
 	bool skipped = false, nonreference = false;
+	u32 field = V4L2_FIELD_NONE;
 	int ret;
 
 	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L) {
@@ -149,6 +150,10 @@ static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffe
 		if (ret)
 			return ret;
 		nonreference = vc1->sequence.nonreference;
+		if (vc1->sequence.order == VC1_TOP_FIRST)
+			field = V4L2_FIELD_INTERLACED_TB;
+		else if (vc1->sequence.order == VC1_BOTTOM_FIRST)
+			field = V4L2_FIELD_INTERLACED_BT;
 	}
 
 	if (skipped) {
@@ -168,6 +173,7 @@ static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffe
 	event->timestamp = vb->timestamp;
 	event->timecode = vbuf->timecode;
 	event->flags = vbuf->flags;
+	event->field = field;
 
 	mutex_lock(&vc1->lock);
 	if (skipped) {
@@ -220,7 +226,8 @@ static void codec_vc1_finish_picture(struct amvdec_session *sess, u32 slot,
 	if (!match)
 		goto unlock;
 	match->slot = slot;
-	match->field = field;
+	match->field = match->picture.field == V4L2_FIELD_NONE ?
+		       field : match->picture.field;
 	match->complete = true;
 	vc1->pending--;
 	list_add_tail(&match->done, &vc1->completed);
