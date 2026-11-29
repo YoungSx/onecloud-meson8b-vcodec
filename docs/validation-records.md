@@ -2809,3 +2809,21 @@ OUTPUT 和 CAPTURE 原样协商为 176×144，输出 15/15 个显示事件，
 和 30/30 个显示事件及 7 和 15 幅唯一图像，逐帧像素散列、PTS 和场序
 均与参考一致，两组收到 LAST/EOS。此前 v0.6.6 部署后的 1080i
 13/13 帧复验亦通过。
+
+## 11-29 MPEG-4 B-VOP 与 CAPTURE 队列深度
+
+用在役 v0.6.7（`66c1ceb`，解码模块 SHA-256
+`05476fed41a073a004805c234b06dea6a37e5600307231e229897e9cb8d17692`）
+在 S805 / Linux 5.15.79-meson 复验两条 320×240、30 VOP 流。
+
+| 样片 | 输入 SHA-256 | 16 行亮度分区 MAE 大于 2 |
+| --- | --- | ---: |
+| `b-resync.m4v` | `f78556fab81b6b302a6d9e1391670ce9edc7b07a2b465199ad5cada7c93603c5` | 17 幅 B 帧 |
+| `b-no-resync.m4v` | `70c852daba8cffd654cdd07dd1829b0ee15c8a7f63896d841c6a5b46773a2504` | 0 幅 |
+
+两条流分别以 1 和 4 个 CAPTURE 缓冲各跑一次。四次均交付 30/30，
+按软件展示顺序核对 PTS，通过 LAST/EOS，帧池归零。每条流的两次
+可见像素逐字节一致。与独立软解比较，带 resync 流最大亮度分区 MAE
+为 126，最大样本误差为 253。无 resync 对照最大样本误差为 2。
+五项 HTTP 检查通过。像素缺陷继续由
+[#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11) 跟踪。
