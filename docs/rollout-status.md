@@ -1,6 +1,23 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役：v0.6.5**（`48c2b7cde8bcec7bad1f82fa60a141d5bbefe402`）。
+**当前在役：v0.6.7**（`66c1ceb9a85220dbb41e8edc6cef3a28f43d2b45`）。
+11-29 23:26 UTC 确认热部署，正式运行包 SHA-256 为
+`79728d131e640897d43982e1b59bdeba313cf689ab49866cd349b8eae01c1713`。
+三个在役模块 build ID 匹配发布包。VC-1 原始样片在 176×144 和 320×240
+分别交付 15/15 和 30/30 个显示事件，像素散列、PTS 和场序通过。原版
+FFmpeg 7.0.2 硬解及硬转码各 50/50，五项 HTTP 检查通过，帧池归零。
+v0.6.6 整包和固件回退状态已校验。
+见[尺寸与原始样片验收](validation-records.md#11-29-vc-1-advanced-176144-协商)。
+
+**此前在役：v0.6.6**（`7fad8f169603e4525dfc7fa14f17e6cff4553aaf`）。
+11-29 23:04 UTC 确认热部署，正式运行包 SHA-256 为
+`ba26d57b1858ece6b3aa92fdafd8b8e111ed8632e4caa5e50bf2387f28291924`。
+包内解码模块与实机候选一致，三个在役模块 build ID 匹配发布包。
+1080i VC-1 13/13 帧的像素散列、PTS 与场序均通过。原版 FFmpeg 7.0.2
+硬解和硬转码各 50/50，五项 HTTP 检查通过，帧池归零。v0.6.5 整包
+和固件回退状态已校验。见[隔行验收记录](validation-records.md#11-29-vc-1-advanced-隔行与场序)。
+
+**此前在役：v0.6.5**（`48c2b7cde8bcec7bad1f82fa60a141d5bbefe402`）。
 11-29 21:53 UTC 确认热部署，正式运行包 SHA-256 为
 `9a1b872f3c65f5c59bd98e830600ba1fd3a163165463c74e3c58c36bcb51aa8f`。
 三个在役模块 build ID 匹配发布包，MPEG-4 B-VOP 30/30 帧的像素及 PTS
