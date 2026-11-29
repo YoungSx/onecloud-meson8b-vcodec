@@ -131,16 +131,13 @@ static u32 venc_staging_bytes(const struct venc_format *fmt, u32 width, u32 heig
 }
 
 /*
- * Plane geometry as reported to userspace. FFmpeg's frame pool gives
- * multi-planar frames a linesize of FFALIGN(width, 32) (chroma /2 for
- * YUV420) and FFALIGN(height, 32) rows and copies whole plane buffers into
- * the queued V4L2 buffers, so the 4:2:0 planes keep exactly that geometry.
- * Other formats use the same 32-byte line alignment.
+ * Report the bytes needed for visible rows. Imported planes need not carry
+ * FFmpeg's software-frame padding; direct DMA checks macroblock capacity.
  */
 static void venc_fill_out_fmt(struct v4l2_pix_format_mplane *pix,
 			      const struct venc_format *fmt)
 {
-	u32 rows = ALIGN(pix->height, 32);
+	u32 rows = pix->height;
 	u32 bpl = ALIGN(pix->width * fmt->halves[0] / 2, 32);
 	unsigned int i;
 
@@ -150,7 +147,7 @@ static void venc_fill_out_fmt(struct v4l2_pix_format_mplane *pix,
 	for (i = 0; i < fmt->planes; i++) {
 		pix->plane_fmt[i].bytesperline = bpl * fmt->halves[i] / fmt->halves[0];
 		pix->plane_fmt[i].sizeimage =
-			ALIGN(pix->plane_fmt[i].bytesperline * rows / fmt->vsub[i] + 64, 8);
+			pix->plane_fmt[i].bytesperline * rows / fmt->vsub[i];
 	}
 }
 
