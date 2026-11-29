@@ -31,6 +31,7 @@ typedef uint64_t u64;
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define PAGE_ALIGN(n) ALIGN((n), 4096)
 #define GFP_KERNEL 0
+#define WRITE_ONCE(target, value) ((target) = (value))
 #define MESON_CANVAS_WRAP_NONE 0
 #define MESON_CANVAS_BLKMODE_LINEAR 0
 #include "ge2d-layout.h"

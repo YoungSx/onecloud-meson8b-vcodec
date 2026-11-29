@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.4 — 2026-11-29
+
+- Reject queued GE2D jobs as soon as the engine is offline, without waiting
+  on their DMA-BUF fences. Return failed CAPTURE buffers with zero payload.
+
 ## v0.6.3 — 2026-11-29
 
 - Preserve buffers on the running V4L2 queue when the peer queue fails

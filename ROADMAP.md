@@ -1,6 +1,6 @@
 # 后续开发
 
-2026-11-29 核对 GitHub 的 23 个开放 issue。当前在役为 v0.6.2，默认 NEON。
+2026-11-29 核对 GitHub 的 23 个开放 issue。
 可选 GE2D 共享转码已通过 1080p→640×360 的 H.264 与 HEVC 各 1800 帧，
 墙钟分别为 45.92 和 49.20 秒。全局 `CmaFree` 曾采样至 0 KiB。
 详见[长片和 CMA 验收](docs/validation-records.md#11-29-v062-共享转码与-cma)。
@@ -35,7 +35,7 @@ issue，同阶段的主机开发、回归和可独立验收任务继续推进。
 | 1 | P1 | 减少拷贝：已通过 `1080p->720p` DRM dumb(4) `vdec->venc` 60/60（`direct=60, copy_ns=0, wall=6342 ms`）与 12+ `1080p` dumb 耗尽 64 MiB CMA 测界；标准 `1080p` 管道收益与长稳待完成 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) |
 | 2 | P1 | GE2D缩放：`1080p->720p` 60/60 已通过回压及两种 `STREAMOFF`+重开；标准客户端及 `1080p` 全链待完成 | [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32) |
 | 3 | P1 | 持续测量并闭环官方工具/OpenList原命令的1080p视频+AAC/HLS收益；官方 7.0.2 `1080p` 300/300 约 `0.857×`，目标仍为 `1.3×` | [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) |
-| 随主线分阶段 | P1 | GE2D图像处理：扩展格式/矩阵/旋转及 9/9 纹理 alpha 混合（`max_err <= 1`）与单队列取消通过；硬件超时复位矩阵及生产默认启用待补 | [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) |
+| 随主线分阶段 | P1 | GE2D图像处理：扩展格式/矩阵/旋转、9/9 纹理 alpha 混合（`max_err <= 1`）、单队列取消，以及 DMA 排空后模拟超时的隔离与重载通过。真实硬件超时与生产默认启用待验证。 | [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) |
 
 11-29 增量：标准 COMPOSE 与 CAPTURE 缓冲几何分离、共享取消消费者先停，
 已完成主机与12帧有界检查。后续修复3:2水平分段的奇数源推进后，同一独立

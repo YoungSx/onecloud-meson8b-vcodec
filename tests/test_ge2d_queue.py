@@ -28,9 +28,10 @@ typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;typedef uint64_t u6
 #define U32_MAX UINT32_MAX
 #define ERESTARTSYS 512
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define READ_ONCE(value) (value)
 #include "ge2d-layout.h"
 struct work_struct {int unused;};
-struct ge2d_ctx;struct meson8b_ge2d {struct work_struct work;struct ge2d_ctx *active;void *m2m;int hardware_lock;bool ready;};
+struct ge2d_ctx;struct meson8b_ge2d {struct work_struct work;struct ge2d_ctx *active;void *m2m;int hardware_lock;bool ready,offline;};
 struct vb2_v4l2_buffer;
 struct queue {u32 type;struct ge2d_ctx *ctx;struct vb2_v4l2_buffer *buffer;};
 struct v4l2_fh {struct m2m *m2m_ctx;};
@@ -97,6 +98,16 @@ int main(void){
  s.vb2_buf.memory=d.vb2_buf.memory=V4L2_MEMORY_DMABUF;
  for(unsigned i=0;i<2;i++){s.vb2_buf.planes[i].dbuf=&dbuf[i];d.vb2_buf.planes[i].dbuf=&dbuf[i+2];}
  core.ready=true;blit_error=0;
+ core.offline=true;
+ unsigned before_offline=commands;
+ core.active=&c;m.src.buffer=&s;m.dst.buffer=&d;ge2d_work(&core.work);
+ assert(commands==before_offline&&s.state==2&&d.state==2);
+ for(unsigned i=0;i<4;i++)assert(!resv[i].waits);
+ assert(!d.vb2_buf.payload[0]&&!d.vb2_buf.payload[1]);
+ d.vb2_buf.payload[0]=4096;d.vb2_buf.payload[1]=2048;
+ core.active=&c;m.dst.buffer=&d;ge2d_work(&core.work);
+ assert(d.state==2&&!d.vb2_buf.payload[0]&&!d.vb2_buf.payload[1]);
+ core.offline=false;
  for(unsigned plane=0;plane<4;plane++)for(unsigned error=0;error<2;error++){
   unsigned before=commands;resv[plane].writer=error?-ERESTARTSYS:0;
   core.active=&c;m.src.buffer=&s;m.dst.buffer=&d;ge2d_work(&core.work);

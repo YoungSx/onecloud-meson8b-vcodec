@@ -130,7 +130,7 @@ static int ge2d_stop_on_error(struct meson8b_ge2d *core, int error)
 {
 	int ret;
 
-	core->offline = true;
+	WRITE_ONCE(core->offline, true);
 	ret = reset_control_assert(core->reset);
 	if (ret)
 		dev_err(core->dev, "could not hold GE2D in reset: %d\n", ret);
@@ -883,14 +883,14 @@ static void ge2d_work(struct work_struct *work)
 	struct ge2d_ctx *ctx = core->active;
 	struct vb2_v4l2_buffer *src = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
 	struct vb2_v4l2_buffer *dst = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
+	unsigned int i;
 	int ret = -EINVAL;
 
 	if (src && dst) {
 		struct meson8b_ge2d_image input = ge2d_buffer_image(&src->vb2_buf, &ctx->input);
 		struct meson8b_ge2d_image output = ge2d_buffer_image(&dst->vb2_buf, &ctx->output);
-		unsigned int i;
-
-		ret = ge2d_wait_buffer(&src->vb2_buf);
+		/* Offline jobs do not access either buffer. */
+		ret = READ_ONCE(core->offline) ? -EIO : ge2d_wait_buffer(&src->vb2_buf);
 		if (!ret)
 			ret = ge2d_wait_buffer(&dst->vb2_buf);
 		if (!ret) {
@@ -900,10 +900,11 @@ static void ge2d_work(struct work_struct *work)
 		}
 		v4l2_m2m_buf_copy_metadata(src, dst, true);
 		dst->sequence = ctx->sequence++;
+	}
+	if (dst)
 		for (i = 0; i < ctx->output.num_planes; i++)
 			vb2_set_plane_payload(&dst->vb2_buf, i,
 					      ret ? 0 : ctx->output.plane_fmt[i].sizeimage);
-	}
 	if (src)
 		v4l2_m2m_buf_done(src, ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
 	if (dst)
