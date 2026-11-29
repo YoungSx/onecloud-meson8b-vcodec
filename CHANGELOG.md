@@ -7,6 +7,20 @@ changed.
 
 ## Unreleased
 
+## v0.6.0 — 2026-11-29
+
+- Add opt-in contiguous MMAP CAPTURE for direct GE2D writes and standard
+  DMA-BUF export. Clear padding on reuse and expose direct-frame and staging
+  copy counters. Default production loading continues to use NEON.
+- Separate decoder COMPOSE from allocation geometry and correct GE2D scaling
+  at fractional chroma boundaries. Accept minimum-sized encoder DMA-BUF planes.
+- Verify installed-service recovery against the package, effective unit and
+  real codec devices. Add allocator, export lifetime and CMA failure regressions.
+- Short S805 trials matched software reference for all 84 H.264/HEVC frames
+  at 320x240 and 1080p with one CAPTURE buffer. Exercise backpressure, padding
+  writes through EXPBUF, exported references after queue release and close,
+  both cancellation orders, and independent recovery to the previous service.
+
 ## v0.5.0 — 2026-11-28
 
 - Join decoder drain/watchdog work before hardware shutdown and propagate
