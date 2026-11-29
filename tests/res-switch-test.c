@@ -9,6 +9,7 @@
  * line per picture (index, bytes, FNV-1a 64 of the planes); CAPTURE_BUFFERS=N
  * requests N CAPTURE buffers (default 8); STOP_DELAY_MS=N waits N ms after
  * the last input before DEC_CMD_STOP, as a stalled or paused source would.
+ * OUTPUT_BUFFERS=1..4 sets the number of compressed-input buffers (default 4).
  * CAPTURE_DMABUF=/dev/dri/cardN imports DRM dumb buffers into CAPTURE.
  * CAPTURE_EXPORT=1 exports the decoder's MMAP CAPTURE planes with EXPBUF.
  * COMPOSE_SIZE=WxH sets the visible rectangle via standard S_SELECTION.
@@ -62,6 +63,7 @@ static struct buffer outbufs[N_OUT], capbufs[MAX_CAP];
 static int ncap;
 /* CAPTURE buffers to request; CAPTURE_BUFFERS overrides */
 static unsigned int capture_count = 8;
+static unsigned int output_count = N_OUT;
 static unsigned int capture_width, capture_height;
 static unsigned int compose_width, compose_height;
 /* pause between the last input and DEC_CMD_STOP; STOP_DELAY_MS overrides */
@@ -619,10 +621,14 @@ static void setup_output(int w, int h)
 		exit(1);
 	}
 
-	rb.count = N_OUT;
+	rb.count = output_count;
 	rb.type = fmt.type;
 	rb.memory = V4L2_MEMORY_MMAP;
 	xioctl(VIDIOC_REQBUFS, &rb, "REQBUFS(OUTPUT)");
+	if (!rb.count || rb.count > N_OUT) {
+		fprintf(stderr, "invalid negotiated OUTPUT buffer count: %u\n", rb.count);
+		exit(1);
+	}
 	if (!ioctl(fd, VIDIOC_S_FMT, &fmt) || errno != EBUSY) {
 		fprintf(stderr, "OUTPUT S_FMT must reject allocated buffers\n");
 		exit(1);
@@ -1003,6 +1009,17 @@ int main(int argc, char **argv)
 				fprintf(stderr, "CAPTURE_BUFFERS must be 1..%d\n", MAX_CAP);
 				return 2;
 			}
+		}
+		n = getenv("OUTPUT_BUFFERS");
+		if (n) {
+			char *end;
+			unsigned long count = strtoul(n, &end, 10);
+
+			if (*end || count < 1 || count > N_OUT) {
+				fprintf(stderr, "OUTPUT_BUFFERS must be 1..%d\n", N_OUT);
+				return 2;
+			}
+			output_count = count;
 		}
 		n = getenv("STOP_DELAY_MS");
 		if (n)

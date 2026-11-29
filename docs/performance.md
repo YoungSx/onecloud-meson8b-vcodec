@@ -263,6 +263,14 @@ CAPTURE 仍以 MMAP 类型排队。编码器归还输入后才重新排队对应
 不足以继续填满编码队列时立即回收一组。已有 [S805 短片矩阵](validation-records.md#11-29-expbuf-共享转码旧格式与码控复验)，
 相同条件下的长片、动态尺寸切换、CMA 峰值和端到端性能仍待验证。
 
+v0.6.2 验证客户端新增 `OUTPUT_BUFFERS=1..4`，默认为 4。短队列试验时，
+设 `OUTPUT_BUFFERS=2 CAPTURE_BUFFERS=1 ENCODE_BUFFERS=1`，并将
+`CAPTURE_SIZE` 设为 `640x360`。两个压缩 OUTPUT 缓冲比四个少请求
+2 MiB 连续内存。单 CAPTURE 还少分配 384 KiB 的共享 NV12M 平面，
+编码端的单个压缩 CAPTURE 缓冲再少分配 1 MiB。
+以上分配量来自当前目标的协商容量。系统 `CmaFree` 同时受可迁移页、
+其他用户及碎片影响，见 [长片验收](validation-records.md#11-29-v062-共享转码与-cma)。
+
 ## decoder 独立 CAPTURE 缩放
 
 新源码`06504f3`在显式`capture_ge2d=1`且H.264/HEVC已解析源尺寸后，允许

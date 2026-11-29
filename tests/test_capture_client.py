@@ -97,14 +97,17 @@ int mock_ioctl(int device, unsigned long request, ...) {
   return 0;
  }
  assert(request==VIDIOC_REQBUFS);
+ struct v4l2_requestbuffers *rb=arg;
+ assert(rb->type==V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE&&rb->count==output_count);
  _exit(0);
 }
 int main(void){
+ assert(output_count==N_OUT);
  const unsigned formats[]={V4L2_PIX_FMT_VC1_ANNEX_G,V4L2_PIX_FMT_VC1_ANNEX_L,
   V4L2_PIX_FMT_MPEG2,v4l2_fourcc('W','V','C','1'),v4l2_fourcc('W','M','V','3')};
  for(unsigned i=0;i<sizeof(formats)/sizeof(formats[0]);i++){
   pid_t child=fork();assert(child>=0);
-  if(!child){out_fourcc=formats[i];setup_output(320,240);_exit(42);}
+  if(!child){out_fourcc=formats[i];if(i==1)output_count=2;setup_output(320,240);_exit(42);}
   int status;assert(waitpid(child,&status,0)==child&&WIFEXITED(status));
   assert(WEXITSTATUS(status)==(i<3?0:1));
  }

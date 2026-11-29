@@ -7,6 +7,13 @@ changed.
 
 ## Unreleased
 
+## v0.6.2 — 2026-11-29
+
+- Let the native validation client select one to four compressed OUTPUT
+  buffers while retaining four by default.
+- Document the S805 CMA allocation breakdown and bounded 1080p-to-360p
+  shared-buffer transcode validation.
+
 ## v0.6.1 — 2026-11-29
 
 - Ship the optional GE2D module in the checked runtime package. Quarantine
