@@ -120,12 +120,17 @@ int main(void){
             subprocess.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror',
                             str(ROOT / 'tests/res-switch-test.c'), '-o', str(binary)], check=True)
             env = {k: v for k, v in os.environ.items()
-                   if k not in ['CAPTURE_DMABUF', 'ENCODE_DEVICE', 'ENCODE_STREAM']}
+                   if k not in ['CAPTURE_DMABUF', 'CAPTURE_EXPORT', 'ENCODE_DEVICE', 'ENCODE_STREAM']}
             env['ENCODE_DEVICE'] = '/dev/absent'
             result = subprocess.run([str(binary), '/dev/absent', '/dev/absent'],
                                     env=env, capture_output=True)
             self.assertEqual(result.returncode, 2)
-            self.assertIn(b'requires CAPTURE_DMABUF and ENCODE_STREAM', result.stderr)
+            self.assertIn(b'requires shared CAPTURE and ENCODE_STREAM', result.stderr)
+            env.update(CAPTURE_EXPORT='1', CAPTURE_DMABUF='/dev/absent')
+            result = subprocess.run([str(binary), '/dev/absent', '/dev/absent'],
+                                    env=env, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b'cannot be combined with CAPTURE_DMABUF', result.stderr)
 
     def test_pipelined_shared_buffers(self):
         code = r'''
@@ -142,7 +147,7 @@ int main(void){
 #include <stdarg.h>
 static unsigned char encoded[2][4096], luma[3][65536], chroma[3][32768];
 static unsigned inflight_cap, inflight_out, requeued, unmapped, closed;
-static struct { unsigned vdec_idx; long sec; unsigned bytes; } ring[8];
+static struct { unsigned slot; long sec; unsigned bytes; } ring[8];
 static unsigned rhead, rtail;static unsigned producer_stops;
 int mock_open(const char *path, int flags, ...){(void)path;(void)flags;return 33;}
 int mock_close(int file){assert(file==33);closed++;return 0;}
@@ -158,7 +163,12 @@ int mock_ioctl(int file, unsigned long request, ...){
   if (request == VIDIOC_STREAMOFF) {assert(encode_fd==-1&&closed==1&&!enc_inflight);producer_stops++;return 0;}
   struct v4l2_buffer *vb = arg;
   assert(request == VIDIOC_QBUF && vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
-  assert(vb->index == requeued);
+  assert(vb->memory == (capture_export ? V4L2_MEMORY_MMAP : V4L2_MEMORY_DMABUF));
+  if (capture_export)
+   assert(!vb->m.planes[0].m.fd && !vb->m.planes[1].m.fd);
+  else
+   assert(vb->m.planes[0].m.fd == 20 + (int)vb->index);
+  assert(vb->index == requeued % (unsigned)ncap);
   requeued++;
   return 0;
  }
@@ -188,7 +198,8 @@ int mock_ioctl(int file, unsigned long request, ...){
  if (request == VIDIOC_QBUF) {
   if (V4L2_TYPE_IS_CAPTURE(b->type)) { inflight_cap++; return 0; }
   assert(b->memory == V4L2_MEMORY_DMABUF && b->length == 2);
-  assert(b->m.planes[0].m.fd == 20 + b->timestamp.tv_sec);
+  assert(b->m.planes[0].m.fd == 20 + b->timestamp.tv_sec % ncap);
+  ring[rtail].slot = b->index;
   ring[rtail].sec = b->timestamp.tv_sec;
   ring[rtail].bytes = 20 + (unsigned)b->timestamp.tv_sec;
   rtail++;
@@ -201,7 +212,7 @@ int mock_ioctl(int file, unsigned long request, ...){
    b->flags = V4L2_BUF_FLAG_LAST; b->m.planes[0].bytesused = 0; inflight_cap--; return 0;
   }
   assert(inflight_cap && inflight_out);
-  b->index = rhead % 2;
+  b->index = ring[rhead].slot;
   b->timestamp.tv_sec = ring[rhead].sec;
   b->timestamp.tv_usec = 0;
   b->m.planes[0].bytesused = ring[rhead].bytes;
@@ -209,13 +220,15 @@ int mock_ioctl(int file, unsigned long request, ...){
   return 0;
  }
  assert(inflight_out);
- b->index = rhead % 2;
+ b->index = ring[rhead].slot;
  rhead++;
  inflight_out--;
  return 0;
 }
 int main(void){
- fd = 99; capture_drm = 44; encode_device = "/dev/enc"; encode_buffers = 2; ncap = 3;
+ capture_export = getenv("TEST_EXPORT") != NULL;
+ fd = 99; capture_drm = capture_export ? -1 : 44;
+ encode_device = "/dev/enc"; encode_buffers = 2; ncap = capture_export ? 1 : 3;
  for (int i = 0; i < 3; i++) {
   capbufs[i].nplanes = 2;
   capbufs[i].planes[0] = (struct plane){.start = luma[i], .length = 65536, .dma_fd = 20 + i};
@@ -226,11 +239,12 @@ int main(void){
  encode_stream = tmpfile(); assert(encode_stream); encode_setup(&pix);
  for (int i = 0; i < 3; i++) {
   struct v4l2_plane planes[2] = {{.bytesused = 65536}, {.bytesused = 32768}};
-  struct v4l2_buffer b = {.index = (unsigned)i, .length = 2, .m.planes = planes, .timestamp = {.tv_sec = i}};
+  struct v4l2_buffer b = {.index = (unsigned)(i % ncap), .length = 2, .m.planes = planes, .timestamp = {.tv_sec = i}};
   bool req = true;
   assert(dump_frame(&b, &req) && !req);
  }
- assert(requeued == 1 && enc_inflight == 2);
+ assert(requeued == (capture_export ? 3u : 1u));
+ assert(enc_inflight == (capture_export ? 0u : 2u));
  streamoff_after=3;
  if (getenv("TEST_CANCEL")) {
   streamoff_capture_first = getenv("TEST_CANCEL_CAPTURE_FIRST") != NULL;
@@ -252,6 +266,8 @@ int main(void){
                             '-I', str(ROOT / 'tests'), str(root / 'test.c'),
                             '-o', str(root / 'test')], check=True)
             subprocess.run([str(root / 'test')], check=True)
+            subprocess.run([str(root / 'test')], check=True,
+                           env={**os.environ, 'TEST_EXPORT': '1'})
             subprocess.run([str(root / 'test')], check=True,
                            env={**os.environ, 'TEST_CANCEL': '1'})
             subprocess.run([str(root / 'test')], check=True,

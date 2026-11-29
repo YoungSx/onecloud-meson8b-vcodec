@@ -237,8 +237,8 @@ int main(void) {
  struct v4l2_plane planes[2]={{.bytesused=4},{.bytesused=2}};
  struct v4l2_buffer b={.index=0,.length=2,.m.planes=planes};
  capbufs[0].nplanes=2;
- capbufs[0].planes[0]=(struct plane){.start=y,.length=sizeof(y)};
- capbufs[0].planes[1]=(struct plane){.start=uv,.length=sizeof(uv)};
+ capbufs[0].planes[0]=(struct plane){.start=y,.length=sizeof(y),.dma_fd=-1};
+ capbufs[0].planes[1]=(struct plane){.start=uv,.length=sizeof(uv),.dma_fd=-1};
  assert(dump_frame(&b,NULL)==1 && pictures==1);
  hashf=tmpfile();assert(hashf);
  assert(dump_frame(&b,NULL)==1 && pictures==2);

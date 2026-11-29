@@ -10,14 +10,15 @@
  * requests N CAPTURE buffers (default 8); STOP_DELAY_MS=N waits N ms after
  * the last input before DEC_CMD_STOP, as a stalled or paused source would.
  * CAPTURE_DMABUF=/dev/dri/cardN imports DRM dumb buffers into CAPTURE.
+ * CAPTURE_EXPORT=1 exports the decoder's MMAP CAPTURE planes with EXPBUF.
  * COMPOSE_SIZE=WxH sets the visible rectangle via standard S_SELECTION.
  * CAPTURE_SIZE=WxH requests an exact scaled output after SOURCE_CHANGE.
  * CAPTURE_DELAY_MS=0..1000 holds each dequeued picture before returning it.
  * FRAME_PTS=FILE records one returned presentation timestamp per picture.
  * INPUT_PTS=FILE supplies one nonnegative presentation timestamp in microseconds
  * per input access unit, in coded order (needed to order H.264 EOS B pictures).
- * ENCODE_DEVICE=PATH ENCODE_STREAM=FILE encodes each imported NV12M picture
- * before returning it to the decoder; requires CAPTURE_DMABUF.
+ * ENCODE_DEVICE=PATH ENCODE_STREAM=FILE encodes each shared NV12M picture
+ * before returning it to the decoder; requires CAPTURE_DMABUF or CAPTURE_EXPORT.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -56,6 +57,7 @@ struct buffer {
 
 static int fd;
 static int capture_drm = -1;
+static bool capture_export;
 static struct buffer outbufs[N_OUT], capbufs[MAX_CAP];
 static int ncap;
 /* CAPTURE buffers to request; CAPTURE_BUFFERS overrides */
@@ -127,6 +129,7 @@ static struct v4l2_buffer encode_dequeue(unsigned int type, unsigned int count,
 }
 
 static void capture_import_planes(struct v4l2_buffer *b);
+static unsigned int capture_memory(void);
 static void xioctl(unsigned long req, void *arg, const char *what);
 
 static void encode_capture_queue(unsigned int slot)
@@ -159,7 +162,7 @@ static void encode_finish_one(bool requeue_vdec)
 	}
 	memset(planes, 0, sizeof(planes));
 	b = encode_dequeue(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, 2, planes);
-	if (b.index >= encode_buffers || (b.flags & V4L2_BUF_FLAG_ERROR)) {
+	if (b.index != item.slot || (b.flags & V4L2_BUF_FLAG_ERROR)) {
 		fprintf(stderr, "encoder did not return shared input\n");
 		exit(1);
 	}
@@ -169,7 +172,7 @@ static void encode_finish_one(bool requeue_vdec)
 	if (requeue_vdec) {
 		struct v4l2_plane vplanes[VIDEO_MAX_PLANES] = {0};
 		struct v4l2_buffer vb = { .type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
-			.memory = V4L2_MEMORY_DMABUF, .index = item.vdec_idx,
+			.memory = capture_memory(), .index = item.vdec_idx,
 			.length = capbufs[item.vdec_idx].nplanes, .m.planes = vplanes };
 
 		capture_import_planes(&vb);
@@ -235,8 +238,8 @@ static void encode_setup(const struct v4l2_pix_format_mplane *source)
 		fprintf(stderr, "shared encoding requires COMPOSE to fill CAPTURE\n");
 		exit(1);
 	}
-	if (capture_drm < 0 || source->pixelformat != V4L2_PIX_FMT_NV12M || source->num_planes != 2) {
-		fprintf(stderr, "shared encoding requires imported NV12M CAPTURE\n");
+	if (source->pixelformat != V4L2_PIX_FMT_NV12M || source->num_planes != 2) {
+		fprintf(stderr, "shared encoding requires NV12M CAPTURE\n");
 		exit(1);
 	}
 	encode_fd = open(encode_device, O_RDWR | O_NONBLOCK);
@@ -352,6 +355,9 @@ static bool encode_frame(const struct v4l2_buffer *source)
 		encode_finish_one(false);
 		return true;
 	}
+	/* Return one plane pair before the producer runs out of buffers. */
+	if (enc_inflight == (unsigned int)ncap)
+		encode_finish_one(true);
 	return false;
 }
 
@@ -413,7 +419,7 @@ static void capture_sync(struct plane *plane, uint64_t flags)
 {
 	struct dma_buf_sync sync = { .flags = flags };
 
-	if (capture_drm >= 0 && ioctl(plane->dma_fd, DMA_BUF_IOCTL_SYNC, &sync)) {
+	if (plane->dma_fd >= 0 && ioctl(plane->dma_fd, DMA_BUF_IOCTL_SYNC, &sync)) {
 		perror("CAPTURE DMA_BUF_SYNC");
 		exit(1);
 	}
@@ -428,11 +434,11 @@ static void capture_cleanup(void)
 
 			if (plane->start && plane->start != MAP_FAILED)
 				munmap(plane->start, plane->length);
+			if (plane->dma_fd >= 0)
+				close(plane->dma_fd);
 			if (capture_drm >= 0 && plane->handle) {
 				struct drm_mode_destroy_dumb destroy = { .handle = plane->handle };
 
-				if (plane->dma_fd >= 0)
-					close(plane->dma_fd);
 				ioctl(capture_drm, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
 			}
 			memset(plane, 0, sizeof(*plane));
@@ -748,17 +754,30 @@ static void setup_capture(void)
 		b.m.planes = planes;
 		xioctl(VIDIOC_QUERYBUF, &b, "QUERYBUF(CAPTURE)");
 		capbufs[i].nplanes = b.length;
+		for (unsigned j = 0; j < b.length; j++)
+			capbufs[i].planes[j].dma_fd = -1;
 		for (unsigned j = 0; j < b.length; j++) {
-			capbufs[i].planes[j].length = planes[j].length;
+			struct plane *plane = &capbufs[i].planes[j];
+
+			plane->length = planes[j].length;
 			if (capture_drm >= 0) {
-				capture_dumb(&capbufs[i].planes[j]);
+				capture_dumb(plane);
 				continue;
 			}
-			capbufs[i].planes[j].start =
+			if (capture_export) {
+				struct v4l2_exportbuffer export = {
+					.type = b.type, .index = i, .plane = j,
+					.flags = O_CLOEXEC | O_RDWR,
+				};
+
+				xioctl(VIDIOC_EXPBUF, &export, "EXPBUF(CAPTURE)");
+				plane->dma_fd = export.fd;
+			}
+			plane->start =
 				mmap(NULL, planes[j].length,
 				     PROT_READ | PROT_WRITE, MAP_SHARED,
 				     fd, planes[j].m.mem_offset);
-			if (capbufs[i].planes[j].start == MAP_FAILED) {
+			if (plane->start == MAP_FAILED) {
 				perror("mmap(CAPTURE)");
 				exit(1);
 			}
@@ -910,6 +929,13 @@ int main(int argc, char **argv)
 	size_t *chunks;
 	size_t nchunks = 0, chunk_idx = 0, espos = 0;
 
+	if (getenv("CAPTURE_EXPORT")) {
+		if (strcmp(getenv("CAPTURE_EXPORT"), "1") || getenv("CAPTURE_DMABUF")) {
+			fprintf(stderr, "CAPTURE_EXPORT must be 1 and cannot be combined with CAPTURE_DMABUF\n");
+			return 2;
+		}
+		capture_export = true;
+	}
 	if (getenv("CAPTURE_DMABUF")) {
 		capture_drm = open(getenv("CAPTURE_DMABUF"), O_RDWR | O_CLOEXEC);
 		if (capture_drm < 0) {
@@ -944,8 +970,8 @@ int main(int argc, char **argv)
 	if (encode_device) {
 		const char *path = getenv("ENCODE_STREAM");
 
-		if (capture_drm < 0 || !path) {
-			fprintf(stderr, "ENCODE_DEVICE requires CAPTURE_DMABUF and ENCODE_STREAM\n");
+		if ((!capture_export && capture_drm < 0) || !path) {
+			fprintf(stderr, "ENCODE_DEVICE requires shared CAPTURE and ENCODE_STREAM\n");
 			return 2;
 		}
 		encode_stream = fopen(path, "wb");

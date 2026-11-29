@@ -187,9 +187,10 @@ int main(void) {
  assert(ge2d_blit(&c,&input,&output,&crop)==-ETIMEDOUT);
  assert(starts==before+2&&c.offline&&asserted==2);
  before=starts;assert(ge2d_blit(&c,&input,&output,&crop)==-EIO&&starts==before);
- /* A stuck buffered/pipeline command must take the same reset path. */
- for(unsigned bit=2;bit<=4;bit+=2){
-  c.offline=false;poll_error_at=0;status_count=1;status_reads=0;status_samples[0]=BIT(bit);
+ /* Every busy bit, including the destination-write counter, blocks completion. */
+ const u32 stuck[]={BIT(0),BIT(1),BIT(2),BIT(4),BIT(17),BIT(28)};
+ for(unsigned i=0;i<sizeof(stuck)/sizeof(stuck[0]);i++){
+  c.offline=false;poll_error_at=0;status_count=1;status_reads=0;status_samples[0]=stuck[i];
   unsigned resets_before=asserted;
   assert(ge2d_copy(&c,0x100000,0x200000,512,32,true)==-ETIMEDOUT);
   assert(c.offline&&asserted==resets_before+1&&status_reads==16);
@@ -255,6 +256,15 @@ int main(void) {
  crop=(struct meson8b_ge2d_crop){.width=512,.height=32,.rotate=270,.vflip=true,.blend=MESON8B_GE2D_BLEND_OVER,.global_alpha=128};
  assert(!ge2d_blit(&c,&input,&output,&crop));
  assert(starts==starts_before+2&&resets==resets_before+1&&(registers[CMD_CTRL/4]&(BIT(7)|BIT(6)|BIT(5)|BIT(4)|BIT(3)|BIT(0)))==BIT(0));
+ for(unsigned pass=1;pass<=2;pass++){
+  unsigned commands=starts, asserted_before=asserted, reset_before=resets;
+  poll_error_at=commands+pass;
+  assert(ge2d_blit(&c,&input,&output,&crop)==-ETIMEDOUT);
+  assert(starts==commands+pass&&asserted==asserted_before+1&&resets==reset_before+1);
+  assert(c.offline&&ge2d_blit(&c,&input,&output,&crop)==-EIO&&starts==commands+pass);
+  c.offline=false;
+ }
+ poll_error_at=0;
  /* Blending into planar/semiplanar YUV or invalid blend mode fails cleanly. */
  output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.address={0x200000,0x204000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV12};
  starts_before=starts;

@@ -249,6 +249,20 @@ COMPOSE只缩小可见区域，不能降低已协商的大缓冲容量。分配�
 缓存一致性或用户态在真正STREAMOFF/REQBUFS之后的全部行为。正式恢复入口与
 独立timer边界见[安装说明](installation.md#临时测试后恢复已安装服务)。
 
+已显式加载 `capture_ge2d=1 capture_contiguous=1` 时，可用直接 V4L2 客户端
+验证解码器分配的 MMAP CAPTURE 平面经 EXPBUF 交给编码器。以 1080p
+Annex B H.264 码流为例，使用按设备名称确定的 decoder/encoder 节点：
+
+```sh
+CAPTURE_EXPORT=1 CAPTURE_BUFFERS=2 CAPTURE_SIZE=1280x720 ENCODE_BUFFERS=2 \
+  ENCODE_DEVICE="$encoder" ENCODE_STREAM=scaled.h264 \
+  ./res-switch-test "$decoder" input.h264 H264 1920 1080
+```
+
+CAPTURE 仍以 MMAP 类型排队。编码器归还输入后才重新排队对应平面，缓冲
+不足以继续填满编码队列时立即回收一组。已有 [S805 短片矩阵](validation-records.md#11-29-expbuf-共享转码旧格式与码控复验)，
+相同条件下的长片、动态尺寸切换、CMA 峰值和端到端性能仍待验证。
+
 ## decoder 独立 CAPTURE 缩放
 
 新源码`06504f3`在显式`capture_ge2d=1`且H.264/HEVC已解析源尺寸后，允许
