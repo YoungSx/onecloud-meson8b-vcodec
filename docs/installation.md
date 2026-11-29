@@ -349,6 +349,19 @@ state最后一级必须不存在，位于持久存储且父目录存在。`apply
 
 ## 开发用临时Overlay
 
+发生运行时段错误或文件哈希异常时，先在工作机保全内核/服务日志和core。
+可用[只读读取对照](../scripts/compare-file-reads.py)保存普通读取与O_DIRECT
+的差异页，报告必须为新文件，父目录先建在有空间的私有诊断存储：
+
+```sh
+python3 scripts/compare-file-reads.py /usr/bin/containerd \
+  --report /path/to/private-diagnostics/containerd-reads.json
+```
+
+有可信包内SHA256时增加 `--expected-sha256`。每个文件单独运行，报告权限0600；
+直接I/O不可用、文件变化或短读均失败，不自动回退为普通读。工具不清理缓存、
+不修改输入文件或服务；当前两种读取一致不代表历史故障已消除。
+
 以下是有救援入口的开发设备流程，不是普通部署或生产压力测试。不要为实验
 覆盖规范固件路径的Overlay：异常重启可能使原安装校验失败。
 
