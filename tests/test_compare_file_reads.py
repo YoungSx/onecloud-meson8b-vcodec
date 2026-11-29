@@ -1,0 +1,130 @@
+"""Read-only runtime integrity evidence survives mismatches and direct-I/O errors."""
+import base64
+import errno
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location('compare_reads', ROOT / 'scripts/compare-file-reads.py')
+COMPARE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(COMPARE)
+
+
+class CompareFileReadsTests(unittest.TestCase):
+    def test_real_direct_reads_handle_unaligned_eof_and_expected_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source'
+            data = bytes(range(256)) * 5000 + b'tail'
+            source.write_bytes(data)
+            digest = hashlib.sha256(data).hexdigest()
+            before = source.stat()
+            result = COMPARE.compare(source, digest)
+            if result.get('error_errno') in (errno.EINVAL, errno.EOPNOTSUPP):
+                self.skipTest('test filesystem does not support O_DIRECT')
+            self.assertEqual(result['status'], 'passed', result)
+            self.assertEqual(result['buffered_sha256'], digest)
+            self.assertEqual(result['direct_sha256'], digest)
+            self.assertEqual(result['different_pages'], [])
+            after = source.stat()
+            self.assertEqual((before.st_mtime_ns, before.st_ctime_ns, before.st_ino),
+                             (after.st_mtime_ns, after.st_ctime_ns, after.st_ino))
+            result = COMPARE.compare(source, '0' * 64)
+            self.assertEqual(result['status'], 'mismatch')
+            self.assertTrue(result['reads_match'])
+            self.assertFalse(result['direct_matches_expected'])
+
+    def test_different_pages_preserve_exact_bytes_and_locations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source'
+            data = b'a' * 4097
+            source.write_bytes(data)
+
+            def direct(fd, destinations, offset):
+                self.assertEqual(offset, 0)
+                self.assertEqual(len(destinations[0]) % 4096, 0)
+                changed = b'b' + data[1:-1] + b'c'
+                destinations[0][:len(changed)] = changed
+                return len(changed)
+
+            with mock.patch.object(COMPARE.os, 'preadv', side_effect=direct):
+                result = COMPARE.compare(source)
+            self.assertEqual(result['status'], 'mismatch')
+            self.assertEqual(result['different_bytes'], 2)
+            self.assertEqual([p['offset'] for p in result['different_pages']], [0, 4096])
+            for page in result['different_pages']:
+                original = base64.b64decode(page['buffered_base64'])
+                changed = base64.b64decode(page['direct_base64'])
+                self.assertEqual(hashlib.sha256(original).hexdigest(), page['buffered_sha256'])
+                self.assertEqual(hashlib.sha256(changed).hexdigest(), page['direct_sha256'])
+                self.assertEqual(original, data[page['offset']:page['offset'] + page['bytes']])
+            self.assertEqual(source.read_bytes(), data)
+
+    def test_short_read_unsupported_io_and_changed_input_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source'
+            source.write_bytes(b'a' * 4096)
+            with mock.patch.object(COMPARE.os, 'preadv', return_value=4095):
+                self.assertEqual(COMPARE.compare(source)['status'], 'failed')
+            with mock.patch.object(COMPARE.os, 'preadv', side_effect=OSError('unsupported')):
+                result = COMPARE.compare(source)
+                self.assertEqual(result['status'], 'failed')
+                self.assertIn('unsupported', result['error'])
+            real = os.preadv
+
+            def mutate(fd, destinations, offset):
+                count = real(fd, destinations, offset)
+                source.write_bytes(b'b' * 4096)
+                return count
+
+            with mock.patch.object(COMPARE.os, 'preadv', side_effect=mutate):
+                result = COMPARE.compare(source)
+            self.assertEqual(result['status'], 'failed')
+            self.assertIn('input changed', result['error'])
+
+    def test_evidence_limit_preserves_failure_and_prevents_unbounded_growth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source'
+            source.write_bytes(b'a' * 8192)
+
+            def direct(fd, destinations, offset):
+                destinations[0][:8192] = b'b' * 8192
+                return 8192
+
+            with mock.patch.object(COMPARE, 'MAX_DIFFERENT_PAGES', 1), \
+                    mock.patch.object(COMPARE.os, 'preadv', side_effect=direct):
+                result = COMPARE.compare(source)
+            self.assertEqual(result['status'], 'failed')
+            self.assertIn('limit', result['error'])
+            self.assertEqual(len(result['different_pages']), 1)
+
+    def test_cli_private_exclusive_reports_and_open_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source'
+            source.write_bytes(b'a' * 17)
+            report = Path(directory) / 'report.json'
+            args = [sys.executable, str(SPEC.origin), str(source), '--report', str(report)]
+            self.assertEqual(subprocess.run(args, capture_output=True).returncode, 0)
+            self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+            content = report.read_bytes()
+            self.assertEqual(json.loads(content)['status'], 'passed')
+            self.assertNotEqual(subprocess.run(args, capture_output=True).returncode, 0)
+            self.assertEqual(report.read_bytes(), content)
+            link = Path(directory) / 'symlink'
+            link.symlink_to(report)
+            self.assertNotEqual(subprocess.run(args[:-1] + [str(link)],
+                                               capture_output=True).returncode, 0)
+            self.assertEqual(report.read_bytes(), content)
+            # A direct-open failure still writes an explicit failed report.
+            failed = Path(directory) / 'failed.json'
+            with mock.patch.object(sys, 'argv', ['compare', str(source), '--report', str(failed)]), \
+                    mock.patch.object(COMPARE, 'compare', side_effect=OSError('direct open failed')):
+                self.assertTrue(COMPARE.main())
+            self.assertEqual(json.loads(failed.read_text())['status'], 'failed')
