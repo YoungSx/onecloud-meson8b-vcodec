@@ -86,6 +86,12 @@ class RuntimeDeviceTests(unittest.TestCase):
             (root / 'SHA256SUMS').write_text(''.join(
                 f'{runtime.sha(root / name)}  {name}\n' for name in names))
             self.assertEqual(len(runtime.checked_package(root)), len(names))
+            ge2d = 'modules/meson8b-ge2d.ko'
+            (root / ge2d).write_bytes(b'optional GE2D module')
+            with (root / 'SHA256SUMS').open('a') as manifest:
+                manifest.write(runtime.sha(root / ge2d) + '  ' + ge2d + '\n')
+            names.append(ge2d)
+            self.assertEqual(len(runtime.checked_package(root)), len(names))
             h263 = 'firmware/meson/vdec/meson8b_h263.bin'
             (root / h263).write_bytes(b'H.263 firmware')
             with (root / 'SHA256SUMS').open('a') as manifest:

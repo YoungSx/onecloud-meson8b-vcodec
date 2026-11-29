@@ -287,7 +287,8 @@ static inline void venc_rc_measure(struct venc_rc_measurement *m,
 		m->saturated_frames++;
 		m->saturated_ns += ns;
 		m->streak_ns += ns;
-	} else {
+	} else if (!idr || rc->gop_size == 1 || rc->idr_run > 1) {
+		/* An isolated IDR has its own QP ceiling and does not break a P streak. */
 		m->streak_ns = 0;
 	}
 	if (m->current_bps > rc->bitrate)

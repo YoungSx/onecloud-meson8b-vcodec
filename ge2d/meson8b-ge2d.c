@@ -126,6 +126,18 @@ static int ge2d_reset(struct meson8b_ge2d *core)
 				 !(status & BUSY_MASK), 10, 10000);
 }
 
+static int ge2d_stop_on_error(struct meson8b_ge2d *core, int error)
+{
+	int ret;
+
+	core->offline = true;
+	ret = reset_control_assert(core->reset);
+	if (ret)
+		dev_err(core->dev, "could not hold GE2D in reset: %d\n", ret);
+	readl(core->regs + GEN_CTRL1);
+	return error;
+}
+
 struct ge2d_hw_fmt {
 	u8 hw_fmt;
 	u8 cmap_le;
@@ -354,7 +366,7 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 	if (do_reset) {
 		ret = ge2d_reset(core);
 		if (ret)
-			return ret;
+			return ge2d_stop_on_error(core, ret);
 	}
 	ret = meson_canvas_config(core->canvas, core->src_canvas, src->address[0],
 				  meson8b_ge2d_plane_stride(src, 0),
@@ -502,13 +514,9 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 	readl(core->regs + CMD_CTRL);
 	ret = readl_poll_timeout(core->regs + STATUS0, status,
 				 !(status & BUSY_MASK), 50, 100000);
-	if (ret) {
-		/* Hold the engine in reset before vb2 can recycle DMA buffers. */
-		reset_control_assert(core->reset);
-		readl(core->regs + GEN_CTRL1);
-		core->offline = true;
-		return -ETIMEDOUT;
-	}
+	/* Hold the engine in reset before vb2 can recycle DMA buffers. */
+	if (ret)
+		return ge2d_stop_on_error(core, ret);
 	dma_rmb();
 	return 0;
 }

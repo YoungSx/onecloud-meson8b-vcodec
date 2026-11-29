@@ -11,6 +11,8 @@ class Ge2dCommandTests(unittest.TestCase):
     def test_canvas_endian_command_and_fault_cleanup(self):
         source = (ROOT / "ge2d/meson8b-ge2d.c").read_text()
         macros = source[source.index("#define GEN_CTRL0"):source.index("struct ge2d_ctx;")]
+        stop = source[source.index("static int ge2d_stop_on_error("):
+                      source.index("struct ge2d_hw_fmt {")]
         body = source[source.index("struct ge2d_hw_fmt {"):source.index("static int ge2d_selftest(")]
         code = r'''
 #include <assert.h>
@@ -71,7 +73,7 @@ static u32 readl(void *r) {(void)r;return 0;}
 #define dev_err(...) ((void)0)
 static void dma_wmb(void) {barriers++;}
 static void dma_rmb(void) {barriers++;}
-''' + body + r'''
+''' + stop + body + r'''
 int main(void) {
  struct meson8b_ge2d c={.regs=(unsigned char *)registers,.src_canvas=3,.dst_canvas=4,.src_uv_canvas=5,.dst_uv_canvas=6,.src_v_canvas=7,.src2_canvas=8};
  assert(!ge2d_copy(&c,0x100000,0x200000,512,32,false));
@@ -173,11 +175,15 @@ int main(void) {
  status_count=status_reads=0;before=starts;
  canvas_error=-ENOMEM;
  assert(ge2d_copy(&c,0x100000,0x200000,512,32,true)==-ENOMEM && starts==before);
- canvas_error=0;reset_error=-EIO;
+ canvas_error=0;reset_error=-EIO;unsigned before_assert=asserted;
  assert(ge2d_copy(&c,0x100000,0x200000,512,32,true)==-EIO && starts==before);
+ assert(c.offline&&asserted==before_assert+1);
+ unsigned reset_attempts=resets;
+ assert(ge2d_copy(&c,0x100000,0x200000,512,32,true)==-EIO&&resets==reset_attempts);
+ c.offline=false;
  reset_error=0;poll_error=-ETIMEDOUT;before=resets;
  assert(ge2d_copy(&c,0x100000,0x200000,512,32,true)==-ETIMEDOUT);
- assert(resets==before+1 && asserted==1 && c.offline);
+ assert(resets==before+1 && asserted==before_assert+2 && c.offline);
  before=starts;
  assert(ge2d_copy(&c,0x100000,0x200000,512,32,true)==-EIO && starts==before);
  assert(BUSY_MASK & GENMASK(28,17));
@@ -185,7 +191,7 @@ int main(void) {
  c.offline=false;poll_error=0;poll_error_at=starts+2;before=starts;
  input.little_endian=true;output.address[1]=0x201000;
  assert(ge2d_blit(&c,&input,&output,&crop)==-ETIMEDOUT);
- assert(starts==before+2&&c.offline&&asserted==2);
+ assert(starts==before+2&&c.offline&&asserted==before_assert+3);
  before=starts;assert(ge2d_blit(&c,&input,&output,&crop)==-EIO&&starts==before);
  /* Every busy bit, including the destination-write counter, blocks completion. */
  const u32 stuck[]={BIT(0),BIT(1),BIT(2),BIT(4),BIT(17),BIT(28)};

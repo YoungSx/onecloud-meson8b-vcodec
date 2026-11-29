@@ -4,7 +4,8 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 dest=${1:?Usage: package-runtime.sh NEW_PACKAGE_DIRECTORY}
 [[ ! -e "$dest" ]] || { echo 'Refusing existing package directory' >&2; exit 1; }
-for module in runtime/meson8b-runtime.ko vdec/meson-vdec.ko venc/meson-venc.ko; do
+modules=(runtime/meson8b-runtime.ko vdec/meson-vdec.ko venc/meson-venc.ko ge2d/meson8b-ge2d.ko)
+for module in "${modules[@]}"; do
     [[ $(modinfo -F vermagic "$root/$module") == '5.15.79-meson '* ]] || {
         echo "Module does not match target kernel: $module" >&2; exit 1;
     }
@@ -17,7 +18,7 @@ else
 fi
 [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid source commit' >&2; exit 1; }
 mkdir -p "$dest/modules" "$dest/firmware" "$dest/scripts"
-for module in runtime/meson8b-runtime.ko vdec/meson-vdec.ko venc/meson-venc.ko; do
+for module in "${modules[@]}"; do
     install -m 644 "$root/$module" "$dest/modules/"
 done
 cp -a "$root/firmware/meson" "$dest/firmware/"

@@ -7,6 +7,16 @@ changed.
 
 ## Unreleased
 
+## v0.6.1 — 2026-11-29
+
+- Ship the optional GE2D module in the checked runtime package. Quarantine
+  GE2D after initial reset failures or command timeouts until it is reloaded.
+- Verify shared MMAP CAPTURE export across source resolution changes.
+  The validation client stops on a failed drain of the previous sequence.
+- Detect persistent P-picture rate-control saturation across isolated IDRs.
+- Revalidate MPEG-4 and WMV3 sample delivery. The known MPEG-4 B-VOP resync
+  pixel corruption remains open.
+
 ## v0.6.0 — 2026-11-29
 
 - Add opt-in contiguous MMAP CAPTURE for direct GE2D writes and standard

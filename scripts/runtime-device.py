@@ -45,8 +45,10 @@ def checked_package(package):
         files[name] = digest
     actual = {str(p.relative_to(package)) for p in package.rglob('*')
               if p.is_file() and p.name != 'SHA256SUMS'}
-    if actual != files.keys() or {n for n in files if n.startswith('modules/')} != {
-            'modules/' + name for name in MODULE_FILES}:
+    modules = {n for n in files if n.startswith('modules/')}
+    required_modules = {'modules/' + name for name in MODULE_FILES}
+    if actual != files.keys() or modules not in (
+            required_modules, required_modules | {'modules/meson8b-ge2d.ko'}):
         raise ValueError('package manifest does not cover exactly its payload')
     expected_fw = {
         'firmware/meson/vdec/meson8b-runtime.dtbo',

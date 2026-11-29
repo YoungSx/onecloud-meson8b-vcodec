@@ -809,19 +809,22 @@ static void drain_capture(enum v4l2_buf_type type)
 
 		if (poll(&pfd, 1, 5000) < 1) {
 			fprintf(stderr, "drain: no picture within 5s\n");
-			return;
+			exit(1);
 		}
 		b.type = type;
 		b.memory = capture_memory();
 		b.length = VIDEO_MAX_PLANES;
 		b.m.planes = planes;
-		/* POLLIN also reports a finished OUTPUT buffer, which makes
-		 * this return EAGAIN; anything else ends the drain. */
+		/* A spurious poll wakeup can precede the old sequence's LAST. */
 		if (ioctl(fd, VIDIOC_DQBUF, &b) < 0) {
 			if (errno == EAGAIN)
 				continue;
-			fprintf(stderr, "drain DQBUF: %s\n", strerror(errno));
-			return;
+			perror("drain DQBUF");
+			exit(1);
+		}
+		if (b.flags & V4L2_BUF_FLAG_ERROR) {
+			fprintf(stderr, "decoder returned a corrupt picture during source change\n");
+			exit(1);
 		}
 		dump_frame(&b, &requeue);
 		if (b.flags & V4L2_BUF_FLAG_LAST)

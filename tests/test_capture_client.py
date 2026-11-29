@@ -8,6 +8,76 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CaptureClientTests(unittest.TestCase):
+    def test_source_change_requires_successful_capture_last(self):
+        code = r'''
+#define ioctl mock_ioctl
+#define poll mock_poll
+#define main diagnostic_main
+#include "res-switch-test.c"
+#undef main
+#include <assert.h>
+#include <stdarg.h>
+#include <sys/wait.h>
+
+static int fault, dequeues;
+
+int mock_poll(struct pollfd *fds, nfds_t count, int timeout)
+{
+    (void)fds;
+    assert(count == 1 && timeout == 5000);
+    return fault == 1 ? 0 : 1;
+}
+
+int mock_ioctl(int file, unsigned long request, ...)
+{
+    va_list args;
+    struct v4l2_buffer *buffer;
+
+    assert(file == fd && request == VIDIOC_DQBUF);
+    va_start(args, request);
+    buffer = va_arg(args, struct v4l2_buffer *);
+    va_end(args);
+    assert(buffer->memory == V4L2_MEMORY_MMAP);
+    if (fault == 2) {
+        errno = EIO;
+        return -1;
+    }
+    if (!dequeues++) {
+        errno = EAGAIN;
+        return -1;
+    }
+    buffer->flags = V4L2_BUF_FLAG_LAST | (fault == 3 ? V4L2_BUF_FLAG_ERROR : 0);
+    return 0;
+}
+
+int main(void)
+{
+    for (fault = 1; fault <= 3; fault++) {
+        int status;
+        pid_t child = fork();
+
+        assert(child >= 0);
+        if (!child) {
+            drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+            _exit(0);
+        }
+        assert(waitpid(child, &status, 0) == child);
+        assert(WIFEXITED(status) && WEXITSTATUS(status) == 1);
+    }
+    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    assert(dequeues == 2 && pictures == 0);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'test.c'
+            binary = source.with_suffix('')
+            source.write_text(code)
+            subprocess.run(['cc', '-O1', '-Wall', '-Wextra', '-Werror',
+                            '-I', str(ROOT / 'tests'), str(source), '-o', str(binary)],
+                           check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_output_format_fallback_fails_before_buffer_allocation(self):
         code = r'''
 #define ioctl mock_ioctl

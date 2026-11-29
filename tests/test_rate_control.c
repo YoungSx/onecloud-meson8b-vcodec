@@ -177,6 +177,19 @@ int main(void)
 	assert(!measurement.saturated_frames);
 	venc_rc_measure(&measurement, &rc, 10000, 51, true);
 	assert(measurement.saturated_frames == 1);
+	/* An isolated IDR between 29-frame P runs must not mask saturation. */
+	measurement = (struct venc_rc_measurement){0};
+	for (int frame = 0; frame < 29; frame++)
+		venc_rc_measure(&measurement, &rc, 10000, 32, false);
+	assert(measurement.streak_ns < 1000000000);
+	venc_rc_measure(&measurement, &rc, 10000, 31, true);
+	for (int frame = 0; frame < 2; frame++)
+		venc_rc_measure(&measurement, &rc, 10000, 32, false);
+	assert(measurement.streak_ns >= 1000000000 &&
+	       measurement.streak_ns == measurement.saturated_ns &&
+	       measurement.saturated_frames == 31);
+	venc_rc_measure(&measurement, &rc, 10000, 31, false);
+	assert(!measurement.streak_ns);
 	/* Raising qp_min above the P ceiling raises the effective P measurement ceiling. */
 	measurement = (struct venc_rc_measurement){0};
 	rc.idr_run = 0;

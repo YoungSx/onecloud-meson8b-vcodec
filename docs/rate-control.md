@@ -135,7 +135,9 @@ cat /sys/kernel/debug/meson-venc/rate_control
 
 窗口最多 240 帧；媒体时长采用整数纳秒，边界可能多包含一帧。帧率/目标/
 RC 启用状态重置时观测清零。字段在自旋锁内快照，固定 QP 不累计 RC 帧。
-连续饱和至少一秒且实际超过目标 10% 时，每个配置记录一次警告。
+累计连续饱和至少一秒且实际超过目标 10% 时，每个配置记录一次警告。
+混合 GOP 中低于 IDR 自身上限的单个周期 IDR 不清除相邻 P 帧的饱和计时，
+也不计入饱和帧数及其时长。
 
 The window holds at most 240 pictures and uses integer nanoseconds, so its
 boundary can include an extra picture. Rate/period/RC restarts reset the
