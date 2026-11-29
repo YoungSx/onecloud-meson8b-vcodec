@@ -1,0 +1,122 @@
+"""The real autoload restore must verify defaults and propagate every failure."""
+import importlib.util
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location('restore_runtime', ROOT / 'scripts/runtime-device.py')
+RUNTIME = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(RUNTIME)
+
+
+class RuntimeRestoreTests(unittest.TestCase):
+    def scenario(self, failure=None, overrides='', wrong_unit=False, changed_package=False,
+                 missing_module=False, ge2d=False, enabled='N', pool='0', missing_node=False,
+                 wrong_fragment=False, stale=False):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package, sysfs = root / 'package', root / 'sys'
+            unit = root / 'meson8b-vcodec.service'
+            (package / 'systemd').mkdir(parents=True)
+            unit.write_text('checked unit' if not wrong_unit else 'unexpected unit')
+            (package / 'systemd' / unit.name).write_text('checked unit')
+            modules = {'meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'}
+            calls = []
+
+            def run(args, **kwargs):
+                self.assertTrue(kwargs['check'])
+                self.assertEqual(kwargs['timeout'], 45)
+                calls.append(args)
+                if failure == 'timeout':
+                    raise subprocess.TimeoutExpired(args, 45)
+                if failure and args[0] == 'rmmod' and failure == 'busy:' + args[1]:
+                    raise subprocess.CalledProcessError(1, args)
+                if failure and (args[0] if args[0] == 'rmmod' else args[1]) == failure:
+                    raise subprocess.CalledProcessError(1, args)
+                if args[:2] == ['systemctl', 'show']:
+                    properties = ('FragmentPath=' + (str(root / 'other.service') if wrong_fragment
+                                                     else str(unit)) + '\nDropInPaths=' + overrides +
+                                  '\nNeedDaemonReload=' + ('yes' if stale else 'no') + '\n')
+                    return subprocess.CompletedProcess(args, 0, properties, '')
+                if args[0] == 'rmmod':
+                    modules.remove(args[1])
+                if args[:2] == ['systemctl', 'start']:
+                    modules.update(RUNTIME.MODULES)
+                    if missing_module:
+                        modules.remove('meson_vdec')
+                    if ge2d:
+                        modules.add('meson8b_ge2d')
+                    for relative, value in {
+                            'module/meson_vdec/parameters/capture_ge2d': enabled,
+                            'kernel/debug/meson-vdec/pool_bytes': pool,
+                            'class/video4linux/video0/name': 'meson-video-decoder',
+                            'class/video4linux/video1/name': 'meson-video-encoder'}.items():
+                        if missing_node and relative.endswith('video1/name'):
+                            continue
+                        p = sysfs / relative
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_text(value)
+                return subprocess.CompletedProcess(args, 0, '', '')
+
+            files = {'modules/meson-vdec.ko': 'unchanged'}
+            manifests = [files, {'modules/meson-vdec.ko': 'changed'}] if changed_package else [files, files]
+            with patch.object(RUNTIME, 'checked_package', side_effect=manifests), \
+                    patch.object(RUNTIME, 'check_target'), \
+                    patch.object(RUNTIME, 'loaded', side_effect=lambda: modules.copy()), \
+                    patch.object(RUNTIME.subprocess, 'run', side_effect=run):
+                if failure or overrides or wrong_unit or changed_package or missing_module or ge2d or enabled != 'N' or pool != '0' or missing_node or wrong_fragment or stale:
+                    with self.assertRaises((ValueError, subprocess.CalledProcessError,
+                                            subprocess.TimeoutExpired)):
+                        RUNTIME.restore_autoload(package, unit, sysfs)
+                else:
+                    RUNTIME.restore_autoload(package, unit, sysfs)
+            return calls
+
+    def test_success_stops_consumers_before_suppliers_and_starts_installed_unit(self):
+        calls = self.scenario()
+        self.assertEqual([c[1] for c in calls if c[0] == 'rmmod'],
+                         ['meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'])
+        self.assertEqual([c[1] for c in calls if c[0] == 'systemctl'],
+                         ['show', 'stop', 'reset-failed', 'start', 'is-active', 'is-enabled'])
+        self.assertFalse(any('timer' in arg for c in calls for arg in c))
+
+    def test_busy_unload_and_service_failures_never_report_restored(self):
+        for failure in ['show', 'rmmod', 'stop', 'reset-failed', 'start', 'is-active',
+                        'is-enabled', 'timeout']:
+            with self.subTest(failure=failure):
+                calls = self.scenario(failure=failure)
+                if failure == 'rmmod':
+                    self.assertFalse(any(c[:2] == ['systemctl', 'start'] for c in calls))
+                self.assertFalse(any('--force' in c or '-f' in c for c in calls))
+
+    def test_partial_unload_failure_keeps_suppliers_until_next_retry(self):
+        calls = self.scenario(failure='busy:meson_vdec')
+        self.assertEqual([c[1] for c in calls if c[0] == 'rmmod'],
+                         ['meson_venc', 'meson_vdec'])
+        self.assertFalse(any(c[:2] == ['systemctl', 'start'] for c in calls))
+
+    def test_successful_start_is_insufficient_without_actual_default_devices(self):
+        for changes in [{'missing_module': True}, {'ge2d': True}, {'enabled': 'Y'},
+                        {'pool': '3145728'}, {'missing_node': True}, {'changed_package': True}]:
+            with self.subTest(changes=changes):
+                self.scenario(**changes)
+
+    def test_modified_service_never_unloads_or_starts_anything(self):
+        for changes in [{'wrong_unit': True}, {'overrides': '/run/systemd/system/override.conf'},
+                        {'wrong_fragment': True}, {'stale': True}]:
+            with self.subTest(changes=changes):
+                calls = self.scenario(**changes)
+                self.assertFalse(any(c[0] == 'rmmod' or c[:2] == ['systemctl', 'start'] for c in calls))
+
+    def test_package_or_target_failure_precedes_all_mutations(self):
+        for name in ['checked_package', 'check_target']:
+            with self.subTest(name=name), patch.object(RUNTIME, 'checked_package', return_value={}), \
+                    patch.object(RUNTIME, 'check_target'), \
+                    patch.object(RUNTIME.subprocess, 'run') as run:
+                with patch.object(RUNTIME, name, side_effect=ValueError('invalid')):
+                    with self.assertRaises(ValueError):
+                        RUNTIME.restore_autoload()
+                run.assert_not_called()

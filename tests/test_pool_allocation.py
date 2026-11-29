@@ -1,0 +1,98 @@
+"""Real pool allocation failures release every slot and permit a clean retry."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class PoolAllocationTests(unittest.TestCase):
+    def test_partial_growth_resize_failure_and_retry(self):
+        source = (ROOT / 'vdec/meson8b-capture.c').read_text()
+        free = source[source.index('static void amvdec_pool_free_slots('):
+                      source.index('static void amvdec_pool_work(')]
+        prepare = source[source.index('int amvdec_pool_prepare('):
+                         source.index('/* For codecs whose firmware owns every slot')]
+        code = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint8_t u8;typedef uint32_t u32;
+#include "meson8b-pool.h"
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof(*(a)))
+#define dev_err(...) ((void)0)
+#define AMVDEC_POOL_RUNNING 0
+struct amvdec_shadow {void *vaddr;u32 luma,size;};
+struct amvdec_frame_pool {int delivery_lock,lock,end;struct meson8b_pool state;
+ struct amvdec_shadow slot[MESON8B_POOL_MAX],capture_stage;};
+struct core {void *ge2d_dev;u32 pool_slots;uint64_t pool_bytes;};
+struct amvdec_session {struct core *core;struct amvdec_frame_pool pool;};
+static unsigned allocations,frees,attempts,fail_at;static u32 luma=4096;
+static unsigned active_locks;
+static void mutex_lock(int *m){assert(!*m);*m=1;active_locks++;}
+static void mutex_unlock(int *m){assert(*m);*m=0;active_locks--;}
+static void amvdec_pool_forget_pictures(struct amvdec_frame_pool *p){assert(p->lock&&p->delivery_lock);}
+static u32 amvdec_pool_luma(struct amvdec_session *s){(void)s;return luma;}
+static int amvdec_shadow_alloc(struct amvdec_session *s,struct amvdec_shadow *sh,u32 n,bool cached){
+ assert(s->pool.lock&&s->pool.delivery_lock&&!sh->vaddr&&cached==!s->core->ge2d_dev);
+ if(++attempts==fail_at)return -ENOMEM;
+ sh->vaddr=malloc(n+n/2);assert(sh->vaddr);sh->luma=n;sh->size=n+n/2;allocations++;return 0;
+}
+static void amvdec_shadow_free(struct amvdec_session *s,struct amvdec_shadow *sh){
+ assert(s->pool.lock&&s->pool.delivery_lock&&sh->vaddr);free(sh->vaddr);memset(sh,0,sizeof(*sh));frees++;
+}
+''' + free + prepare + r'''
+static void release(struct amvdec_session *s){
+ mutex_lock(&s->pool.delivery_lock);mutex_lock(&s->pool.lock);amvdec_pool_free_slots(s);
+ mutex_unlock(&s->pool.lock);mutex_unlock(&s->pool.delivery_lock);
+}
+static void empty(struct amvdec_session *s){
+ assert(!active_locks&&!s->pool.state.count&&!s->core->pool_slots&&!s->core->pool_bytes);
+ for(unsigned i=0;i<MESON8B_POOL_MAX;i++)assert(!s->pool.slot[i].vaddr);
+ assert(allocations==frees);
+}
+int main(void){
+ struct core core={0};struct amvdec_session s={.core=&core};
+ for(unsigned ge2d=0;ge2d<2;ge2d++)for(unsigned fault=1;fault<=6;fault++){
+  core.ge2d_dev=ge2d?&core:NULL;fail_at=fault;attempts=0;
+  assert(amvdec_pool_prepare(&s,6)==-ENOMEM);empty(&s);
+  fail_at=0;assert(amvdec_pool_prepare(&s,6)==1);
+  assert(core.pool_bytes==6u*(luma+luma/2)&&core.pool_slots==6&&!active_locks);
+  void *original=s.pool.slot[0].vaddr;unsigned before=allocations;
+  assert(amvdec_pool_prepare(&s,3)==0&&allocations==before&&s.pool.slot[0].vaddr==original);
+  release(&s);empty(&s);release(&s);empty(&s);
+ }
+ for(unsigned fault=1;fault<=3;fault++){
+  fail_at=0;assert(amvdec_pool_prepare(&s,3)==1);
+  /* Retain references and a pending picture while growing the same geometry. */
+  assert(meson8b_pool_take(&s.pool.state)==0);assert(!meson8b_pool_push(&s.pool.state,0));
+  attempts=0;fail_at=fault;
+  assert(amvdec_pool_prepare(&s,6)==-ENOMEM);empty(&s);
+  fail_at=0;assert(amvdec_pool_prepare(&s,6)==1);release(&s);empty(&s);
+ }
+ fail_at=0;assert(amvdec_pool_prepare(&s,3)==1);
+ assert(meson8b_pool_take(&s.pool.state)==0);assert(!meson8b_pool_push(&s.pool.state,0));
+ void *original=s.pool.slot[0].vaddr;unsigned before=allocations;
+ assert(amvdec_pool_prepare(&s,6)==0&&allocations==before+3&&s.pool.slot[0].vaddr==original);
+ assert(meson8b_pool_busy(&s.pool.state)==1&&s.pool.state.waiting==1&&s.pool.state.len==1);
+ /* A new geometry discards the old pool, and failure cannot expose old DMA. */
+ luma=8192;attempts=0;fail_at=2;
+ assert(amvdec_pool_prepare(&s,6)==-ENOMEM);empty(&s);
+ fail_at=0;assert(amvdec_pool_prepare(&s,6)==1&&s.pool.slot[0].luma==8192);
+ release(&s);empty(&s);before=attempts;
+ assert(amvdec_pool_prepare(&s,0)==-EINVAL&&amvdec_pool_prepare(&s,MESON8B_POOL_MAX+1)==-EINVAL);
+ assert(attempts==before);empty(&s);return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / 'test.c').write_text(code)
+            subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                            '-I', str(ROOT / 'vdec'), str(path / 'test.c'),
+                            '-o', str(path / 'test')], check=True)
+            subprocess.run([str(path / 'test')], check=True)

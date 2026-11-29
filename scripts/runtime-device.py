@@ -3,6 +3,7 @@
 
 apply PACKAGE NEW_STATE_DIRECTORY
 rollback STATE_DIRECTORY
+restore-autoload
 check PACKAGE
 No boot writes, reboot, automatic service registration or forced module unload.
 """
@@ -163,6 +164,41 @@ def unload():
             subprocess.run(['rmmod', module], check=True)
 
 
+def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
+                     unit=Path('/etc/systemd/system/meson8b-vcodec.service'),
+                     sysfs=Path('/sys')):
+    """Restore the installed codec service; errors leave external retry armed."""
+    package = package.resolve()
+    files = checked_package(package)
+    check_target(package)
+    if unit.read_bytes() != (package / 'systemd' / unit.name).read_bytes():
+        raise ValueError('autoload unit differs from the checked installed package')
+    effective = subprocess.run(['systemctl', 'show', unit.name, '-p', 'FragmentPath',
+                               '-p', 'DropInPaths', '-p', 'NeedDaemonReload'],
+                              check=True, capture_output=True, text=True, timeout=45)
+    properties = dict(line.split('=', 1) for line in effective.stdout.splitlines() if '=' in line)
+    if (properties.get('FragmentPath') != str(unit.resolve()) or
+            properties.get('DropInPaths') != '' or properties.get('NeedDaemonReload') != 'no'):
+        raise ValueError('autoload unit is overridden or stale; inspect before restoring')
+    # Stop consumers before their GE2D/runtime suppliers. Never force a busy unload.
+    for module in ('meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'):
+        if module in loaded():
+            subprocess.run(['rmmod', module], check=True, timeout=45)
+    subprocess.run(['systemctl', 'stop', unit.name], check=True, timeout=45)
+    subprocess.run(['systemctl', 'reset-failed', unit.name], check=True, timeout=45)
+    subprocess.run(['systemctl', 'start', unit.name], check=True, timeout=45)
+    subprocess.run(['systemctl', 'is-active', '--quiet', unit.name], check=True, timeout=45)
+    subprocess.run(['systemctl', 'is-enabled', '--quiet', unit.name], check=True, timeout=45)
+    names = {p.read_text().strip() for p in (sysfs / 'class/video4linux').glob('*/name')}
+    if (not set(MODULES) <= loaded() or 'meson8b_ge2d' in loaded() or
+            not {'meson-video-decoder', 'meson-video-encoder'} <= names or
+            (sysfs / 'module/meson_vdec/parameters/capture_ge2d').read_text().strip() != 'N' or
+            (sysfs / 'kernel/debug/meson-vdec/pool_bytes').read_text().strip() != '0'):
+        raise ValueError('installed codec default state was not restored')
+    if checked_package(package) != files:
+        raise ValueError('installed package changed during restore')
+
+
 def load_package(package, temporary_overlay=False):
     files = checked_package(package)
     check_target(package)
@@ -220,7 +256,12 @@ def main():
             p.add_argument('state', type=Path)
     sub.add_parser('rollback').add_argument('state', type=Path)
     sub.add_parser('unload')
+    sub.add_parser('restore-autoload')
     args = parser.parse_args()
+    if args.command == 'restore-autoload':
+        restore_autoload()
+        print('Installed codec service restored and default state verified.')
+        return
     if args.command == 'unload':
         if os.geteuid():
             raise ValueError('run as root')
@@ -263,5 +304,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         sys.exit(str(error))

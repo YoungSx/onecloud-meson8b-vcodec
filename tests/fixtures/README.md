@@ -55,3 +55,18 @@ the actual upstream and patched dequeue function with a temporarily consumer
 owned CAPTURE pool, a later completed frame, LAST and a terminal dequeue error.
 This checks the user space state machine; it does not simulate hardware pixels
 or establish whole FFmpeg command compatibility.
+
+`vb2-dma-contig-lifetime-5.15.79.c` retains the allocator structure and unmodified
+allocation, put, mmap, export/release and SG-table function bodies from Linux5.15.79
+`drivers/media/common/videobuf2/videobuf2-dma-contig.c`, plus the VMA reference
+callbacks/table from `videobuf2-memops.c`. Original copyright/license notices are
+retained. Fixture SHA256:
+`b5dcd52828e98c781d75194b13e39bfe773d42b3eb1ff08e7822d9a2a717dee9`.
+The full upstream files have SHA256
+`c75f4d3b917b3cb92811d51a82a29f7b310c9d714b3dd40ef15a181b5ef1865a` and
+`54fcea22045c53e5784e4afb5c9ea74bdaac7f552fd9ac9ac4a4ad2b7cdfb902`;
+they match the kernel tarball pinned in `scripts/build-kernel.sh`.
+`test_vb2_contiguous_lifetime.py` runs these callbacks with host DMA/OS stubs:
+queue release cannot free memory held by user mappings/exported fds, and failed
+CMA allocation/mmap/export must not leak or acquire a false reference. This
+proves callback bookkeeping, not real DMA/cache coherence or available CMA.
