@@ -2743,3 +2743,23 @@ PSNR 依次为 57.05、57.43、65.47 dB。官方 FFmpeg 7.0.2 H.264 硬解
 
 本次 90 帧 I/P 流是构造的覆盖样片。早期复现中有单独散列记录的
 90 帧原件仍待找回。见 [#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10)。
+
+## 11-29 WMV3 Annex L 内容复验
+
+在役 v0.6.4（`5e83ba1`）用一个 CAPTURE 缓冲解码四组公开样片，
+均收到 LAST 和 EOS。工作机使用原版 FFmpeg 解码 Annex L 参考，
+按解码器原始帧序比较三个可见平面。
+
+| 样片 | 尺寸 | 输出帧数 | 最低 Y/U/V PSNR |
+| --- | --- | ---: | --- |
+| `sample-wmv9-simple-SP@ML.wmv` Simple | 352×288 | 24/24 | 4.30/6.07/6.06 dB |
+| `sample-wmv9-main-MP@LL.wmv` Main | 352×288 | 24/24 | 4.31/6.07/6.06 dB |
+| `sb-main-q60.avi` Main | 640×480 | 10/10 | 三平面逐字节一致 |
+| `bloodyback.wmv` Main，含 B 帧 | 320×240 | 24/24 | 29.58/55.27/56.18 dB |
+
+两组 352×288 样片的首帧亮度一致，部分后续帧亮度接近零。在 v0.6.5
+源码上临时把 Annex L 内部参考面宽度对齐到 64 字节，保持 CAPTURE
+几何和步幅。四组输出的像素及 PTS 与基线逐字节一致，352×288
+仍失败。试验后恢复 v0.6.5，解码池归零，五项 HTTP 检查通过。
+见 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17) 和
+[样片来源](https://samples.ffmpeg.org/V-codecs/WMV9/)。
