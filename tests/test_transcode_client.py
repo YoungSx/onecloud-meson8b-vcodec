@@ -143,7 +143,7 @@ int main(void){
 static unsigned char encoded[2][4096], luma[3][65536], chroma[3][32768];
 static unsigned inflight_cap, inflight_out, requeued, unmapped, closed;
 static struct { unsigned vdec_idx; long sec; unsigned bytes; } ring[8];
-static unsigned rhead, rtail;
+static unsigned rhead, rtail;static unsigned producer_stops;
 int mock_open(const char *path, int flags, ...){(void)path;(void)flags;return 33;}
 int mock_close(int file){assert(file==33);closed++;return 0;}
 void *mock_mmap(void *p, size_t n, int prot, int flags, int file, off_t off){
@@ -155,6 +155,7 @@ int mock_poll(struct pollfd *p, nfds_t count, int t){(void)count;(void)t;p->reve
 int mock_ioctl(int file, unsigned long request, ...){
  va_list ap; va_start(ap, request); void *arg = va_arg(ap, void *); va_end(ap);
  if (file == 99) {
+  if (request == VIDIOC_STREAMOFF) {assert(encode_fd==-1&&closed==1&&!enc_inflight);producer_stops++;return 0;}
   struct v4l2_buffer *vb = arg;
   assert(request == VIDIOC_QBUF && vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
   assert(vb->index == requeued);
@@ -230,8 +231,15 @@ int main(void){
   assert(dump_frame(&b, &req) && !req);
  }
  assert(requeued == 1 && enc_inflight == 2);
- encode_stop(true);
- assert(!enc_inflight && ftell(encode_stream) == 20 + 21 + 22 && unmapped == 2 && closed == 1);
+ streamoff_after=3;
+ if (getenv("TEST_CANCEL")) {
+  streamoff_capture_first = getenv("TEST_CANCEL_CAPTURE_FIRST") != NULL;
+  assert(stop_early(3));
+  assert(producer_stops==2&&unmapped==2&&closed==1&&!enc_inflight);
+ } else {
+  encode_stop(true);
+  assert(!enc_inflight && ftell(encode_stream) == 20 + 21 + 22 && unmapped == 2 && closed == 1);
+ }
  fclose(encode_stream);
  return 0;
 }
@@ -244,3 +252,8 @@ int main(void){
                             '-I', str(ROOT / 'tests'), str(root / 'test.c'),
                             '-o', str(root / 'test')], check=True)
             subprocess.run([str(root / 'test')], check=True)
+            subprocess.run([str(root / 'test')], check=True,
+                           env={**os.environ, 'TEST_CANCEL': '1'})
+            subprocess.run([str(root / 'test')], check=True,
+                           env={**os.environ, 'TEST_CANCEL': '1',
+                                'TEST_CANCEL_CAPTURE_FIRST': '1'})

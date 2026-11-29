@@ -290,7 +290,7 @@ static bool amvdec_pad_is_cleared(struct amvdec_session *sess,
 	entry = &sess->pool.pad_cleared[vb->index][plane];
 	return entry->dbuf == vb->planes[plane].dbuf && entry->dma == dma &&
 	       entry->size == payload && entry->width == output->width &&
-	       entry->height == output->height;
+	       entry->height == output->height && entry->stride == output->stride;
 }
 
 static void amvdec_mark_pad_cleared(struct amvdec_session *sess,
@@ -315,6 +315,7 @@ static void amvdec_mark_pad_cleared(struct amvdec_session *sess,
 		entry->size = luma / (i ? 2 : 1);
 		entry->width = output->width;
 		entry->height = output->height;
+		entry->stride = output->stride;
 	}
 }
 
@@ -328,6 +329,8 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 	bool imported = vb->memory == V4L2_MEMORY_DMABUF;
 	struct meson_capture_size capture = meson_capture_resolve(&sess->capture,
 							 geo->width, geo->height);
+	struct meson_capture_size compose = meson_compose_resolve(&sess->capture,
+							      geo->width, geo->height);
 	u32 luma = amvdec_get_output_size_wh(capture.width, capture.height);
 	u32 width = geo->reference_width ? geo->reference_width : geo->width;
 	u32 stride = ALIGN(width, 32);
@@ -337,7 +340,7 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 		.address = { shadow->paddr, shadow->paddr + shadow->luma }, .nv12 = true,
 	};
 	struct meson8b_ge2d_image output = {
-		.width = capture.width, .height = capture.height,
+		.width = compose.width, .height = compose.height,
 		.stride = ALIGN(capture.width, 32),
 		.nv12 = true, .little_endian = true,
 	};
@@ -383,10 +386,12 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 		core->pool_bytes += stage->size;
 	}
 	if (!imported &&
-	    (stage->width != output.width || stage->height != output.height)) {
+	    (stage->width != output.width || stage->height != output.height ||
+	     stage->stride != output.stride)) {
 		memset(stage->vaddr, 0, stage->size);
 		stage->width = output.width;
 		stage->height = output.height;
+		stage->stride = output.stride;
 	}
 	for (i = 0; i < 2; i++) {
 		u32 rows = i ? output.height / 2 : output.height;
@@ -453,7 +458,8 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 	return 0;
 
 fallback:
-	if (capture.width != geo->width || capture.height != geo->height)
+	if (capture.width != geo->width || capture.height != geo->height ||
+	    compose.width != geo->width || compose.height != geo->height)
 		return ret;
 	return amvdec_cpu_capture(sess, geo, shadow, vb);
 }
@@ -464,7 +470,7 @@ static int amvdec_meson8b_copy_capture(struct amvdec_session *sess,
 				       struct vb2_buffer *vb)
 {
 	ktime_t start = ktime_get();
-	struct meson_capture_size capture = meson_capture_resolve(&sess->capture,
+	struct meson_capture_size capture = meson_compose_resolve(&sess->capture,
 							 geo->width, geo->height);
 	bool scaled = capture.width != geo->width || capture.height != geo->height;
 	int ret;

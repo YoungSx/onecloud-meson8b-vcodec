@@ -57,6 +57,7 @@ struct amvdec_shadow {
 	u32 luma;
 	u32 width;
 	u32 height;
+	u32 stride;
 };
 
 /* What a picture was decoded at; a resolution switch changes the session's. */
@@ -119,6 +120,7 @@ struct amvdec_pad_cleared {
 	unsigned long size;
 	u32 width;
 	u32 height;
+	u32 stride;
 };
 
 struct amvdec_frame_pool {

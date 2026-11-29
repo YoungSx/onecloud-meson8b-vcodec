@@ -10,6 +10,7 @@
  * requests N CAPTURE buffers (default 8); STOP_DELAY_MS=N waits N ms after
  * the last input before DEC_CMD_STOP, as a stalled or paused source would.
  * CAPTURE_DMABUF=/dev/dri/cardN imports DRM dumb buffers into CAPTURE.
+ * COMPOSE_SIZE=WxH sets the visible rectangle via standard S_SELECTION.
  * CAPTURE_SIZE=WxH requests an exact scaled output after SOURCE_CHANGE.
  * CAPTURE_DELAY_MS=0..1000 holds each dequeued picture before returning it.
  * FRAME_PTS=FILE records one returned presentation timestamp per picture.
@@ -60,6 +61,7 @@ static int ncap;
 /* CAPTURE buffers to request; CAPTURE_BUFFERS overrides */
 static unsigned int capture_count = 8;
 static unsigned int capture_width, capture_height;
+static unsigned int compose_width, compose_height;
 /* pause between the last input and DEC_CMD_STOP; STOP_DELAY_MS overrides */
 static unsigned int stop_delay_ms;
 static unsigned int capture_delay_ms;
@@ -228,6 +230,11 @@ static void encode_setup(const struct v4l2_pix_format_mplane *source)
 
 	if (!encode_device)
 		return;
+	if (compose_width &&
+	    (compose_width != source->width || compose_height != source->height)) {
+		fprintf(stderr, "shared encoding requires COMPOSE to fill CAPTURE\n");
+		exit(1);
+	}
 	if (capture_drm < 0 || source->pixelformat != V4L2_PIX_FMT_NV12M || source->num_planes != 2) {
 		fprintf(stderr, "shared encoding requires imported NV12M CAPTURE\n");
 		exit(1);
@@ -348,7 +355,7 @@ static bool encode_frame(const struct v4l2_buffer *source)
 	return false;
 }
 
-static int parse_capture_size(const char *text)
+static int parse_frame_size(const char *text, unsigned *result_width, unsigned *result_height)
 {
 	const char *height_text;
 	char *end;
@@ -370,9 +377,14 @@ static int parse_capture_size(const char *text)
 	    !width || !height || width > 1920 || height > 1088 ||
 	    ((width | height) & 1))
 		return -1;
-	capture_width = width;
-	capture_height = height;
+	*result_width = width;
+	*result_height = height;
 	return 0;
+}
+
+static int parse_capture_size(const char *text)
+{
+	return parse_frame_size(text, &capture_width, &capture_height);
 }
 
 static int parse_capture_delay(const char *text)
@@ -570,6 +582,7 @@ static int stop_early(unsigned long frames)
 
 	if (!streamoff_after || frames < streamoff_after)
 		return 0;
+	encode_stop(false);
 	fprintf(stderr, "STREAMOFF begin capture_first=%d\n", streamoff_capture_first);
 	xioctl(VIDIOC_STREAMOFF, streamoff_capture_first ? &cap : &out,
 	       "early STREAMOFF(first)");
@@ -680,6 +693,29 @@ static void setup_capture(void)
 			exit(1);
 		}
 		printf("CAPTURE_SIZE %ux%u\n", capture_width, capture_height);
+	}
+	if (compose_width) {
+		struct v4l2_selection selection = {
+			.type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
+			.target = V4L2_SEL_TGT_COMPOSE,
+			.flags = V4L2_SEL_FLAG_GE | V4L2_SEL_FLAG_LE,
+			.r = { .width = compose_width, .height = compose_height },
+		};
+		struct v4l2_format after = { .type = fmt.type };
+
+		xioctl(VIDIOC_S_SELECTION, &selection, "S_SELECTION(COMPOSE)");
+		xioctl(VIDIOC_G_FMT, &after, "G_FMT(COMPOSE)");
+		if (selection.r.left || selection.r.top ||
+		    selection.r.width != compose_width || selection.r.height != compose_height ||
+		    after.fmt.pix_mp.width != fmt.fmt.pix_mp.width ||
+		    after.fmt.pix_mp.height != fmt.fmt.pix_mp.height ||
+		    after.fmt.pix_mp.num_planes != fmt.fmt.pix_mp.num_planes ||
+		    memcmp(after.fmt.pix_mp.plane_fmt, fmt.fmt.pix_mp.plane_fmt,
+			   sizeof(fmt.fmt.pix_mp.plane_fmt))) {
+			fprintf(stderr, "COMPOSE must preserve the CAPTURE buffer layout\n");
+			exit(1);
+		}
+		printf("COMPOSE_SIZE %ux%u\n", compose_width, compose_height);
 	}
 	encode_setup(&fmt.fmt.pix_mp);
 
@@ -884,6 +920,10 @@ int main(int argc, char **argv)
 	atexit(capture_cleanup);
 	if (parse_capture_size(getenv("CAPTURE_SIZE"))) {
 		fprintf(stderr, "CAPTURE_SIZE must be an even WxH up to 1920x1088\n");
+		return 2;
+	}
+	if (parse_frame_size(getenv("COMPOSE_SIZE"), &compose_width, &compose_height)) {
+		fprintf(stderr, "COMPOSE_SIZE must be an even WxH up to 1920x1088\n");
 		return 2;
 	}
 	if (parse_capture_delay(getenv("CAPTURE_DELAY_MS"))) {

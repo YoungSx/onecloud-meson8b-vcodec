@@ -34,8 +34,8 @@ struct meson8b_ge2d_api {int (*convert)(void *,const struct meson8b_ge2d_image *
 struct core {void *dev,*ge2d_dev;const struct meson8b_ge2d_api *ge2d_api;u64 ge2d_frames,converted_frames,convert_ns,pool_bytes;};
 struct format {u32 pixfmt;};
 struct amvdec_geometry {u32 width,height,reference_width,reference_height,crop_left,crop_top;};
-struct amvdec_shadow {dma_addr_t paddr;u32 luma,size,width,height;void *vaddr,*cached;};
-struct amvdec_pad_cleared {struct dma_buf *dbuf;dma_addr_t dma;unsigned long size;u32 width,height;};
+struct amvdec_shadow {dma_addr_t paddr;u32 luma,size,width,height,stride;void *vaddr,*cached;};
+struct amvdec_pad_cleared {struct dma_buf *dbuf;dma_addr_t dma;unsigned long size;u32 width,height,stride;};
 struct amvdec_session {struct meson_capture_geometry capture;struct core *core;struct format *fmt_out;struct {struct amvdec_shadow capture_stage;struct amvdec_pad_cleared pad_cleared[32][2];} pool;};
 struct dma_resv {long result;unsigned waits;bool write;};
 struct dma_buf {struct dma_resv *resv;};
@@ -75,10 +75,11 @@ static int amvdec_meson8b_convert(struct amvdec_session *s,const struct amvdec_g
 }
 static void amvdec_shadow_free(struct amvdec_session *s,struct amvdec_shadow *sh){(void)s;free(sh->vaddr);free(sh->cached);stage_cached=NULL;memset(sh,0,sizeof(*sh));releases++;}
 static int amvdec_shadow_alloc(struct amvdec_session *s,struct amvdec_shadow *sh,u32 luma,bool cached){(void)s;allocations++;if(allocation_error)return allocation_error;sh->vaddr=malloc(luma*3/2);assert(sh->vaddr);stage_address=sh->vaddr;memset(sh->vaddr,0xcc,luma*3/2);sh->cached=cached?malloc(luma*3/2):NULL;if(cached){assert(sh->cached);memset(sh->cached,0xdd,luma*3/2);}stage_cached=sh->cached;sh->paddr=0x400000;sh->luma=luma;sh->size=luma*3/2;sh->width=0;sh->height=0;return 0;}
+static u32 expected_stride;
 static int convert(void *d,const struct meson8b_ge2d_image *in,const struct meson8b_ge2d_image *out,const struct meson8b_ge2d_crop *crop){
  assert(!cpu_access);
  assert(d&&in->width==64&&in->height==32&&in->stride==64&&in->nv12&&!in->little_endian);
- assert(out->width==expected_width&&out->height==expected_height&&out->stride==ALIGN(expected_width,32)&&out->little_endian&&out->nv12);
+ assert(out->width==expected_width&&out->height==expected_height&&out->stride==(expected_stride?expected_stride:ALIGN(expected_width,32))&&out->little_endian&&out->nv12);
  assert(in->address[1]==in->address[0]+2048&&crop->left==expected_crop_left&&crop->top==expected_crop_top);
  for(unsigned p=0;p<2;p++){unsigned rows=p?expected_height/2:expected_height;unsigned char *plane=staged?stage_address+(p?output_luma:0):(p?uv:y);
   for(unsigned row=0;row<rows;row++)for(unsigned x=expected_width;x<out->stride;x++)assert(!plane[row*out->stride+x]);
@@ -97,7 +98,7 @@ static int convert(void *d,const struct meson8b_ge2d_image *in,const struct meso
 int main(void){
  struct meson8b_ge2d_api api={convert};struct core c={.ge2d_dev=&api,.ge2d_api=&api};
  struct format f={2};struct amvdec_session s={.core=&c,.fmt_out=&f};
- struct amvdec_geometry g={34,16,64,32,2,4};struct amvdec_shadow sh={0x100000,2048,3072,0,0,&api,NULL};
+ struct amvdec_geometry g={34,16,64,32,2,4};struct amvdec_shadow sh={.paddr=0x100000,.luma=2048,.size=3072,.vaddr=&api};
  struct dma_resv resv[2]={{.result=1},{.result=1}};
  struct dma_buf dbuf[2]={{&resv[0]},{&resv[1]}};
  struct vb2_buffer b={.num_planes=2,.memory=V4L2_MEMORY_DMABUF,.planes={{.size=1024,.vaddr=y,.dma=0x200000},
@@ -136,6 +137,18 @@ int main(void){
  conversion_error=-ETIMEDOUT;int calls=cpu_calls;
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==calls+1);
  assert(allocations==1&&!releases);
+ /* COMPOSE writes a smaller view at the original buffer stride/capacity. */
+ conversion_error=0;expected_width=18;expected_height=8;expected_stride=64;
+ meson_capture_configure(&s.capture,34,16,34,16,true);
+ s.capture.compose_width=18;s.capture.compose_height=8;
+ int composed_cpu=cpu_calls;
+ assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b));
+ assert(cpu_calls==composed_cpu&&b.planes[0].size==1024&&b.planes[1].size==512);
+ for(unsigned p=0;p<2;p++)for(unsigned row=0;row<(p?8u:16u);row++)for(unsigned x=0;x<64;x++)
+  assert((p?uv:y)[row*64+x]==((row<(p?4u:8u)&&x<18)?0x37+p:0));
+ conversion_error=-ETIMEDOUT;
+ assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ETIMEDOUT&&cpu_calls==composed_cpu);
+ expected_stride=0;
  /* Negotiated scaling changes only the output, preserving source crop. */
  conversion_error=0;expected_width=18;expected_height=8;
  meson_capture_configure(&s.capture,34,16,18,8,true);
@@ -154,6 +167,11 @@ int main(void){
  /* Reusing the same imported DMA-BUF at the same geometry skips CPU padding access. */
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==old_calls);
  assert(begin_calls==old_begin_reuse+2&&end_calls==old_end_reuse+2&&vmaps==old_vmaps_reuse+2);
+ /* Identical payload/visible size cannot reuse padding at another stride. */
+ s.pool.pad_cleared[0][0].stride=1;
+ assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==old_calls);
+ assert(begin_calls==old_begin_reuse+3&&end_calls==old_end_reuse+3&&vmaps==old_vmaps_reuse+3);
+ old_begin_reuse++;old_end_reuse++;old_vmaps_reuse++;
  /* Changing capture dimensions invalidates the padding cache once per new geometry. */
  expected_width=16;expected_height=8;
  meson_capture_configure(&s.capture,34,16,16,8,true);

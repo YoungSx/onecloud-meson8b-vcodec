@@ -40,6 +40,8 @@ static void *dma_alloc_coherent(void *dev,size_t sz,dma_addr_t *dma,int gfp) {(v
 static void dma_free_coherent(void *dev,size_t sz,void *v,dma_addr_t dma) {(void)dev;(void)sz;(void)v;(void)dma;}
 static u32 registers[128];
 static unsigned resets, starts, canvas_calls, barriers;
+struct command_snapshot {u32 gen0,gen2,gen3,src_x,src_y,dst_x,dst_y,hstep,vstep,hsc,canvas,hphase,vphase,read_y;};
+static struct command_snapshot history[2];
 static int reset_error, canvas_error, poll_error;
 static unsigned poll_error_at;
 static unsigned asserted;
@@ -48,10 +50,11 @@ static unsigned status_count, status_reads;
 static int reset_control_assert(void *r) {(void)r;asserted++;return 0;}
 static int ge2d_reset(struct meson8b_ge2d *c) {(void)c;resets++;return reset_error;}
 static void ge2d_write(struct meson8b_ge2d *c,u32 r,u32 v) {
- (void)c;registers[r/4]=v;if(r==CMD_CTRL){assert(barriers);starts++;}
+ (void)c;registers[r/4]=v;if(r==CMD_CTRL){assert(barriers);
+ history[starts%2]=(struct command_snapshot){registers[GEN_CTRL0/4],registers[GEN_CTRL2/4],registers[GEN_CTRL3/4],registers[SRC_CLIPX/4],registers[SRC_CLIPY/4],registers[DST_X/4],registers[DST_Y/4],registers[HSC_STEP/4],registers[VSC_STEP/4],registers[SC_MISC/4],registers[DST_CANVAS/4],registers[HSC_INI/4],registers[VSC_INI/4],registers[SRC_Y/4]};starts++;}
 }
 static int meson_canvas_config(void *c,unsigned i,dma_addr_t a,u32 s,u32 h,int w,int b,int e) {
- (void)c;(void)i;(void)a;assert((s>=32 && s<=8192 && !(s&7)) && (h==32||h==16||h==8||h==512||h==256) && !w && !b && !e);canvas_calls++;return canvas_error;
+ (void)c;(void)i;(void)a;assert((s>=8 && s<=8192 && !(s&7)) && h&&h<=1088 && !w && !b && !e);canvas_calls++;return canvas_error;
 }
 static u32 readl(void *r) {(void)r;return 0;}
 #define readl_poll_timeout(r,status,cond,interval,limit) ({ \
@@ -93,13 +96,13 @@ int main(void) {
  input.nv12=output.nv12=true;input.little_endian=false;
  unsigned calls=canvas_calls;
  assert(!ge2d_blit(&c,&input,&output,&crop));
- assert(canvas_calls==calls+4);
- assert(registers[GEN_CTRL0/4]==(BIT(0)|BIT(10)|BIT(11)));
+ assert(canvas_calls==calls+6);
+ assert(registers[GEN_CTRL0/4]==BIT(0));
  assert(registers[GEN_CTRL2/4]==(BIT(23)|(15u<<19)|(14u<<3)|2));
- assert(registers[GEN_CTRL3/4]==(BIT(0)|(10u<<19)|BIT(16)|(15u<<10)|BIT(8)));
+ assert(registers[GEN_CTRL3/4]==((10u<<19)|BIT(16)|BIT(8)));
  assert(registers[SRC_CANVAS/4]==(3u<<24|5u<<16|5u<<8));
  assert(registers[DST_CANVAS/4]==(4u|6u<<16));
- assert(registers[SRC_FMT/4]==(BIT(18)|BIT(16)|(8u<<8)|0x4c));
+ assert(registers[SRC_FMT/4]==0);
  crop=(struct meson8b_ge2d_crop){.left=2,.top=2,.width=256,.height=16};
  assert(!ge2d_blit(&c,&input,&output,&crop));
  assert(registers[SRC_CLIPX/4]==(2u<<16|257));
@@ -109,7 +112,7 @@ int main(void) {
  assert(!registers[HSC_ADV/4] && !(registers[SC_MISC/4]&BIT(28)));
  assert(!registers[HSC_INI/4] && !registers[VSC_INI/4]);
  assert(registers[SRC_CLIPY/4]==(1u<<16|8));
- assert(canvas_calls==calls+8 && starts==6);
+ assert(canvas_calls==calls+10 && starts==7);
  input.little_endian=true;crop.width=512;crop.height=32;crop.left=crop.top=0;
  output.width=512;output.height=32;output.stride=512;output.address[1]=0x204000;
  assert(!ge2d_blit(&c,&input,&output,&crop));
@@ -128,6 +131,24 @@ int main(void) {
  assert(ge2d_blit(&c,&input,&output,&crop)==-EINVAL&&starts==no_start);
  input.address[1]=0x104000;output.address[1]=input.address[0];
  assert(ge2d_blit(&c,&input,&output,&crop)==-EINVAL&&starts==no_start);
+ /* Native UV sampling never expands or discards chroma at a segment boundary. */
+ crop=(struct meson8b_ge2d_crop){.width=384,.height=32};
+ input.address[1]=0x104000;output.address[1]=0x201000;
+ input.width=384;output.width=256;
+ assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(((registers[SC_MISC/4]>>15)&0x1fff)==82);
+ assert(registers[HSC_ADV/4]==123u<<24);
+ assert(registers[GEN_CTRL0/4]==BIT(0) && !registers[SRC_FMT/4]);
+ assert(registers[SRC_CLIPX/4]==191 && registers[DST_X/4]==127);
+ assert(!(registers[GEN_CTRL3/4] & (BIT(0)|(15u<<10))));
+ /* RGB/GREY use the full line buffer and do not lose horizontal coverage. */
+ input.nv12=output.nv12=false;
+ assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(((registers[SC_MISC/4]>>15)&0x1fff)==82);
+ assert(registers[HSC_ADV/4]==123u<<24);
+ input.width=512;input.nv12=output.nv12=true;
+ crop=(struct meson8b_ge2d_crop){.left=2,.top=2,.width=256,.height=16};
+ output.address[1]=0x201000;
  unsigned before=starts;
  assert(ge2d_copy(&c,UINT32_MAX-16,0x200000,512,32,true)==-EINVAL);
  assert(ge2d_copy(&c,1ull<<32,0x200000,512,32,true)==-EINVAL);
@@ -140,7 +161,7 @@ int main(void) {
  assert(registers[HSC_INI/4]==BIT(29) && !registers[VSC_INI/4]);
  output.width=512;output.height=16;output.stride=512;
  assert(!ge2d_blit(&c,&input,&output,&crop));
- assert(!registers[HSC_INI/4] && registers[VSC_INI/4]==BIT(29));
+ assert(registers[HSC_INI/4]==BIT(29) && registers[VSC_INI/4]==BIT(29));
  input.nv12=output.nv12=true;crop=(struct meson8b_ge2d_crop){.left=2,.top=2,.width=256,.height=16};
  output.width=256;output.stride=256;output.address[1]=0x201000;
  /* Queued commands can precede BUSY; write responses can outlive it. */
@@ -241,6 +262,38 @@ int main(void) {
  crop.blend=MESON8B_GE2D_BLEND_OVER+1;
  output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=2048,.address={0x200000},.little_endian=true,.format=MESON8B_GE2D_FMT_XRGB32};
  assert(ge2d_blit(&c,&input,&output,&crop)==-EINVAL&&starts==starts_before);
+ /* Fractional and odd chroma sizes keep the original full-frame phase steps. */
+ const u32 sizes[][4]={{854,480,320,180},{1280,720,854,480},{1920,1080,1366,768},
+  {854,480,426,238},{482,274,240,136},{640,360,638,358},{1920,1080,480,270}};
+ for(unsigned i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++){
+  input=(struct meson8b_ge2d_image){.width=sizes[i][0],.height=sizes[i][1],.stride=ALIGN(sizes[i][0],32),.address={0x1000000,0x1800000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV12};
+  output=(struct meson8b_ge2d_image){.width=sizes[i][2],.height=sizes[i][3],.stride=ALIGN(sizes[i][2],32),.address={0x2000000,0x2800000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV12};
+  crop=(struct meson8b_ge2d_crop){.width=input.width,.height=input.height};
+  u32 hs,vs;bool ph,pv;
+  assert(!meson8b_ge2d_phase(input.width,output.width,&hs,&ph));
+  assert(!meson8b_ge2d_phase(input.height,output.height,&vs,&pv));
+  unsigned begin=starts,rb=resets;
+  assert(!ge2d_blit(&c,&input,&output,&crop)&&starts==begin+2&&resets==rb+1);
+  struct command_snapshot ypass=history[begin%2],uvpass=history[(begin+1)%2];
+  assert(ypass.gen0==0&&ypass.gen3==BIT(0));
+  assert(uvpass.gen0==BIT(0)&&!(uvpass.gen3&(BIT(0)|(15u<<10)))&&(uvpass.gen3&BIT(8)));
+  assert(ypass.hstep==hs&&ypass.vstep==vs);
+  u32 uvhs,uvvs;bool uvph,uvpv;
+  meson8b_ge2d_chroma_axis(input.width/2,output.width/2,&uvhs,&uvph);
+  meson8b_ge2d_chroma_axis(input.height/2,output.height/2,&uvvs,&uvpv);
+  assert(uvpass.hstep==uvhs&&uvpass.vstep==uvvs);
+  assert((uvpass.hphase&0x1fffffff)==(uvhs-(1u<<24))/2);
+  assert((uvpass.vphase&0x1fffffff)==(uvvs-(1u<<24))/2+(uvpv?(1u<<23):0));
+  assert((uvpass.vphase>>29)==(uvpv?2u:input.height!=output.height?1u:0u));
+  assert(uvpass.src_x==input.width/2-1&&uvpass.src_y==input.height/2-1);
+  assert(uvpass.dst_x==output.width/2-1&&uvpass.dst_y==output.height/2-1);
+  assert((uvpass.read_y&0x3fff)==input.height/2);
+  assert((uvpass.hsc&(BIT(14)|BIT(13)))==((uvph?BIT(14):0)|(uvpv?BIT(13):0)));
+ }
+ /* The second scale pass failing leaves DMA reset; no following work can run. */
+ poll_error_at=starts+2;unsigned before_failure=starts;
+ assert(ge2d_blit(&c,&input,&output,&crop)==-ETIMEDOUT&&starts==before_failure+2&&c.offline);
+ assert(ge2d_blit(&c,&input,&output,&crop)==-EIO&&starts==before_failure+2);
  return 0;
 }
 '''

@@ -41,6 +41,23 @@ int main(void){
  assert(!check_frame(&dst,&output,&crop,9,1));
  unsigned char tmp=dst_data[128];dst_data[128]=dst_data[129];dst_data[129]=tmp;
  assert(check_frame(&dst,&output,&crop,9,1));
+ /* Three 82-pixel segments used to shift alternating chroma blocks. */
+ unsigned char striped[256*64*3/2];
+ output=(struct v4l2_pix_format_mplane){.width=256,.height=64,.num_planes=2,
+ .pixelformat=V4L2_PIX_FMT_NV12M,.plane_fmt={{.bytesperline=256,.sizeimage=256*64},
+ {.bytesperline=256,.sizeimage=256*32}}};
+ dst=(struct mapped){.data={striped,striped+256*64},.size={256*64,256*32},.nplanes=2};
+ crop=(struct v4l2_rect){.width=384,.height=96};chroma_pattern=1;
+ for(u32 f=0;f<3;f++){
+  for(u32 plane=0;plane<2;plane++)for(u32 y=0;y<(plane?32u:64u);y++)for(u32 x=0;x<256;x++){
+   u32 value=57+f;
+   if(plane)value=chroma_reference(x/2,192,128,f);
+   ((unsigned char *)dst.data[plane])[y*256+x]=value;
+  }
+  assert(!check_frame(&dst,&output,&crop,f,1));
+  unsigned char *uv=dst.data[1];unsigned original=uv[86];uv[86]^=0x80;
+  assert(check_frame(&dst,&output,&crop,f,1));uv[86]=original;
+ }
  return 0;
 }
 '''.replace("(u8 *)", "(unsigned char *)")

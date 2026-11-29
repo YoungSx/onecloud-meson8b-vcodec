@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Standard V4L2 copy/crop/content test for GREY, NV12 and NV12M. */
+/* Standard V4L2 copy/crop/content test for GREY, NV12 and NV12M.
+ * GE2D_CHROMA_PATTERN=1 checks exact moving UV stripes during 3:2 scaling. */
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/videodev2.h>
@@ -13,6 +14,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 typedef uint32_t u32;
+
+static int chroma_pattern;
 
 struct mapped {
 	void *data[2];
@@ -166,6 +169,8 @@ static unsigned char *plane_data(struct mapped *mapping,
 
 static unsigned char pixel(u32 x, u32 y, u32 plane, u32 frame, int scale)
 {
+	if (chroma_pattern && plane)
+		return ((x / 2 / 16) & 1) ? 220 - frame : 32 + frame;
 	if (scale)
 		return plane ? ((x & 1) ? 183 + frame : 53 + frame) : 57 + frame;
 	return (x * 37 + y * 13 + plane * 107 + frame * 71) & 255;
@@ -189,6 +194,28 @@ static void fill_frame(struct mapped *mapping, const struct v4l2_pix_format_mpla
 	}
 }
 
+/* Independent triangle reconstruction on source chroma sample centers. */
+static unsigned int chroma_reference(u32 x, u32 input_width, u32 output_width, u32 frame)
+{
+	double ratio = (double)input_width / output_width;
+	double position = (x + 0.5) * ratio - 0.5;
+	double weighted = 0, total = 0;
+	int origin = position;
+
+	for (int tap = origin - 1; tap <= origin + 2; tap++) {
+		double distance = tap - position;
+		double weight;
+		int sample = tap < 0 ? 0 : tap >= (int)input_width ? (int)input_width - 1 : tap;
+
+		if (distance < 0)
+			distance = -distance;
+		weight = ratio > distance ? ratio - distance : 0;
+		weighted += weight * pixel(sample * 2, 0, 1, frame, 1);
+		total += weight;
+	}
+	return weighted / total + 0.5;
+}
+
 static int check_frame(struct mapped *mapping, const struct v4l2_pix_format_mplane *format,
 		       const struct v4l2_rect *crop, u32 frame, int scale)
 {
@@ -201,13 +228,19 @@ static int check_frame(struct mapped *mapping, const struct v4l2_pix_format_mpla
 		u32 top = plane ? crop->top / 2 : crop->top;
 
 		for (y = 0; y < rows; y++)
-			for (x = 0; x < format->width; x++)
-				if (data[y * stride + x] != pixel(x + crop->left, y + top,
-								 plane, frame, scale)) {
+			for (x = 0; x < format->width; x++) {
+				u32 expected = pixel(x + crop->left, y + top, plane, frame, scale);
+
+				if (chroma_pattern && plane)
+					expected = chroma_reference(x / 2, crop->width / 2,
+							    format->width / 2, frame);
+				if (abs((int)data[y * stride + x] - (int)expected) >
+				    (chroma_pattern ? 3 : 0)) {
 					fprintf(stderr, "frame %u plane %u byte (%u,%u) mismatch\n",
 						frame, plane, x, y);
 					return 1;
 				}
+			}
 	}
 	return 0;
 }
@@ -278,6 +311,13 @@ int main(int argc, char **argv)
 		checked(ioctl(fd, VIDIOC_S_SELECTION, &selection), "S_SELECTION");
 	}
 	scale = output.width != selection.r.width || output.height != selection.r.height;
+	chroma_pattern = getenv("GE2D_CHROMA_PATTERN") != NULL;
+	if (chroma_pattern && (!scale || fourcc == V4L2_PIX_FMT_GREY ||
+	    selection.r.left || selection.r.top || selection.r.width != width ||
+	    selection.r.height != height || width * 2 != out_width * 3 || frames > 32)) {
+		fprintf(stderr, "chroma pattern requires uncropped 3:2 YUV scaling and <=32 frames\n");
+		return 2;
+	}
 	if (getenv("GE2D_DMABUF")) {
 		exporter = open(argv[1], O_RDWR | O_NONBLOCK);
 		checked(exporter, "exporter open");
@@ -338,6 +378,7 @@ int main(int argc, char **argv)
 		close(exporter);
 	printf("PASS: %u frames %ux%u -> %ux%u, %s and timestamps\n",
 	       frames, width, height, out_width, out_height,
+	       chroma_pattern ? "moving UV stripe pixels" :
 	       scale ? "constant Y/UV pixels" : "complete visible pixels");
 	return 0;
 }

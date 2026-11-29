@@ -1256,6 +1256,65 @@ static int vdec_subscribe_event(struct v4l2_fh *fh,
 	}
 }
 
+static int vdec_s_selection(struct file *file, void *fh, struct v4l2_selection *s)
+{
+	struct amvdec_session *sess =
+		container_of(file->private_data, struct amvdec_session, fh);
+	struct meson_capture_geometry requested;
+	struct meson_capture_size buffer;
+	int ret = 0;
+
+	/* The V4L2 core normalizes MPLANE types, as for G_SELECTION. */
+	if (s->type != V4L2_BUF_TYPE_VIDEO_CAPTURE ||
+	    s->target != V4L2_SEL_TGT_COMPOSE ||
+	    (s->flags & ~(V4L2_SEL_FLAG_GE | V4L2_SEL_FLAG_LE)) ||
+	    s->r.left || s->r.top || !s->r.width || !s->r.height)
+		return -EINVAL;
+	mutex_lock(&sess->lock);
+	if (!vdec_capture_scalable(sess) || sess->pixfmt_cap != V4L2_PIX_FMT_NV12M ||
+	    ((sess->width | sess->height) & 1)) {
+		ret = -EOPNOTSUPP;
+		goto unlock;
+	}
+	if (vb2_is_busy(v4l2_m2m_get_dst_vq(sess->m2m_ctx))) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+	buffer = meson_capture_resolve(&sess->capture, sess->width, sess->height);
+	meson_capture_configure(&requested, sess->width, sess->height,
+				s->r.width, s->r.height, true);
+	if ((s->flags & V4L2_SEL_FLAG_LE) &&
+	    (requested.width > s->r.width || requested.height > s->r.height)) {
+		/* Downward even rounding is legal only above the hardware minimum. */
+		if (s->r.width >= (sess->width + 3) / 4 &&
+		    s->r.height >= (sess->height + 3) / 4) {
+			requested.width = s->r.width & ~1u;
+			requested.height = s->r.height & ~1u;
+		}
+	}
+	requested.width = min(requested.width, buffer.width);
+	requested.height = min(requested.height, buffer.height);
+	if (((s->flags & V4L2_SEL_FLAG_GE) &&
+	     (requested.width < s->r.width || requested.height < s->r.height)) ||
+	    ((s->flags & V4L2_SEL_FLAG_LE) &&
+	     (requested.width > s->r.width || requested.height > s->r.height)) ||
+	    requested.width * 4 < sess->width || requested.height * 4 < sess->height) {
+		ret = -ERANGE;
+		goto unlock;
+	}
+	if (sess->capture.source_width != sess->width ||
+	    sess->capture.source_height != sess->height)
+		meson_capture_configure(&sess->capture, sess->width, sess->height,
+					buffer.width, buffer.height, true);
+	sess->capture.compose_width = requested.width;
+	sess->capture.compose_height = requested.height;
+	s->r.width = requested.width;
+	s->r.height = requested.height;
+unlock:
+	mutex_unlock(&sess->lock);
+	return ret;
+}
+
 static int vdec_g_selection(struct file *file, void *fh, struct v4l2_selection *s)
 {
 	struct amvdec_session *sess =
@@ -1289,7 +1348,10 @@ static int vdec_g_selection(struct file *file, void *fh, struct v4l2_selection *
 				src_w = sess->height;
 				src_h = sess->width;
 			}
-			capture = meson_capture_resolve(&sess->capture, src_w, src_h);
+			if (s->target == V4L2_SEL_TGT_COMPOSE)
+				capture = meson_compose_resolve(&sess->capture, src_w, src_h);
+			else
+				capture = meson_capture_resolve(&sess->capture, src_w, src_h);
 
 			rect.width = capture.width;
 			rect.height = capture.height;
@@ -1347,6 +1409,7 @@ static const struct v4l2_ioctl_ops vdec_ioctl_ops = {
 	.vidioc_decoder_cmd = vdec_decoder_cmd,
 	.vidioc_g_pixelaspect = vdec_g_pixelaspect,
 	.vidioc_g_selection = vdec_g_selection,
+	.vidioc_s_selection = vdec_s_selection,
 };
 
 static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)

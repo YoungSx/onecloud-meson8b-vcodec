@@ -221,7 +221,7 @@
 +CFLAGS_meson8b-swap-neon.o += -ffreestanding -march=armv7-a -mfloat-abi=softfp -mfpu=neon
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/capture-geometry.h
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,124 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON_CAPTURE_GEOMETRY_H
 +#define MESON_CAPTURE_GEOMETRY_H
@@ -230,6 +230,7 @@
 +struct meson_capture_geometry {
 +	u32 source_width, source_height;
 +	u32 width, height;
++	u32 compose_width, compose_height;
 +};
 +
 +struct meson_capture_size {
@@ -255,6 +256,23 @@
 +	return size;
 +}
 +
++/* Composition changes the visible rectangle, never the allocated buffer layout. */
++static inline struct meson_capture_size
++meson_compose_resolve(const struct meson_capture_geometry *capture,
++		      u32 source_width, u32 source_height)
++{
++	struct meson_capture_size size = meson_capture_resolve(capture,
++							    source_width, source_height);
++
++	if (capture->source_width == source_width &&
++	    capture->source_height == source_height &&
++	    capture->compose_width && capture->compose_height) {
++		size.width = capture->compose_width;
++		size.height = capture->compose_height;
++	}
++	return size;
++}
++
 +/* S_FMT permits independent 1..1/4 downscaling, with even NV12 dimensions. */
 +static inline void
 +meson_capture_configure(struct meson_capture_geometry *capture,
@@ -264,6 +282,8 @@
 +	u32 min_width = ((source_width + 3) / 4 + 1) & ~1u;
 +	u32 min_height = ((source_height + 3) / 4 + 1) & ~1u;
 +
++	capture->compose_width = 0;
++	capture->compose_height = 0;
 +	capture->source_width = source_width;
 +	capture->source_height = source_height;
 +	capture->width = source_width;
@@ -295,7 +315,7 @@
 +meson_capture_pixelaspect(const struct meson_capture_geometry *capture,
 +			  u32 source_width, u32 source_height, u32 num, u32 den)
 +{
-+	struct meson_capture_size size = meson_capture_resolve(capture,
++	struct meson_capture_size size = meson_compose_resolve(capture,
 +							    source_width, source_height);
 +	struct meson_capture_ratio ratio = { den, num };
 +	u32 n[3] = { den, source_height, size.width };
@@ -9873,7 +9893,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,847 @@
+@@ -0,0 +1,853 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -10166,7 +10186,7 @@
 +	entry = &sess->pool.pad_cleared[vb->index][plane];
 +	return entry->dbuf == vb->planes[plane].dbuf && entry->dma == dma &&
 +	       entry->size == payload && entry->width == output->width &&
-+	       entry->height == output->height;
++	       entry->height == output->height && entry->stride == output->stride;
 +}
 +
 +static void amvdec_mark_pad_cleared(struct amvdec_session *sess,
@@ -10191,6 +10211,7 @@
 +		entry->size = luma / (i ? 2 : 1);
 +		entry->width = output->width;
 +		entry->height = output->height;
++		entry->stride = output->stride;
 +	}
 +}
 +
@@ -10204,6 +10225,8 @@
 +	bool imported = vb->memory == V4L2_MEMORY_DMABUF;
 +	struct meson_capture_size capture = meson_capture_resolve(&sess->capture,
 +							 geo->width, geo->height);
++	struct meson_capture_size compose = meson_compose_resolve(&sess->capture,
++							      geo->width, geo->height);
 +	u32 luma = amvdec_get_output_size_wh(capture.width, capture.height);
 +	u32 width = geo->reference_width ? geo->reference_width : geo->width;
 +	u32 stride = ALIGN(width, 32);
@@ -10213,7 +10236,7 @@
 +		.address = { shadow->paddr, shadow->paddr + shadow->luma }, .nv12 = true,
 +	};
 +	struct meson8b_ge2d_image output = {
-+		.width = capture.width, .height = capture.height,
++		.width = compose.width, .height = compose.height,
 +		.stride = ALIGN(capture.width, 32),
 +		.nv12 = true, .little_endian = true,
 +	};
@@ -10259,10 +10282,12 @@
 +		core->pool_bytes += stage->size;
 +	}
 +	if (!imported &&
-+	    (stage->width != output.width || stage->height != output.height)) {
++	    (stage->width != output.width || stage->height != output.height ||
++	     stage->stride != output.stride)) {
 +		memset(stage->vaddr, 0, stage->size);
 +		stage->width = output.width;
 +		stage->height = output.height;
++		stage->stride = output.stride;
 +	}
 +	for (i = 0; i < 2; i++) {
 +		u32 rows = i ? output.height / 2 : output.height;
@@ -10329,7 +10354,8 @@
 +	return 0;
 +
 +fallback:
-+	if (capture.width != geo->width || capture.height != geo->height)
++	if (capture.width != geo->width || capture.height != geo->height ||
++	    compose.width != geo->width || compose.height != geo->height)
 +		return ret;
 +	return amvdec_cpu_capture(sess, geo, shadow, vb);
 +}
@@ -10340,7 +10366,7 @@
 +				       struct vb2_buffer *vb)
 +{
 +	ktime_t start = ktime_get();
-+	struct meson_capture_size capture = meson_capture_resolve(&sess->capture,
++	struct meson_capture_size capture = meson_compose_resolve(&sess->capture,
 +							 geo->width, geo->height);
 +	bool scaled = capture.width != geo->width || capture.height != geo->height;
 +	int ret;
@@ -11167,7 +11193,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,1783 @@
+@@ -0,0 +1,1846 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -12426,6 +12452,65 @@
 +	}
 +}
 +
++static int vdec_s_selection(struct file *file, void *fh, struct v4l2_selection *s)
++{
++	struct amvdec_session *sess =
++		container_of(file->private_data, struct amvdec_session, fh);
++	struct meson_capture_geometry requested;
++	struct meson_capture_size buffer;
++	int ret = 0;
++
++	/* The V4L2 core normalizes MPLANE types, as for G_SELECTION. */
++	if (s->type != V4L2_BUF_TYPE_VIDEO_CAPTURE ||
++	    s->target != V4L2_SEL_TGT_COMPOSE ||
++	    (s->flags & ~(V4L2_SEL_FLAG_GE | V4L2_SEL_FLAG_LE)) ||
++	    s->r.left || s->r.top || !s->r.width || !s->r.height)
++		return -EINVAL;
++	mutex_lock(&sess->lock);
++	if (!vdec_capture_scalable(sess) || sess->pixfmt_cap != V4L2_PIX_FMT_NV12M ||
++	    ((sess->width | sess->height) & 1)) {
++		ret = -EOPNOTSUPP;
++		goto unlock;
++	}
++	if (vb2_is_busy(v4l2_m2m_get_dst_vq(sess->m2m_ctx))) {
++		ret = -EBUSY;
++		goto unlock;
++	}
++	buffer = meson_capture_resolve(&sess->capture, sess->width, sess->height);
++	meson_capture_configure(&requested, sess->width, sess->height,
++				s->r.width, s->r.height, true);
++	if ((s->flags & V4L2_SEL_FLAG_LE) &&
++	    (requested.width > s->r.width || requested.height > s->r.height)) {
++		/* Downward even rounding is legal only above the hardware minimum. */
++		if (s->r.width >= (sess->width + 3) / 4 &&
++		    s->r.height >= (sess->height + 3) / 4) {
++			requested.width = s->r.width & ~1u;
++			requested.height = s->r.height & ~1u;
++		}
++	}
++	requested.width = min(requested.width, buffer.width);
++	requested.height = min(requested.height, buffer.height);
++	if (((s->flags & V4L2_SEL_FLAG_GE) &&
++	     (requested.width < s->r.width || requested.height < s->r.height)) ||
++	    ((s->flags & V4L2_SEL_FLAG_LE) &&
++	     (requested.width > s->r.width || requested.height > s->r.height)) ||
++	    requested.width * 4 < sess->width || requested.height * 4 < sess->height) {
++		ret = -ERANGE;
++		goto unlock;
++	}
++	if (sess->capture.source_width != sess->width ||
++	    sess->capture.source_height != sess->height)
++		meson_capture_configure(&sess->capture, sess->width, sess->height,
++					buffer.width, buffer.height, true);
++	sess->capture.compose_width = requested.width;
++	sess->capture.compose_height = requested.height;
++	s->r.width = requested.width;
++	s->r.height = requested.height;
++unlock:
++	mutex_unlock(&sess->lock);
++	return ret;
++}
++
 +static int vdec_g_selection(struct file *file, void *fh, struct v4l2_selection *s)
 +{
 +	struct amvdec_session *sess =
@@ -12459,7 +12544,10 @@
 +				src_w = sess->height;
 +				src_h = sess->width;
 +			}
-+			capture = meson_capture_resolve(&sess->capture, src_w, src_h);
++			if (s->target == V4L2_SEL_TGT_COMPOSE)
++				capture = meson_compose_resolve(&sess->capture, src_w, src_h);
++			else
++				capture = meson_capture_resolve(&sess->capture, src_w, src_h);
 +
 +			rect.width = capture.width;
 +			rect.height = capture.height;
@@ -12517,6 +12605,7 @@
 +	.vidioc_decoder_cmd = vdec_decoder_cmd,
 +	.vidioc_g_pixelaspect = vdec_g_pixelaspect,
 +	.vidioc_g_selection = vdec_g_selection,
++	.vidioc_s_selection = vdec_s_selection,
 +};
 +
 +static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
@@ -12953,7 +13042,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,420 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -13013,6 +13102,7 @@
 +	u32 luma;
 +	u32 width;
 +	u32 height;
++	u32 stride;
 +};
 +
 +/* What a picture was decoded at; a resolution switch changes the session's. */
@@ -13075,6 +13165,7 @@
 +	unsigned long size;
 +	u32 width;
 +	u32 height;
++	u32 stride;
 +};
 +
 +struct amvdec_frame_pool {
@@ -19900,7 +19991,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/ge2d-scale.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,91 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef MESON8B_GE2D_SCALE_H
 +#define MESON8B_GE2D_SCALE_H
@@ -19918,6 +20009,73 @@
 +	return 0;
 +}
 +
++/* Keep exact-phase 4:2:0 segments on even source and destination pixels. */
++static inline u32 meson8b_ge2d_div_length(u32 step, bool subsampled)
++{
++	u32 length = (124u << 24) / step;
++	u32 alignment = 2;
++
++	if (!subsampled)
++		return length;
++	while (alignment <= length) {
++		if (!((u64)step * alignment & ((1u << 25) - 1)))
++			return length / alignment * alignment;
++		alignment <<= 1;
++	}
++	/* Fractional advances still use the vendor divider and its phase accumulator. */
++	return length;
++}
++
++/* One unpaired edge sample does not justify a shifted 2x chroma prefilter. */
++static inline void meson8b_ge2d_chroma_axis(u32 input, u32 output,
++					    u32 *step, bool *prescale)
++{
++	*prescale = input > output * 2 + 1;
++	/* Preserve the original grid extent, including a half sample at an odd edge. */
++	*step = ((input << (*prescale ? 17 : 18)) / output) << 6;
++}
++
++/* Destination pixel centers mapped onto the (possibly prescaled) chroma grid. */
++static inline u32 meson8b_ge2d_chroma_phase(u32 step)
++{
++	return (step - (1u << 24)) / 2;
++}
++
++/* Four-tap triangle reconstruction, integrated over the two-sample prefilter. */
++static inline u32 meson8b_ge2d_chroma_filter(u32 step, bool prescale, u32 phase)
++{
++	u32 radius = (step + 2048) >> 12;
++	u32 weight[4] = { 0 }, coefficient[4];
++	u32 total = 0, sum = 0, largest = 0;
++	u32 tap, sample;
++
++	for (tap = 0; tap < 4; tap++) {
++		for (sample = 0; sample < (prescale ? 2u : 1u); sample++) {
++			int position = ((int)tap - 1) * 4096 - (int)phase * 64;
++			u32 distance;
++
++			if (prescale)
++				position += sample ? 1024 : -1024;
++			distance = position < 0 ? -position : position;
++			if (distance < radius)
++				weight[tap] += radius - distance;
++		}
++		total += weight[tap];
++		if (weight[tap] > weight[largest])
++			largest = tap;
++	}
++	for (tap = 0; tap < 4; tap++) {
++		coefficient[tap] = (weight[tap] * 128 + total / 2) / total;
++		sum += coefficient[tap];
++	}
++	if (sum > 128)
++		coefficient[largest] -= sum - 128;
++	else
++		coefficient[largest] += 128 - sum;
++	return (coefficient[0] << 24) | (coefficient[1] << 16) |
++	       (coefficient[2] << 8) | coefficient[3];
++}
++
 +/* Vendor bilinear phase table: two coefficients sum to 128. */
 +static inline u32 meson8b_ge2d_bilinear(u32 phase)
 +{
@@ -19927,7 +20085,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/meson8b-ge2d.c
-@@ -0,0 +1,1552 @@
+@@ -0,0 +1,1616 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* S805 canvas GE2D; register protocol from Hardkernel Linux 5aed95d35d25.
 + * A byte-plane self-test proves endian conversion before exposing the device.
@@ -20203,17 +20361,25 @@
 +	*y_rev ^= crop->vflip;
 +}
 +
++enum ge2d_pass {
++	GE2D_PASS_ALL,
++	GE2D_PASS_LUMA,
++	GE2D_PASS_CHROMA,
++};
++
 +/* Source and destination remain held until command completion or reset. */
 +static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 +			     const struct meson8b_ge2d_image *src,
 +			     const struct meson8b_ge2d_image *dst,
 +			     const struct meson8b_ge2d_crop *crop,
-+			     bool do_reset)
++			     bool do_reset, enum ge2d_pass pass)
 +{
 +	enum meson8b_ge2d_format src_fmt = meson8b_ge2d_resolved_format(src);
 +	enum meson8b_ge2d_format dst_fmt = meson8b_ge2d_resolved_format(dst);
 +	const struct ge2d_hw_fmt *s = ge2d_find_hw_fmt(src_fmt);
 +	const struct ge2d_hw_fmt *d = ge2d_find_hw_fmt(dst_fmt);
++	struct ge2d_hw_fmt source_plane, destination_plane;
++	u32 left = crop->left, top = crop->top;
 +	u32 width = crop->width, height = crop->height;
 +	u32 out_width = dst->width, out_height = dst->height;
 +	u32 scale_w, scale_h;
@@ -20242,6 +20408,37 @@
 +	if (meson8b_ge2d_phase(width, scale_w, &hstep, &preh) ||
 +	    meson8b_ge2d_phase(height, scale_h, &vstep, &prev))
 +		return -EINVAL;
++	/* Each plane keeps its sampling grid, without rounding an odd UV extent. */
++	if (pass != GE2D_PASS_ALL) {
++		if (!meson8b_ge2d_format_is_420(src_fmt) ||
++		    !meson8b_ge2d_format_is_semiplanar(dst_fmt) ||
++		    crop->blend != MESON8B_GE2D_BLEND_COPY)
++			return -EINVAL;
++		source_plane = *s;
++		destination_plane = *d;
++		if (pass == GE2D_PASS_LUMA) {
++			source_plane = (struct ge2d_hw_fmt){ 0 };
++			destination_plane = (struct ge2d_hw_fmt){ 0 };
++		} else {
++			/* UV is full-rate on its own grid: no expansion or output discard. */
++			source_plane.x_yc_ratio = false;
++			source_plane.y_yc_ratio = false;
++			left /= 2;
++			top /= 2;
++			width /= 2;
++			height /= 2;
++			out_width /= 2;
++			out_height /= 2;
++			scale_w /= 2;
++			scale_h /= 2;
++			x = left + width - 1;
++			y = top + height - 1;
++			meson8b_ge2d_chroma_axis(width, scale_w, &hstep, &preh);
++			meson8b_ge2d_chroma_axis(height, scale_h, &vstep, &prev);
++		}
++		s = &source_plane;
++		d = &destination_plane;
++	}
 +	if (do_reset) {
 +		ret = ge2d_reset(core);
 +		if (ret)
@@ -20260,7 +20457,7 @@
 +	if (ret)
 +		return ret;
 +
-+	if (meson8b_ge2d_format_is_420(src_fmt)) {
++	if (meson8b_ge2d_format_is_420(src_fmt) && pass != GE2D_PASS_LUMA) {
 +		ret = meson_canvas_config(core->canvas, core->src_uv_canvas, src->address[1],
 +					  meson8b_ge2d_plane_stride(src, 1),
 +					  src->height / 2, MESON_CANVAS_WRAP_NONE,
@@ -20315,13 +20512,14 @@
 +	ge2d_write(core, GEN_CTRL2, (dst->little_endian ? BIT(23) : 0) |
 +		   (dst_cmap << 19) | ((d->dst2_en ? 0u : (u32)d->hw_fmt) << 16) |
 +		   src2_ctrl | (src->little_endian ? BIT(7) : 0) | (src_cmap << 3) | s->hw_fmt);
-+	ge2d_write(core, GEN_CTRL3, BIT(0) |
-+		   (d->dst2_en ? ((dst_cmap - 5) << 19) | BIT(16) | (15 << 10) | BIT(8) : 0));
++	ge2d_write(core, GEN_CTRL3, (pass == GE2D_PASS_CHROMA ? 0 : BIT(0)) |
++		   (d->dst2_en ? ((dst_cmap - 5) << 19) | BIT(16) | BIT(8) |
++		    (pass == GE2D_PASS_CHROMA ? 0 : 15 << 10) : 0));
 +	ge2d_write(core, SRC_CANVAS, ((u32)core->src_canvas << 24) |
 +		   (cb_canvas << 16) | (cr_canvas << 8));
 +	ge2d_write(core, DST_CANVAS, core->dst_canvas | (src2_canvas << 8) | (dst2_canvas << 16));
-+	ge2d_write(core, SRC_CLIPX, (crop->left << 16) | x);
-+	ge2d_write(core, SRC_CLIPY, (crop->top << 16) | y);
++	ge2d_write(core, SRC_CLIPX, (left << 16) | x);
++	ge2d_write(core, SRC_CLIPY, (top << 16) | y);
 +	ge2d_write(core, DST_CLIPX, out_width - 1);
 +	ge2d_write(core, DST_CLIPY, out_height - 1);
 +	ge2d_write(core, SRC2_CLIPX, out_width - 1);
@@ -20330,10 +20528,10 @@
 +	x_end_ex = s->x_yc_ratio ? (x_rev ? 2u : 3u) : 0;
 +	y_start_ex = s->y_yc_ratio ? (y_rev ? 3u : 2u) : 0;
 +	y_end_ex = s->y_yc_ratio ? (y_rev ? 2u : 3u) : 0;
-+	ge2d_write(core, SRC_X, (crop->left << 16) | x |
++	ge2d_write(core, SRC_X, (left << 16) | x |
 +		   (x_start_ex << 30) | (x_end_ex << 14));
 +	/* Vendor command extends the read region; clipping retains the image. */
-+	ge2d_write(core, SRC_Y, (crop->top << 16) | (y_rev ? y : (y + 1)) |
++	ge2d_write(core, SRC_Y, (top << 16) | (y_rev ? y : y + 1) |
 +		   (y_start_ex << 30) | (y_end_ex << 14));
 +	ge2d_write(core, SRC2_X, out_width - 1);
 +	ge2d_write(core, SRC2_Y, out_height - 1);
@@ -20348,9 +20546,10 @@
 +	ge2d_write(core, DP_ONOFF, 0);
 +	misc = (4 << 4) | 4;
 +	misc |= (preh ? BIT(14) : 0) | (prev ? BIT(13) : 0);
-+	misc |= (width != scale_w ? BIT(11) : 0) | (height != scale_h ? BIT(12) : 0);
-+	if (width != scale_w) {
-+		u32 length = (124u << 24) / hstep;
++	misc |= (width != scale_w || height != scale_h ? BIT(11) : 0) |
++		(height != scale_h ? BIT(12) : 0);
++	if (width != scale_w || height != scale_h) {
++		u32 length = meson8b_ge2d_div_length(hstep, s->x_yc_ratio);
 +
 +		/* Divide horizontal reads to fit the scaler's 128-pixel line buffer. */
 +		misc |= BIT(28) | (length << 15);
@@ -20359,10 +20558,14 @@
 +	if (width != scale_w || height != scale_h) {
 +		ge2d_write(core, SCALE_IDX, 0);
 +		for (phase = 0; phase < 33; phase++)
-+			ge2d_write(core, SCALE_COEF, meson8b_ge2d_bilinear(phase));
++			ge2d_write(core, SCALE_COEF, pass == GE2D_PASS_CHROMA ?
++				   meson8b_ge2d_chroma_filter(vstep, prev, phase) :
++				   meson8b_ge2d_bilinear(phase));
 +		ge2d_write(core, SCALE_IDX, 0x100);
 +		for (phase = 0; phase < 33; phase++)
-+			ge2d_write(core, SCALE_COEF, meson8b_ge2d_bilinear(phase));
++			ge2d_write(core, SCALE_COEF, pass == GE2D_PASS_CHROMA ?
++				   meson8b_ge2d_chroma_filter(hstep, preh, phase) :
++				   meson8b_ge2d_bilinear(phase));
 +	}
 +	ge2d_write(core, SC_MISC, misc);
 +	ge2d_write(core, HSC_STEP, hstep);
@@ -20370,8 +20573,13 @@
 +	ge2d_write(core, HSC_SLOPE, 0);
 +	ge2d_write(core, VSC_SLOPE, 0);
 +	/* Vendor stretchblt repeats the first sample for the four-tap bank. */
-+	ge2d_write(core, HSC_INI, width != scale_w ? BIT(29) : 0);
-+	ge2d_write(core, VSC_INI, height != scale_h ? BIT(29) : 0);
++	ge2d_write(core, HSC_INI, (width != scale_w || height != scale_h ? BIT(29) : 0) |
++		   (pass == GE2D_PASS_CHROMA ? meson8b_ge2d_chroma_phase(hstep) : 0));
++	ge2d_write(core, VSC_INI,
++		   (pass == GE2D_PASS_CHROMA && prev ? BIT(30) :
++		    height != scale_h ? BIT(29) : 0) |
++		   (pass == GE2D_PASS_CHROMA ? meson8b_ge2d_chroma_phase(vstep) +
++		    (prev ? 1u << 23 : 0) : 0));
 +	ge2d_write(core, HSC_ADV, advance);
 +	ge2d_write_alu(core, src_fmt, crop);
 +	dma_wmb();
@@ -20398,7 +20606,7 @@
 +			 const struct meson8b_ge2d_image *dst,
 +			 const struct meson8b_ge2d_crop *crop)
 +{
-+	return ge2d_blit_one_cmd(core, src, dst, crop, true);
++	return ge2d_blit_one_cmd(core, src, dst, crop, true, GE2D_PASS_ALL);
 +}
 +
 +/* Bypass chroma interpolation when only copying or cropping identical NV12/NV21 bytes. */
@@ -20410,7 +20618,20 @@
 +	enum meson8b_ge2d_format src_fmt = meson8b_ge2d_resolved_format(src);
 +	enum meson8b_ge2d_format dst_fmt = meson8b_ge2d_resolved_format(dst);
 +	u32 plane;
++	u32 scale_w, scale_h;
 +
++	meson8b_ge2d_target_size(crop->rotate, dst->width, dst->height, &scale_w, &scale_h);
++	if (meson8b_ge2d_format_is_420(src_fmt) &&
++	    meson8b_ge2d_format_is_semiplanar(dst_fmt) &&
++	    crop->blend == MESON8B_GE2D_BLEND_COPY &&
++	    (crop->width != scale_w || crop->height != scale_h)) {
++		int ret;
++
++		ret = ge2d_blit_one_cmd(core, src, dst, crop, true, GE2D_PASS_LUMA);
++		if (ret)
++			return ret;
++		return ge2d_blit_one_cmd(core, src, dst, crop, false, GE2D_PASS_CHROMA);
++	}
 +	if (!meson8b_ge2d_format_is_semiplanar(src_fmt) || src_fmt != dst_fmt ||
 +	    crop->blend != MESON8B_GE2D_BLEND_COPY ||
 +	    crop->rotate || crop->hflip || crop->vflip ||
@@ -20461,7 +20682,7 @@
 +			pass.global_alpha = 255;
 +			pass.bg_color = 0;
 +			/* SRC2 lacks xy_swap in CMD_CTRL: rotate into stage before OVER blend. */
-+			ret = ge2d_blit_one_cmd(core, src, &stage, &pass, true);
++			ret = ge2d_blit_one_cmd(core, src, &stage, &pass, true, GE2D_PASS_ALL);
 +			if (ret)
 +				return ret;
 +			pass = (struct meson8b_ge2d_crop){
@@ -20471,7 +20692,7 @@
 +				.global_alpha = crop->global_alpha,
 +				.bg_color = crop->bg_color,
 +			};
-+			return ge2d_blit_one_cmd(core, &stage, dst, &pass, false);
++			return ge2d_blit_one_cmd(core, &stage, dst, &pass, false, GE2D_PASS_ALL);
 +		}
 +		return ge2d_blit_one(core, src, dst, crop);
 +	}
@@ -20495,7 +20716,8 @@
 +			region.top /= 2;
 +			region.height /= 2;
 +		}
-+		ret = ge2d_blit_one_cmd(core, &input, &output, &region, plane == 0);
++		ret = ge2d_blit_one_cmd(core, &input, &output, &region, plane == 0,
++					GE2D_PASS_ALL);
 +		if (ret)
 +			return ret;
 +	}

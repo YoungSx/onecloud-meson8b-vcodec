@@ -6,6 +6,7 @@
 struct meson_capture_geometry {
 	u32 source_width, source_height;
 	u32 width, height;
+	u32 compose_width, compose_height;
 };
 
 struct meson_capture_size {
@@ -31,6 +32,23 @@ meson_capture_resolve(const struct meson_capture_geometry *capture,
 	return size;
 }
 
+/* Composition changes the visible rectangle, never the allocated buffer layout. */
+static inline struct meson_capture_size
+meson_compose_resolve(const struct meson_capture_geometry *capture,
+		      u32 source_width, u32 source_height)
+{
+	struct meson_capture_size size = meson_capture_resolve(capture,
+							    source_width, source_height);
+
+	if (capture->source_width == source_width &&
+	    capture->source_height == source_height &&
+	    capture->compose_width && capture->compose_height) {
+		size.width = capture->compose_width;
+		size.height = capture->compose_height;
+	}
+	return size;
+}
+
 /* S_FMT permits independent 1..1/4 downscaling, with even NV12 dimensions. */
 static inline void
 meson_capture_configure(struct meson_capture_geometry *capture,
@@ -40,6 +58,8 @@ meson_capture_configure(struct meson_capture_geometry *capture,
 	u32 min_width = ((source_width + 3) / 4 + 1) & ~1u;
 	u32 min_height = ((source_height + 3) / 4 + 1) & ~1u;
 
+	capture->compose_width = 0;
+	capture->compose_height = 0;
 	capture->source_width = source_width;
 	capture->source_height = source_height;
 	capture->width = source_width;
@@ -71,7 +91,7 @@ static inline struct meson_capture_ratio
 meson_capture_pixelaspect(const struct meson_capture_geometry *capture,
 			  u32 source_width, u32 source_height, u32 num, u32 den)
 {
-	struct meson_capture_size size = meson_capture_resolve(capture,
+	struct meson_capture_size size = meson_compose_resolve(capture,
 							    source_width, source_height);
 	struct meson_capture_ratio ratio = { den, num };
 	u32 n[3] = { den, source_height, size.width };
