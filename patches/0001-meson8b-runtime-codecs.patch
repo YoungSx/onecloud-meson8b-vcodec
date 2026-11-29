@@ -9893,7 +9893,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,857 @@
+@@ -0,0 +1,860 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -10221,7 +10221,8 @@
 +{
 +	struct amvdec_core *core = sess->core;
 +	struct amvdec_shadow *stage = &sess->pool.capture_stage;
-+	bool direct = vb->memory == V4L2_MEMORY_DMABUF ||
++	bool imported = vb->memory == V4L2_MEMORY_DMABUF;
++	bool direct = imported ||
 +		      vb->vb2_queue->mem_ops == &vb2_dma_contig_memops;
 +	struct meson_capture_size capture = meson_capture_resolve(&sess->capture,
 +							 geo->width, geo->height);
@@ -10299,8 +10300,10 @@
 +
 +			padded[i] = pad;
 +			dma_addr[i] = dma;
-+			if (pad && !amvdec_pad_is_cleared(sess, vb, i, dma, payload,
-+							  &output)) {
++			/* A dequeued MMAP buffer can be written via mmap or EXPBUF. */
++			if (pad && (!imported ||
++				    !amvdec_pad_is_cleared(sess, vb, i, dma, payload,
++							  &output))) {
 +				if (vb->planes[i].dbuf) {
 +					ret = dma_buf_begin_cpu_access(vb->planes[i].dbuf,
 +								       DMA_BIDIRECTIONAL);
@@ -10332,12 +10335,12 @@
 +	}
 +	ret = core->ge2d_api->convert(core->ge2d_dev, &input, &output, &crop);
 +	if (ret) {
-+		if (direct && vb->index < ARRAY_SIZE(sess->pool.pad_cleared))
++		if (imported && vb->index < ARRAY_SIZE(sess->pool.pad_cleared))
 +			memset(sess->pool.pad_cleared[vb->index], 0,
 +			       sizeof(sess->pool.pad_cleared[vb->index]));
 +		goto fallback;
 +	}
-+	if (direct)
++	if (imported)
 +		amvdec_mark_pad_cleared(sess, vb, dma_addr, luma, &output, padded);
 +	core->ge2d_frames++;
 +	if (direct) {

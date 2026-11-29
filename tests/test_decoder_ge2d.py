@@ -272,18 +272,23 @@ int main(void){
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b));
  assert(allocations==old_allocations&&cpu_calls==calls&&vmaps==old_vmaps+2);
  assert(y[0]==0xa5&&y[33]==0xa5&&y[34]==0&&uv[34]==0);
- b.planes[0].vaddr=b.planes[1].vaddr=NULL;
+ expected_height=14;g.height=14;
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b));
- assert(vmaps==old_vmaps+2&&allocations==old_allocations&&cpu_calls==calls);
+ /* Userspace can write a dequeued MMAP buffer or its exported fd. */
+ y[14*64]=uv[7*64]=y[34]=uv[34]=0xff;
+ assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b));
+ assert(!y[14*64]&&!uv[7*64]&&!y[34]&&!uv[34]);
+ assert(vmaps==old_vmaps+6&&allocations==old_allocations&&cpu_calls==calls);
  assert(resv_waits==old_waits&&begin_calls==old_begin&&end_calls==old_end);
- assert(c.ge2d_direct_frames==direct_before+2&&c.capture_copy_ns==copy_before);
- /* A failed scaled command invalidates both planes before ERROR returns. */
+ assert(c.ge2d_direct_frames==direct_before+3&&c.capture_copy_ns==copy_before);
+ /* A failed scaled command is neither a delivered frame nor a staging copy. */
+ g.height=16;
  meson_capture_configure(&s.capture,34,16,18,8,true);
  expected_width=18;expected_height=8;
  b.planes[0].vaddr=y;b.planes[1].vaddr=uv;conversion_error=-ETIMEDOUT;
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ETIMEDOUT&&cpu_calls==calls);
  assert(!s.pool.pad_cleared[0][0].dma&&!s.pool.pad_cleared[0][1].dma);
- assert(c.ge2d_direct_frames==direct_before+2&&c.capture_copy_ns==copy_before);
+ assert(c.ge2d_direct_frames==direct_before+3&&c.capture_copy_ns==copy_before);
  return 0;
 }
 '''
