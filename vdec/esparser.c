@@ -406,7 +406,7 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 	}
 
 	ret = codec_ops->owns_timestamps ? 0 :
-		amvdec_add_ts(sess, vb->timestamp, vbuf->timecode, offset, vbuf->flags);
+		amvdec_add_ts(sess, vbuf, offset);
 	if (ret) {
 		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 		amvdec_abort(sess);

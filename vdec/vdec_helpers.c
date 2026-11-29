@@ -366,9 +366,10 @@ int amvdec_set_canvases(struct amvdec_session *sess,
 }
 EXPORT_SYMBOL_GPL(amvdec_set_canvases);
 
-int amvdec_add_ts(struct amvdec_session *sess, u64 ts,
-		  struct v4l2_timecode tc, u32 offset, u32 vbuf_flags)
+int amvdec_add_ts(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf,
+		  u32 offset)
 {
+	struct amvdec_vb2_buffer *buffer = container_of(vbuf, struct amvdec_vb2_buffer, vb);
 	struct amvdec_timestamp *new_ts;
 	unsigned long flags;
 
@@ -376,10 +377,11 @@ int amvdec_add_ts(struct amvdec_session *sess, u64 ts,
 	if (!new_ts)
 		return -ENOMEM;
 
-	new_ts->ts = ts;
-	new_ts->tc = tc;
+	new_ts->ts = vbuf->vb2_buf.timestamp;
+	new_ts->tc = vbuf->timecode;
 	new_ts->offset = offset;
-	new_ts->flags = vbuf_flags;
+	new_ts->flags = vbuf->flags;
+	new_ts->kind = buffer->timestamp_kind;
 
 	spin_lock_irqsave(&sess->ts_spinlock, flags);
 	list_add_tail(&new_ts->list, &sess->timestamps);
@@ -443,6 +445,16 @@ static void amvdec_mark_picture(struct amvdec_session *sess,
 	}
 }
 
+static void amvdec_consume_ts(struct amvdec_timestamp *entry,
+			      struct amvdec_picture *pic)
+{
+	pic->timestamp = entry->ts;
+	pic->timecode = entry->tc;
+	pic->flags = entry->flags;
+	list_del(&entry->list);
+	kfree(entry);
+}
+
 /* Take the oldest queued timestamp; false when none is left. */
 static bool amvdec_take_oldest_ts(struct amvdec_session *sess,
 				  struct amvdec_picture *pic)
@@ -456,11 +468,7 @@ static bool amvdec_take_oldest_ts(struct amvdec_session *sess,
 		return false;
 	}
 	tmp = list_first_entry(&sess->timestamps, struct amvdec_timestamp, list);
-	pic->timestamp = tmp->ts;
-	pic->timecode = tmp->tc;
-	pic->flags = tmp->flags;
-	list_del(&tmp->list);
-	kfree(tmp);
+	amvdec_consume_ts(tmp, pic);
 	spin_unlock_irqrestore(&sess->ts_spinlock, flags);
 	return true;
 }
@@ -492,13 +500,32 @@ static bool amvdec_take_offset_ts(struct amvdec_session *sess, u32 offset,
 		match = tmp;
 	}
 
-	if (match) {
-		pic->timestamp = match->ts;
-		pic->timecode = match->tc;
-		pic->flags = match->flags;
-		list_del(&match->list);
-		kfree(match);
+	if (match)
+		amvdec_consume_ts(match, pic);
+	spin_unlock_irqrestore(&sess->ts_spinlock, flags);
+	return match;
+}
+
+/* Use the offset when available, otherwise take the oldest picture of this kind. */
+static bool amvdec_take_typed_ts(struct amvdec_session *sess, u32 offset,
+				 struct amvdec_picture *pic,
+				 enum amvdec_timestamp_kind kind)
+{
+	struct amvdec_timestamp *entry, *match = NULL;
+	unsigned long flags;
+
+	spin_lock_irqsave(&sess->ts_spinlock, flags);
+	list_for_each_entry(entry, &sess->timestamps, list) {
+		if (entry->kind != kind)
+			continue;
+		if (!match)
+			match = entry;
+		if (offset == (u32)-1 || (s32)(entry->offset - offset) > 0)
+			break;
+		match = entry;
 	}
+	if (match)
+		amvdec_consume_ts(match, pic);
 	spin_unlock_irqrestore(&sess->ts_spinlock, flags);
 	return match;
 }
@@ -612,23 +639,24 @@ void amvdec_pool_queue_picture(struct amvdec_session *sess, u32 slot,
 	amvdec_pool_push(sess, slot, pic);
 }
 
-void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
-			      u32 offset, u32 field)
+void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
+				    u32 offset, u32 field,
+				    enum amvdec_timestamp_kind kind)
 {
 	struct amvdec_picture pic = { .field = field };
-	bool matched;
+	bool matched = kind != AMVDEC_TS_UNSPECIFIED &&
+		       amvdec_take_typed_ts(sess, offset, &pic, kind);
 
-	if (offset == -1) {
-		matched = amvdec_take_oldest_ts(sess, &pic);
-	} else {
+	/* Fragmented buffers may lack a picture kind. */
+	if (!matched && offset != (u32)-1) {
 		matched = amvdec_take_offset_ts(sess, offset, &pic);
-		if (!matched) {
+		if (!matched)
 			dev_err(sess->core->dev_dec,
 				"Picture in slot %u done but can't match offset (%08X)\n",
 				slot, offset);
-			matched = amvdec_take_oldest_ts(sess, &pic);
-		}
 	}
+	if (!matched)
+		matched = amvdec_take_oldest_ts(sess, &pic);
 
 	amvdec_mark_picture(sess, &pic);
 	amvdec_pool_push(sess, slot, &pic);
@@ -637,6 +665,12 @@ void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
 
 	/* A finished picture probably means the vififo got freed */
 	schedule_work(&sess->esparser_queue_work);
+}
+
+void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
+			      u32 offset, u32 field)
+{
+	amvdec_pool_picture_done_typed(sess, slot, offset, field, AMVDEC_TS_UNSPECIFIED);
 }
 EXPORT_SYMBOL_GPL(amvdec_pool_picture_done);
 

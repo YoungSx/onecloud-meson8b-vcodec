@@ -187,19 +187,27 @@ int main(void){
 '''
         run_c(code)
 
-    def test_discard_consumes_only_its_offset_timestamp(self):
+    def test_timestamp_selection_preserves_packet_identity(self):
         source = (ROOT / "vdec/vdec_helpers.c").read_text()
+        header = (ROOT / "vdec/vdec.h").read_text()
+        mpeg4 = (ROOT / "vdec/codec_mpeg4.c").read_text()
+        kinds = section(header, "enum amvdec_timestamp_kind {", "/**")
+        consume = section(source, "static void amvdec_consume_ts(", "/* Take the oldest")
         take = section(source, "static bool amvdec_take_offset_ts(",
                        "static void dst_buf_done(")
         drop = section(source, "void amvdec_drop_picture_offset(",
                        "void amvdec_dst_buf_done_idx(")
+        parse = section(mpeg4, "#define MP4_P_PICTURE", "#define MP4_NUM_BUFFERS")
+        parse += section(mpeg4, "static enum amvdec_timestamp_kind mpeg4_timestamp_kind(",
+                         "static int codec_mpeg4_inspect_input(")
         code = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
-typedef uint32_t u32;typedef uint64_t u64;
+typedef uint8_t u8;typedef uint32_t u32;typedef int32_t s32;typedef uint64_t u64;
+''' + kinds + r'''
 #define EXPORT_SYMBOL_GPL(x)
 #define kfree free
 struct list_head {struct list_head *next,*prev;};
@@ -207,8 +215,10 @@ struct list_head {struct list_head *next,*prev;};
 #define list_for_each_entry_safe(p,n,h,m) \
  for(p=entry((h)->next,__typeof__(*p),m),n=entry(p->m.next,__typeof__(*p),m); \
      &p->m!=(h);p=n,n=entry(n->m.next,__typeof__(*n),m))
+#define list_for_each_entry(p,h,m) \
+ for(p=entry((h)->next,__typeof__(*p),m);&p->m!=(h);p=entry(p->m.next,__typeof__(*p),m))
 static void list_del(struct list_head *p){p->prev->next=p->next;p->next->prev=p->prev;}
-struct amvdec_timestamp {struct list_head list;u32 offset,used_count,flags;u64 ts;int tc;};
+struct amvdec_timestamp {struct list_head list;u32 offset,used_count,flags;u64 ts;int tc;enum amvdec_timestamp_kind kind;};
 struct amvdec_picture {u64 timestamp;u32 flags;int timecode;};
 struct amvdec_session {struct list_head timestamps;int ts_spinlock,esparser_queued_bufs,esparser_queue_work;};
 #define spin_lock_irqsave(p,f) do{assert(!*(p));*(p)=1;(f)=0;}while(0)
@@ -216,7 +226,7 @@ struct amvdec_session {struct list_head timestamps;int ts_spinlock,esparser_queu
 static int scheduled;
 static void atomic_dec(int *p){assert(*p>0);(*p)--;}
 static void schedule_work(int *p){(void)p;scheduled++;}
-''' + take + drop + r'''
+''' + consume + take + drop + parse + r'''
 static void add(struct amvdec_session *s,u32 offset,u64 ts){
  struct amvdec_timestamp *t=calloc(1,sizeof(*t));assert(t);t->offset=offset;t->ts=ts;
  t->list.prev=s->timestamps.prev;t->list.next=&s->timestamps;s->timestamps.prev->next=&t->list;s->timestamps.prev=&t->list;
@@ -233,6 +243,24 @@ int main(void){struct amvdec_session s={0};struct amvdec_picture p={0};
  assert(amvdec_take_offset_ts(&s,400,&p)&&p.timestamp==777);atomic_dec(&s.esparser_queued_bufs);
  assert(s.timestamps.next==&s.timestamps&&s.timestamps.prev==&s.timestamps);
  amvdec_drop_picture_offset(&s,500);assert(!s.esparser_queued_bufs&&scheduled==4&&!s.ts_spinlock);
+
+ /* A missing or stale B-picture offset must not consume an earlier reference. */
+ const u8 b_picture[]={0,0,1,0xb0,3,0,0,0,1,0xb6,0x80};
+ const u8 p_picture[]={0,0,1,0xb6,0x40};
+ assert(mpeg4_input_kind(b_picture,sizeof(b_picture))==AMVDEC_TS_B_PICTURE);
+ assert(mpeg4_input_kind(p_picture,sizeof(p_picture))==AMVDEC_TS_REFERENCE);
+ assert(mpeg4_input_kind(p_picture,sizeof(p_picture)-1)==AMVDEC_TS_UNSPECIFIED);
+ assert(mpeg4_input_kind(NULL,20)==AMVDEC_TS_UNSPECIFIED);
+ add(&s,100,160000);
+ entry(s.timestamps.prev,struct amvdec_timestamp,list)->kind=AMVDEC_TS_REFERENCE;
+ add(&s,200,80000);
+ entry(s.timestamps.prev,struct amvdec_timestamp,list)->kind=AMVDEC_TS_B_PICTURE;
+ add(&s,300,120000);
+ entry(s.timestamps.prev,struct amvdec_timestamp,list)->kind=AMVDEC_TS_B_PICTURE;
+ assert(amvdec_take_typed_ts(&s,(u32)-1,&p,AMVDEC_TS_B_PICTURE)&&p.timestamp==80000);
+ assert(amvdec_take_typed_ts(&s,150,&p,AMVDEC_TS_B_PICTURE)&&p.timestamp==120000);
+ assert(amvdec_take_typed_ts(&s,300,&p,AMVDEC_TS_REFERENCE)&&p.timestamp==160000);
+ assert(!amvdec_take_typed_ts(&s,(u32)-1,&p,AMVDEC_TS_REFERENCE)&&!s.ts_spinlock);
  return 0;}
 '''
         run_c(code)

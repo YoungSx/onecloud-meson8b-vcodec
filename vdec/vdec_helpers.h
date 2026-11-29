@@ -53,12 +53,11 @@ bool amvdec_timestamp_for_offset(struct amvdec_session *sess, u32 offset, u64 *t
  * amvdec_add_ts() - Add a timestamp to the list
  *
  * @sess: current session
- * @ts: timestamp to add
+ * @vbuf: source buffer containing the timestamp and its metadata
  * @offset: offset in the VIFIFO where the associated packet was written
- * @flags the vb2_v4l2_buffer flags
  */
-int amvdec_add_ts(struct amvdec_session *sess, u64 ts,
-		  struct v4l2_timecode tc, u32 offset, u32 flags);
+int amvdec_add_ts(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf,
+		  u32 offset);
 void amvdec_remove_ts(struct amvdec_session *sess, u64 ts);
 void amvdec_drop_picture_offset(struct amvdec_session *sess, u32 offset);
 
@@ -135,4 +134,7 @@ void amvdec_pool_queue_picture(struct amvdec_session *sess, u32 slot,
 			       struct amvdec_picture *pic);
 void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
 			      u32 offset, u32 field);
+void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
+				    u32 offset, u32 field,
+				    enum amvdec_timestamp_kind kind);
 #endif

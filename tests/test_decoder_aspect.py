@@ -56,6 +56,11 @@ static void amvdec_dst_buf_done_idx(struct amvdec_session *s,u32 i,u32 offset,u3
                 code += '#include "codec-par.h"\n' + helper
                 registrations = "\n".join(line for line in core.splitlines()
                                             if line.strip().startswith((".vidioc_g_selection =", ".vidioc_g_pixelaspect =")))
+                if codec == "mpeg4":
+                    code += """
+static bool amvdec_has_pool(struct amvdec_session *s) {(void)s;return false;}
+#define codec_mpeg4_complete(...) assert(false)
+"""
                 code += macros + "\n" + source[start:end] + ioctl + r'''
 struct video_device {unsigned long flags;};
 struct v4l2_ioctl_ops {int (*vidioc_g_selection)(struct file *,void *,struct v4l2_selection *);int (*vidioc_g_pixelaspect)(struct file *,void *,int,struct v4l2_fract *);};

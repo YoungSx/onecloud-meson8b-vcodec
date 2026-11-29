@@ -25,11 +25,12 @@ def driver_code():
     return "\n".join([
         "\n".join(re.findall(r"^#define (?:PIC_|BUF_IDX_|OFFSET_|ERROR_)\w+[^\n]*",
                              (ROOT / "vdec/codec_h264.c").read_text(), re.MULTILINE)),
+        section("vdec/vdec.h", "enum amvdec_timestamp_kind {", "/**"),
         section("vdec/vdec_helpers.c", "static void amvdec_mark_picture(",
                 "static void dst_buf_done("),
         section("vdec/vdec_helpers.c", "bool amvdec_timestamp_for_offset(",
                 "void amvdec_dst_buf_done_offset("),
-        section("vdec/vdec_helpers.c", "void amvdec_pool_picture_done(",
+        section("vdec/vdec_helpers.c", "void amvdec_pool_picture_done_typed(",
                 "/* Return every still-queued capture buffer"),
         section("vdec/vdec_helpers.c", "void amvdec_src_change(",
                 "void amvdec_abort("),

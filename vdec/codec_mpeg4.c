@@ -55,6 +55,8 @@ static u32 codec_mpeg4_workspace_base(struct amvdec_core *core)
 #define INTERLACE_FLAG		BIT(7)
 #define BOTTOM_FIELD_FIRST_FLAG	BIT(6)
 
+#define MP4_P_PICTURE		1
+#define MP4_B_PICTURE		2
 #define MP4_NUM_BUFFERS		4
 
 struct codec_mpeg4 {
@@ -74,6 +76,27 @@ static const u8 eos_sequence[SZ_1K] = {
 	0x00, 0x00, 0x01, 0xB1, 0x00, 0x00, 0x01, 0xB6,
 };
 
+static enum amvdec_timestamp_kind mpeg4_timestamp_kind(unsigned int type)
+{
+	if (type <= MP4_P_PICTURE)
+		return AMVDEC_TS_REFERENCE;
+	if (type == MP4_B_PICTURE)
+		return AMVDEC_TS_B_PICTURE;
+	return AMVDEC_TS_UNSPECIFIED;
+}
+
+static enum amvdec_timestamp_kind mpeg4_input_kind(const u8 *data, size_t size)
+{
+	size_t i;
+
+	if (!data || size < 5)
+		return AMVDEC_TS_UNSPECIFIED;
+	for (i = 0; i <= size - 5; i++)
+		if (!data[i] && !data[i + 1] && data[i + 2] == 1 && data[i + 3] == 0xb6)
+			return mpeg4_timestamp_kind(data[i + 4] >> 6);
+	return AMVDEC_TS_UNSPECIFIED;
+}
+
 static int codec_mpeg4_inspect_input(struct amvdec_session *sess, struct vb2_buffer *vb,
 				     u32 offset)
 {
@@ -82,6 +105,13 @@ static int codec_mpeg4_inspect_input(struct amvdec_session *sess, struct vb2_buf
 	int ret;
 
 	(void)offset;
+	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 && amvdec_has_pool(sess)) {
+		struct amvdec_vb2_buffer *buf =
+			container_of(to_vb2_v4l2_buffer(vb), struct amvdec_vb2_buffer, vb);
+		const u8 *data = amvdec_input_data(vb);
+
+		buf->timestamp_kind = mpeg4_input_kind(data, amvdec_input_size(vb));
+	}
 	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263)
 		return 0;
 	capacity = min_t(unsigned long, SZ_1M, amvdec_input_capacity(vb));
@@ -289,6 +319,27 @@ static int codec_mpeg4_stop(struct amvdec_session *sess)
 	return 0;
 }
 
+static void codec_mpeg4_complete(struct amvdec_session *sess, u32 slot,
+				 u32 offset, u32 field,
+				 enum amvdec_timestamp_kind kind)
+{
+	if (slot >= amvdec_pool_count(sess)) {
+		amvdec_abort(sess);
+		return;
+	}
+	/* vmpeg4 reports the bitstream offset for I/P pictures. */
+	if (kind == AMVDEC_TS_B_PICTURE)
+		offset = (u32)-1;
+	amvdec_pool_picture_done_typed(sess, slot, offset, field, kind);
+}
+
+static void codec_mpeg4_tail_done(struct amvdec_session *sess, u32 slot,
+				  bool nonreference)
+{
+	codec_mpeg4_complete(sess, slot, (u32)-1, V4L2_FIELD_NONE,
+			     nonreference ? AMVDEC_TS_B_PICTURE : AMVDEC_TS_REFERENCE);
+}
+
 static irqreturn_t codec_mpeg4_threaded_isr(struct amvdec_session *sess)
 {
 	struct amvdec_core *core = sess->core;
@@ -318,7 +369,11 @@ static irqreturn_t codec_mpeg4_threaded_isr(struct amvdec_session *sess)
 			V4L2_FIELD_INTERLACED_BT :
 			V4L2_FIELD_INTERLACED_TB;
 
-	amvdec_dst_buf_done_idx(sess, buffer_index, offset, field);
+	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 && amvdec_has_pool(sess))
+		codec_mpeg4_complete(sess, buffer_index, offset, field,
+				     mpeg4_timestamp_kind((reg >> 3) & 7));
+	else
+		amvdec_dst_buf_done_idx(sess, buffer_index, offset, field);
 
 	amvdec_write_dos(core, MREG_BUFFEROUT, 0);
 	return IRQ_HANDLED;
@@ -335,6 +390,7 @@ struct amvdec_codec_ops codec_mpeg4_ops = {
 	.quiesce = codec_mpeg4_quiesce,
 	.isr = codec_mpeg4_isr,
 	.threaded_isr = codec_mpeg4_threaded_isr,
+	.tail_done = codec_mpeg4_tail_done,
 	.can_recycle = codec_mpeg4_can_recycle,
 	.recycle = codec_mpeg4_recycle,
 	.drain = codec_mpeg4_drain,

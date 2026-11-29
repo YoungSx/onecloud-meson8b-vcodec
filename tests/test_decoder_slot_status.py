@@ -49,6 +49,38 @@ static void amvdec_dst_buf_done_idx(struct amvdec_session *s,u32 i,u32 offset,u3
                     code += "static void amvdec_set_par_from_ratio(struct amvdec_session *s,u32 ratio,u32 count){(void)s;(void)ratio;(void)count;}\n"
                 if codec == "mpeg12":
                     code += "\nstatic void codec_mpeg12_update_dar(struct amvdec_session *s){(void)s;}\n"
+                if codec == "mpeg4":
+                    header = (ROOT / "vdec/vdec.h").read_text()
+                    kinds = header.index("enum amvdec_timestamp_kind {")
+                    code += header[kinds:header.index("};", kinds) + 3]
+                    code += r'''
+#define V4L2_PIX_FMT_MPEG4 2
+static u32 pool_count = MP4_NUM_BUFFERS;
+static enum amvdec_timestamp_kind frame_kind;
+static bool amvdec_has_pool(struct amvdec_session *s) {(void)s;return true;}
+static u32 amvdec_pool_count(struct amvdec_session *s) {(void)s;return pool_count;}
+static void amvdec_pool_picture_done_typed(struct amvdec_session *s,u32 i,u32 offset,
+                                          u32 field,enum amvdec_timestamp_kind kind)
+{
+    frame_kind=kind;
+    amvdec_dst_buf_done_idx(s,i,offset,field);
+}
+'''
+                    type_start = source.index("static enum amvdec_timestamp_kind mpeg4_timestamp_kind(")
+                    code += source[type_start:source.index("static enum amvdec_timestamp_kind mpeg4_input_kind(")]
+                    code += source[source.index("static void codec_mpeg4_complete("):start]
+                typed_check = r'''
+    registers[MREG_BUFFEROUT/4]=1|(MP4_B_PICTURE<<3);
+    assert(codec_mpeg4_threaded_isr(&s)==IRQ_HANDLED);
+    assert(slot==0&&frame_offset==(u32)-1&&frame_kind==AMVDEC_TS_B_PICTURE);
+    codec_mpeg4_tail_done(&s,1,false);
+    assert(slot==1&&frame_offset==(u32)-1&&frame_kind==AMVDEC_TS_REFERENCE);
+    pool_count=3;
+    registers[MREG_BUFFEROUT/4]=4;
+    before=delivered;errors=aborted;
+    assert(codec_mpeg4_threaded_isr(&s)==IRQ_HANDLED);
+    assert(delivered==before&&aborted==errors+1&&!registers[MREG_BUFFEROUT/4]);
+''' if codec == "mpeg4" else ""
                 code += source[start:end] + r'''
 int main(void){struct amvdec_core core={0};struct format fmt={2};struct amvdec_session s={.core=&core,.fmt_out=&fmt};
  registers[OFFSET/4]=0x123456;
@@ -64,13 +96,15 @@ int main(void){struct amvdec_core core={0};struct format fmt={2};struct amvdec_s
   assert(delivered==before&&aborted==errors+1&&!registers[MAILBOX/4]);
  }
  ZERO_SLOT_CHECK
+ TYPED_CHECK
  return 0;}
 '''.replace("CODEC", codec).replace("MAXIMUM", str(maximum)).replace("MASK", str(mask)).replace(
                     "MAILBOX", mailbox).replace("OFFSET", offset).replace(
                     "ZERO_SLOT_CHECK",
                     f"registers[{mailbox}/4]=0x100;int before=delivered,errors=aborted;"
                     f"codec_{codec}_threaded_isr(&s);assert(delivered==before&&aborted==errors+1"
-                    f"&&!registers[{mailbox}/4]);" if codec != "mjpeg" else "")
+                    f"&&!registers[{mailbox}/4]);" if codec != "mjpeg" else "").replace(
+                    "TYPED_CHECK", typed_check)
                 with tempfile.TemporaryDirectory() as directory:
                     path = Path(directory)
                     (path / "test.c").write_text(code)

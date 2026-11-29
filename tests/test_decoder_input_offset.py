@@ -58,7 +58,8 @@ typedef uint32_t u32;
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 struct vb2_buffer {void *vb2_queue;u32 type,num_planes;struct {u32 data_offset,length,bytesused;}planes[2];};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 field;};
-struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;bool eos;};
+#define AMVDEC_TS_UNSPECIFIED 0
+struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;bool eos;unsigned timestamp_kind;};
 struct core {void *ge2d_dev;};struct amvdec_session {struct core *core;};
 static struct core core;static struct amvdec_session sess={&core};
 static struct amvdec_session *vb2_get_drv_priv(void *q){(void)q;return &sess;}
@@ -66,8 +67,8 @@ static struct vb2_v4l2_buffer *to_vb2_v4l2_buffer(struct vb2_buffer *b){return (
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,int p){return b->planes[p].bytesused;}
 static u32 vb2_plane_size(struct vb2_buffer *b,int p){return b->planes[p].length;}
 ''' + body + r'''
-int main(void){struct amvdec_vb2_buffer b={.vb.vb2_buf={.type=1,.num_planes=1,.planes={{.data_offset=32,.length=8192,.bytesused=35}}},.eos=true};
- assert(!vdec_vb2_buf_prepare(&b.vb.vb2_buf)&&!b.eos);
+int main(void){struct amvdec_vb2_buffer b={.vb.vb2_buf={.type=1,.num_planes=1,.planes={{.data_offset=32,.length=8192,.bytesused=35}}},.eos=true,.timestamp_kind=2};
+ assert(!vdec_vb2_buf_prepare(&b.vb.vb2_buf)&&!b.eos&&b.timestamp_kind==AMVDEC_TS_UNSPECIFIED);
  b.eos=true;b.vb.vb2_buf.planes[0].bytesused=31;assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL&&b.eos);
  b.vb.vb2_buf.planes[0].bytesused=32;assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL);
  b.vb.vb2_buf.planes[0].bytesused=8193;assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL);

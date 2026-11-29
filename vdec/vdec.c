@@ -714,6 +714,7 @@ static int vdec_vb2_buf_prepare(struct vb2_buffer *vb)
 				return -EINVAL;
 	vbuf->field = V4L2_FIELD_NONE;
 	buf->eos = false;
+	buf->timestamp_kind = AMVDEC_TS_UNSPECIFIED;
 	return 0;
 }
 

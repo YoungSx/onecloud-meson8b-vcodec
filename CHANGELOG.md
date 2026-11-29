@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.5 — 2026-11-29
+
+- Keep MPEG-4 B-picture timestamps associated with their pictures during
+  normal completion and drain, including when the firmware offset is stale.
+
 ## v0.6.4 — 2026-11-29
 
 - Reject queued GE2D jobs as soon as the engine is offline, without waiting

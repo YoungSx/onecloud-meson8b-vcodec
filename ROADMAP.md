@@ -97,7 +97,7 @@ decoder缩放接口接入完整标准链的内容与收益尚未验收。
 | 工作 | 当前进度与剩余条件 | Issue |
 | --- | --- | --- |
 | VC-1 advanced | skipped P-picture 完整交付候选实机 `SA00040` `15/15`、`SA00050` `30/30`；输入/输出时间戳、单缓冲回压、双顺序取消+重开与并发 STOP/STREAMOFF 通过；隔行/HD、精确小尺寸协商及生产整包仍缺 | [#9](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/9) |
-| MPEG-4 Part2尾帧 | `amvdec_flush_lmem_tail()`、`amvdec_pool_picture_done()` 失配回退与 `DEC_CMD_START` 恢复修复通过实机闭环 GOP `SPLIT=13` `30/30` 哈希全一致（drain 耗时由 `6.1 s` 降至 `0.12–0.18 s`），仍待生产整包发布验收 | [#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10) |
+| MPEG-4 Part2尾帧 | LMEM 尾帧交付、STOP/START 与按 VOP 类型匹配时间戳已通过有界实机复验。两组 I/P 与一组 B-VOP 共 170 帧内容、PTS 和 EOS 通过，早期 90 帧复现原件待找回。 | [#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10) |
 | MPEG-4 B图内容 | 已实机隔离为 `vmpeg4_mc_5` B-VOP `resync_marker` 边界：`ts-q2-1t`（`-threads 1`）与 `ts-q2-ps500`（仅 I/P 含 resync）均 `30/30` 零像素误差，`ts-q2-ps100`（B 帧含 resync）仅 B 帧 band 5..7 退化、`ts-q2`/`ts-q6`（多线程每 VOP 4 个 `0000` resync）`11/30`、`ts-bf1` `29/30`、`ts-q2-vflip` `30/30` | [#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11) |
 | WMV3 simple/main | 完整 `320×240` `5/5` 与 B/参考尾帧时间戳候选通过，含单缓冲回压、双顺序取消+重开和并发 STOP/STREAMOFF；仍缺完整 simple/main 素材覆盖、官方 FFmpeg 映射及生产整包 | [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17) |
 | 码控 | 实测 `640×360 @ 500k`（`qp=32` 饱和 `57/60`）与 `1080p @ 1000k`（`qp=32` 饱和 `28/30`）；固定 `encoder.c` 无 S805 CBR 路径，继续评估 | [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |

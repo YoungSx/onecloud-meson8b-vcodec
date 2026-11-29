@@ -37,6 +37,7 @@ typedef uint32_t u32;typedef uint16_t u16;typedef uint8_t u8;typedef uint64_t u6
 #define V4L2_PIX_FMT_H264 5
 #define V4L2_PIX_FMT_HEVC 6
 #define V4L2_PIX_FMT_JPEG 7
+#define V4L2_PIX_FMT_MPEG4 8
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define V4L2_PIX_FMT_H263 1
 #define min(a,b) ((a)<(b)?(a):(b))
@@ -74,12 +75,16 @@ struct file {void *private_data;};
 struct v4l2_frmsizeenum {u32 pixel_format,index,type;struct {u32 width,height;} discrete;
  struct {u32 min_width,max_width,step_width,min_height,max_height,step_height;} stepwise;};
 struct vb2_buffer {u8 *data;u32 size,capacity;struct {u32 data_offset;}planes[1];};
+struct amvdec_vb2_buffer {struct vb2_buffer vb;unsigned int timestamp_kind;};
+#define amvdec_has_pool(s) false
+#define to_vb2_v4l2_buffer(vb) (vb)
+#define mpeg4_input_kind(data, size) ((void)(data), (void)(size), assert(false), 0u)
 struct v4l2_plane_pix_format {u32 reserved[1],sizeimage,bytesperline;};
 struct v4l2_pix_format_mplane {struct v4l2_plane_pix_format plane_fmt[3];u32 reserved[1],width,height,pixelformat,num_planes,field,colorspace,ycbcr_enc,quantization,xfer_func;};
 struct v4l2_format {u32 type;struct {struct v4l2_pix_format_mplane pix_mp;} fmt;};
 static u32 amvdec_get_output_size_wh(u32 width,u32 height){return width*height;}
 static int vdec_supports_pixfmt_cap(const struct amvdec_format *fmt,u32 id){return fmt->pixfmts_cap[0]==id;}
-#define container_of(p,t,m) ((struct amvdec_session *)((char *)(p)-offsetof(struct amvdec_session,m)))
+#define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 static const struct amvdec_format *find_format(const struct amvdec_format *f,u32 n,u32 id){for(u32 i=0;i<n;i++)if(f[i].pixfmt==id)return f+i;return NULL;}
 static u8 *vb2_plane_vaddr(struct vb2_buffer *b,int plane){assert(!plane);return b->data;}
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,int plane){assert(!plane);return b->size;}

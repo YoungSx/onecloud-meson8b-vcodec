@@ -4654,7 +4654,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_mpeg4.c
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,399 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -4712,6 +4712,8 @@
 +#define INTERLACE_FLAG		BIT(7)
 +#define BOTTOM_FIELD_FIRST_FLAG	BIT(6)
 +
++#define MP4_P_PICTURE		1
++#define MP4_B_PICTURE		2
 +#define MP4_NUM_BUFFERS		4
 +
 +struct codec_mpeg4 {
@@ -4731,6 +4733,27 @@
 +	0x00, 0x00, 0x01, 0xB1, 0x00, 0x00, 0x01, 0xB6,
 +};
 +
++static enum amvdec_timestamp_kind mpeg4_timestamp_kind(unsigned int type)
++{
++	if (type <= MP4_P_PICTURE)
++		return AMVDEC_TS_REFERENCE;
++	if (type == MP4_B_PICTURE)
++		return AMVDEC_TS_B_PICTURE;
++	return AMVDEC_TS_UNSPECIFIED;
++}
++
++static enum amvdec_timestamp_kind mpeg4_input_kind(const u8 *data, size_t size)
++{
++	size_t i;
++
++	if (!data || size < 5)
++		return AMVDEC_TS_UNSPECIFIED;
++	for (i = 0; i <= size - 5; i++)
++		if (!data[i] && !data[i + 1] && data[i + 2] == 1 && data[i + 3] == 0xb6)
++			return mpeg4_timestamp_kind(data[i + 4] >> 6);
++	return AMVDEC_TS_UNSPECIFIED;
++}
++
 +static int codec_mpeg4_inspect_input(struct amvdec_session *sess, struct vb2_buffer *vb,
 +				     u32 offset)
 +{
@@ -4739,6 +4762,13 @@
 +	int ret;
 +
 +	(void)offset;
++	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 && amvdec_has_pool(sess)) {
++		struct amvdec_vb2_buffer *buf =
++			container_of(to_vb2_v4l2_buffer(vb), struct amvdec_vb2_buffer, vb);
++		const u8 *data = amvdec_input_data(vb);
++
++		buf->timestamp_kind = mpeg4_input_kind(data, amvdec_input_size(vb));
++	}
 +	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263)
 +		return 0;
 +	capacity = min_t(unsigned long, SZ_1M, amvdec_input_capacity(vb));
@@ -4946,6 +4976,27 @@
 +	return 0;
 +}
 +
++static void codec_mpeg4_complete(struct amvdec_session *sess, u32 slot,
++				 u32 offset, u32 field,
++				 enum amvdec_timestamp_kind kind)
++{
++	if (slot >= amvdec_pool_count(sess)) {
++		amvdec_abort(sess);
++		return;
++	}
++	/* vmpeg4 reports the bitstream offset for I/P pictures. */
++	if (kind == AMVDEC_TS_B_PICTURE)
++		offset = (u32)-1;
++	amvdec_pool_picture_done_typed(sess, slot, offset, field, kind);
++}
++
++static void codec_mpeg4_tail_done(struct amvdec_session *sess, u32 slot,
++				  bool nonreference)
++{
++	codec_mpeg4_complete(sess, slot, (u32)-1, V4L2_FIELD_NONE,
++			     nonreference ? AMVDEC_TS_B_PICTURE : AMVDEC_TS_REFERENCE);
++}
++
 +static irqreturn_t codec_mpeg4_threaded_isr(struct amvdec_session *sess)
 +{
 +	struct amvdec_core *core = sess->core;
@@ -4975,7 +5026,11 @@
 +			V4L2_FIELD_INTERLACED_BT :
 +			V4L2_FIELD_INTERLACED_TB;
 +
-+	amvdec_dst_buf_done_idx(sess, buffer_index, offset, field);
++	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 && amvdec_has_pool(sess))
++		codec_mpeg4_complete(sess, buffer_index, offset, field,
++				     mpeg4_timestamp_kind((reg >> 3) & 7));
++	else
++		amvdec_dst_buf_done_idx(sess, buffer_index, offset, field);
 +
 +	amvdec_write_dos(core, MREG_BUFFEROUT, 0);
 +	return IRQ_HANDLED;
@@ -4992,6 +5047,7 @@
 +	.quiesce = codec_mpeg4_quiesce,
 +	.isr = codec_mpeg4_isr,
 +	.threaded_isr = codec_mpeg4_threaded_isr,
++	.tail_done = codec_mpeg4_tail_done,
 +	.can_recycle = codec_mpeg4_can_recycle,
 +	.recycle = codec_mpeg4_recycle,
 +	.drain = codec_mpeg4_drain,
@@ -8291,7 +8347,7 @@
 +	}
 +
 +	ret = codec_ops->owns_timestamps ? 0 :
-+		amvdec_add_ts(sess, vb->timestamp, vbuf->timecode, offset, vbuf->flags);
++		amvdec_add_ts(sess, vbuf, offset);
 +	if (ret) {
 +		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 +		amvdec_abort(sess);
@@ -11200,7 +11256,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,1871 @@
+@@ -0,0 +1,1872 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -11917,6 +11973,7 @@
 +				return -EINVAL;
 +	vbuf->field = V4L2_FIELD_NONE;
 +	buf->eos = false;
++	buf->timestamp_kind = AMVDEC_TS_UNSPECIFIED;
 +	return 0;
 +}
 +
@@ -13074,7 +13131,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,421 @@
+@@ -0,0 +1,430 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -13105,6 +13162,12 @@
 +	u32 fw_idx;
 +};
 +
++enum amvdec_timestamp_kind {
++	AMVDEC_TS_UNSPECIFIED,
++	AMVDEC_TS_REFERENCE,
++	AMVDEC_TS_B_PICTURE,
++};
++
 +/**
 + * struct amvdec_timestamp - stores a src timestamp along with a VIFIFO offset
 + *
@@ -13113,6 +13176,7 @@
 + * @ts: timestamp from the VB2 buffer
 + * @offset: offset in the VIFIFO where the associated packet was written
 + * @flags: flags from the v4l2 buffer
++ * @kind: optional codec picture kind for timestamp matching
 + * @used_count: times this timestamp was checked for a match with a dst buffer
 + */
 +struct amvdec_timestamp {
@@ -13122,6 +13186,7 @@
 +	u32 offset;
 +	u32 flags;
 +	u32 used_count;
++	enum amvdec_timestamp_kind kind;
 +};
 +
 +struct amvdec_session;
@@ -13163,6 +13228,7 @@
 +	struct vb2_v4l2_buffer vb;
 +	struct list_head list;
 +	bool eos;
++	enum amvdec_timestamp_kind timestamp_kind;
 +};
 +
 +enum amvdec_pool_end {
@@ -13841,7 +13907,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_helpers.c
-@@ -0,0 +1,872 @@
+@@ -0,0 +1,906 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -14210,9 +14276,10 @@
 +}
 +EXPORT_SYMBOL_GPL(amvdec_set_canvases);
 +
-+int amvdec_add_ts(struct amvdec_session *sess, u64 ts,
-+		  struct v4l2_timecode tc, u32 offset, u32 vbuf_flags)
++int amvdec_add_ts(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf,
++		  u32 offset)
 +{
++	struct amvdec_vb2_buffer *buffer = container_of(vbuf, struct amvdec_vb2_buffer, vb);
 +	struct amvdec_timestamp *new_ts;
 +	unsigned long flags;
 +
@@ -14220,10 +14287,11 @@
 +	if (!new_ts)
 +		return -ENOMEM;
 +
-+	new_ts->ts = ts;
-+	new_ts->tc = tc;
++	new_ts->ts = vbuf->vb2_buf.timestamp;
++	new_ts->tc = vbuf->timecode;
 +	new_ts->offset = offset;
-+	new_ts->flags = vbuf_flags;
++	new_ts->flags = vbuf->flags;
++	new_ts->kind = buffer->timestamp_kind;
 +
 +	spin_lock_irqsave(&sess->ts_spinlock, flags);
 +	list_add_tail(&new_ts->list, &sess->timestamps);
@@ -14287,6 +14355,16 @@
 +	}
 +}
 +
++static void amvdec_consume_ts(struct amvdec_timestamp *entry,
++			      struct amvdec_picture *pic)
++{
++	pic->timestamp = entry->ts;
++	pic->timecode = entry->tc;
++	pic->flags = entry->flags;
++	list_del(&entry->list);
++	kfree(entry);
++}
++
 +/* Take the oldest queued timestamp; false when none is left. */
 +static bool amvdec_take_oldest_ts(struct amvdec_session *sess,
 +				  struct amvdec_picture *pic)
@@ -14300,11 +14378,7 @@
 +		return false;
 +	}
 +	tmp = list_first_entry(&sess->timestamps, struct amvdec_timestamp, list);
-+	pic->timestamp = tmp->ts;
-+	pic->timecode = tmp->tc;
-+	pic->flags = tmp->flags;
-+	list_del(&tmp->list);
-+	kfree(tmp);
++	amvdec_consume_ts(tmp, pic);
 +	spin_unlock_irqrestore(&sess->ts_spinlock, flags);
 +	return true;
 +}
@@ -14336,13 +14410,32 @@
 +		match = tmp;
 +	}
 +
-+	if (match) {
-+		pic->timestamp = match->ts;
-+		pic->timecode = match->tc;
-+		pic->flags = match->flags;
-+		list_del(&match->list);
-+		kfree(match);
++	if (match)
++		amvdec_consume_ts(match, pic);
++	spin_unlock_irqrestore(&sess->ts_spinlock, flags);
++	return match;
++}
++
++/* Use the offset when available, otherwise take the oldest picture of this kind. */
++static bool amvdec_take_typed_ts(struct amvdec_session *sess, u32 offset,
++				 struct amvdec_picture *pic,
++				 enum amvdec_timestamp_kind kind)
++{
++	struct amvdec_timestamp *entry, *match = NULL;
++	unsigned long flags;
++
++	spin_lock_irqsave(&sess->ts_spinlock, flags);
++	list_for_each_entry(entry, &sess->timestamps, list) {
++		if (entry->kind != kind)
++			continue;
++		if (!match)
++			match = entry;
++		if (offset == (u32)-1 || (s32)(entry->offset - offset) > 0)
++			break;
++		match = entry;
 +	}
++	if (match)
++		amvdec_consume_ts(match, pic);
 +	spin_unlock_irqrestore(&sess->ts_spinlock, flags);
 +	return match;
 +}
@@ -14456,23 +14549,24 @@
 +	amvdec_pool_push(sess, slot, pic);
 +}
 +
-+void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
-+			      u32 offset, u32 field)
++void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
++				    u32 offset, u32 field,
++				    enum amvdec_timestamp_kind kind)
 +{
 +	struct amvdec_picture pic = { .field = field };
-+	bool matched;
++	bool matched = kind != AMVDEC_TS_UNSPECIFIED &&
++		       amvdec_take_typed_ts(sess, offset, &pic, kind);
 +
-+	if (offset == -1) {
-+		matched = amvdec_take_oldest_ts(sess, &pic);
-+	} else {
++	/* Fragmented buffers may lack a picture kind. */
++	if (!matched && offset != (u32)-1) {
 +		matched = amvdec_take_offset_ts(sess, offset, &pic);
-+		if (!matched) {
++		if (!matched)
 +			dev_err(sess->core->dev_dec,
 +				"Picture in slot %u done but can't match offset (%08X)\n",
 +				slot, offset);
-+			matched = amvdec_take_oldest_ts(sess, &pic);
-+		}
 +	}
++	if (!matched)
++		matched = amvdec_take_oldest_ts(sess, &pic);
 +
 +	amvdec_mark_picture(sess, &pic);
 +	amvdec_pool_push(sess, slot, &pic);
@@ -14481,6 +14575,12 @@
 +
 +	/* A finished picture probably means the vififo got freed */
 +	schedule_work(&sess->esparser_queue_work);
++}
++
++void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
++			      u32 offset, u32 field)
++{
++	amvdec_pool_picture_done_typed(sess, slot, offset, field, AMVDEC_TS_UNSPECIFIED);
 +}
 +EXPORT_SYMBOL_GPL(amvdec_pool_picture_done);
 +
@@ -14716,7 +14816,7 @@
 +EXPORT_SYMBOL_GPL(amvdec_abort);
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_helpers.h
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,140 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -14772,12 +14872,11 @@
 + * amvdec_add_ts() - Add a timestamp to the list
 + *
 + * @sess: current session
-+ * @ts: timestamp to add
++ * @vbuf: source buffer containing the timestamp and its metadata
 + * @offset: offset in the VIFIFO where the associated packet was written
-+ * @flags the vb2_v4l2_buffer flags
 + */
-+int amvdec_add_ts(struct amvdec_session *sess, u64 ts,
-+		  struct v4l2_timecode tc, u32 offset, u32 flags);
++int amvdec_add_ts(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf,
++		  u32 offset);
 +void amvdec_remove_ts(struct amvdec_session *sess, u64 ts);
 +void amvdec_drop_picture_offset(struct amvdec_session *sess, u32 offset);
 +
@@ -14854,6 +14953,9 @@
 +			       struct amvdec_picture *pic);
 +void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
 +			      u32 offset, u32 field);
++void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
++				    u32 offset, u32 field,
++				    enum amvdec_timestamp_kind kind);
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_hevc.c

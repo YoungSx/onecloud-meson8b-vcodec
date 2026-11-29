@@ -107,7 +107,7 @@ static void atomic_inc(int *p){(*p)++;}
 static void amvdec_abort(struct amvdec_session *s){(void)s;aborted++;}
 static u32 esparser_get_offset(struct amvdec_session *s){(void)s;return 0x80;}
 static int prepare(struct amvdec_session *s,struct vb2_buffer *b,u32 offset){(void)s;assert(!imported||cpu_access);assert(offset==0x80);assert(amvdec_input_size(b)==16);amvdec_input_set_size(b,32);prepared++;return inspect_error;}
-static int amvdec_add_ts(struct amvdec_session *s,u64 ts,int tc,u32 offset,u32 flags){(void)s;(void)ts;(void)tc;(void)flags;assert(offset==0x80);return ts_result;}
+static int amvdec_add_ts(struct amvdec_session *s,struct vb2_v4l2_buffer *b,u32 offset){(void)s;(void)b;assert(offset==0x80);return ts_result;}
 static void amvdec_remove_ts(struct amvdec_session *s,u64 ts){(void)s;(void)ts;removed++;}
 static u32 vp9_update_header(struct amvdec_core *c,struct vb2_buffer *b){(void)c;return b->size;}
 static int esparser_pad_start_code(struct amvdec_core *c,struct vb2_buffer *b,u32 size){(void)c;(void)b;assert((!imported||cpu_access)&&size==32);return pad_result;}

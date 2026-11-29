@@ -28,6 +28,12 @@ struct amvdec_buffer {
 	u32 fw_idx;
 };
 
+enum amvdec_timestamp_kind {
+	AMVDEC_TS_UNSPECIFIED,
+	AMVDEC_TS_REFERENCE,
+	AMVDEC_TS_B_PICTURE,
+};
+
 /**
  * struct amvdec_timestamp - stores a src timestamp along with a VIFIFO offset
  *
@@ -36,6 +42,7 @@ struct amvdec_buffer {
  * @ts: timestamp from the VB2 buffer
  * @offset: offset in the VIFIFO where the associated packet was written
  * @flags: flags from the v4l2 buffer
+ * @kind: optional codec picture kind for timestamp matching
  * @used_count: times this timestamp was checked for a match with a dst buffer
  */
 struct amvdec_timestamp {
@@ -45,6 +52,7 @@ struct amvdec_timestamp {
 	u32 offset;
 	u32 flags;
 	u32 used_count;
+	enum amvdec_timestamp_kind kind;
 };
 
 struct amvdec_session;
@@ -86,6 +94,7 @@ struct amvdec_vb2_buffer {
 	struct vb2_v4l2_buffer vb;
 	struct list_head list;
 	bool eos;
+	enum amvdec_timestamp_kind timestamp_kind;
 };
 
 enum amvdec_pool_end {

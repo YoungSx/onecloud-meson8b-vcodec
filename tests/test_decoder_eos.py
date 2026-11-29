@@ -12,7 +12,7 @@ class DecoderEosTests(unittest.TestCase):
     def test_custom_drain_owns_last(self):
         source = (ROOT / "vdec/vdec_helpers.c").read_text()
         start = source.index("static void amvdec_mark_picture(")
-        end = source.index("/* Take the oldest queued timestamp;", start)
+        end = source.index("static void amvdec_consume_ts(", start)
         harness = r"""
 #include <assert.h>
 #include <stdbool.h>
