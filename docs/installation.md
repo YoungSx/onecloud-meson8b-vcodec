@@ -373,3 +373,26 @@ python3 scripts/compare-file-reads.py /usr/bin/containerd \
 在设备空闲、原服务已停且模块已卸载时使用新版
 `runtime-device.py load CHECKED_PACKAGE --temporary-overlay`；测试后用该加载器
 `unload`，核查清理结果，再启动原服务。此操作不安装自动加载或替换规范固件。
+
+### 临时测试后恢复已安装服务
+
+较新的工作机源码工具提供以下统一恢复入口，供测试退出处理和独立回退任务
+调用；旧安装包中的脚本未必已有此子命令，使用已校验的新工具副本：
+
+```sh
+flock -n /run/lock/meson8b-codec-restore.lock \
+  python3 scripts/runtime-device.py restore-autoload
+```
+
+先结束测试客户端，确保它们归还缓冲。命令检查原安装包、内核/板型、unit与
+包内副本且systemd实际加载的unit路径一致、无drop-in或待reload变更，再按
+encoder、decoder、GE2D、runtime顺序卸载，
+停止/reset-failed/启动原unit。最后检查enabled/active、实际模块与设备、
+`capture_ge2d=N`、`pool_bytes=0`及包清单仍一致，全部通过才返回0。每条外部
+命令有45秒超时；模块忙、服务命令失败/段错误/超时或设备未恢复都返回失败，
+不强卸载、不覆盖原固件，不由一次systemctl启动成功推断恢复完成。
+
+回退定时器须独立于SSH和主测试进程；测试退出处理与定时器使用同一flock锁。
+**恢复失败时保留定时器重试，不能在无条件finally/EXIT清理中撤销它。**
+这个入口只恢复编解码服务；原Docker/容器及业务页面仍须另行核对，全部通过
+后才能取消独立回退任务。主机故障回归不替代原设备上的实际回退/重启验收。
