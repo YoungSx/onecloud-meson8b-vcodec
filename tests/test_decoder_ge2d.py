@@ -31,7 +31,7 @@ typedef uint32_t u32;typedef uint64_t u64;typedef uint64_t dma_addr_t;typedef in
 #include "ge2d-layout.h"
 #include "../vdec/capture-geometry.h"
 struct meson8b_ge2d_api {int (*convert)(void *,const struct meson8b_ge2d_image *,const struct meson8b_ge2d_image *,const struct meson8b_ge2d_crop *);};
-struct core {void *dev,*ge2d_dev;const struct meson8b_ge2d_api *ge2d_api;u64 ge2d_frames,converted_frames,convert_ns,pool_bytes;};
+struct core {void *dev,*ge2d_dev;const struct meson8b_ge2d_api *ge2d_api;u64 ge2d_frames,ge2d_direct_frames,capture_copy_ns,converted_frames,convert_ns,pool_bytes;};
 struct format {u32 pixfmt;};
 struct amvdec_geometry {u32 width,height,reference_width,reference_height,crop_left,crop_top;};
 struct amvdec_shadow {dma_addr_t paddr;u32 luma,size,width,height,stride;void *vaddr,*cached;};
@@ -39,7 +39,9 @@ struct amvdec_pad_cleared {struct dma_buf *dbuf;dma_addr_t dma;unsigned long siz
 struct amvdec_session {struct meson_capture_geometry capture;struct core *core;struct format *fmt_out;struct {struct amvdec_shadow capture_stage;struct amvdec_pad_cleared pad_cleared[32][2];} pool;};
 struct dma_resv {long result;unsigned waits;bool write;};
 struct dma_buf {struct dma_resv *resv;};
-struct vb2_buffer {u32 index,num_planes,memory;struct {u32 data_offset,size;struct dma_buf *dbuf;void *vaddr;dma_addr_t dma;} planes[2];};
+struct mem_ops {int unused;};static const struct mem_ops vb2_dma_contig_memops={1},cached_memops={2};
+struct vb2_queue {const struct mem_ops *mem_ops;};
+struct vb2_buffer {struct vb2_queue *vb2_queue;u32 index,num_planes,memory;struct {u32 data_offset,size;struct dma_buf *dbuf;void *vaddr;dma_addr_t dma;} planes[2];};
 static int gpu_calls,cpu_calls,begin_calls,end_calls,conversion_error,begin_error,end_error;
 static int begin_once_error,cpu_error;static unsigned cpu_access,vmaps,resv_waits,sync_calls;
 static void *begin_failure,*end_failure;
@@ -57,7 +59,7 @@ static void dma_sync_single_for_cpu(void *d,dma_addr_t addr,size_t size,int dir)
 }
 static void *vb2_plane_vaddr(struct vb2_buffer *b,unsigned i){assert(i<b->num_planes&&(!b->planes[i].dbuf||cpu_access));vmaps++;return b->planes[i].vaddr;}
 static u32 vb2_plane_size(struct vb2_buffer *b,unsigned i){assert(i<b->num_planes);return b->planes[i].size;}
-static dma_addr_t vb2_dma_contig_plane_dma_addr(struct vb2_buffer *b,unsigned i){assert(i<b->num_planes);assert(b->memory==V4L2_MEMORY_DMABUF);return b->planes[i].dma;}
+static dma_addr_t vb2_dma_contig_plane_dma_addr(struct vb2_buffer *b,unsigned i){assert(i<b->num_planes);assert(b->memory==V4L2_MEMORY_DMABUF||b->vb2_queue->mem_ops==&vb2_dma_contig_memops);return b->planes[i].dma;}
 static int dma_buf_begin_cpu_access(struct dma_buf *d,int direction){
  assert(!direction);begin_calls++;
  if(!begin_failure||begin_failure==d){if(begin_error)return begin_error;if(begin_once_error){int ret=begin_once_error;begin_once_error=0;return ret;}}
@@ -67,7 +69,7 @@ static int dma_buf_end_cpu_access(struct dma_buf *d,int direction){
  assert(!direction&&cpu_access);end_calls++;cpu_access--;
  if(!end_failure||end_failure==d){int ret=end_error;end_error=0;return ret;}return 0;
 }
-static ktime_t ktime_get(void){return 100;}
+static ktime_t ktime_get(void){static ktime_t tick;return tick+=100;}
 static ktime_t ktime_sub(ktime_t a,ktime_t b){return a-b;}
 static u64 ktime_to_ns(ktime_t t){return t;}
 static int amvdec_meson8b_convert(struct amvdec_session *s,const struct amvdec_geometry *g,const struct amvdec_shadow *sh,struct vb2_buffer *b){
@@ -101,7 +103,8 @@ int main(void){
  struct amvdec_geometry g={34,16,64,32,2,4};struct amvdec_shadow sh={.paddr=0x100000,.luma=2048,.size=3072,.vaddr=&api};
  struct dma_resv resv[2]={{.result=1},{.result=1}};
  struct dma_buf dbuf[2]={{&resv[0]},{&resv[1]}};
- struct vb2_buffer b={.num_planes=2,.memory=V4L2_MEMORY_DMABUF,.planes={{.size=1024,.vaddr=y,.dma=0x200000},
+ struct vb2_queue queue={&cached_memops};
+ struct vb2_buffer b={.vb2_queue=&queue,.num_planes=2,.memory=V4L2_MEMORY_DMABUF,.planes={{.size=1024,.vaddr=y,.dma=0x200000},
  {.size=512,.vaddr=uv,.dma=0x300000}}};
  memset(y,0xa5,sizeof(y));memset(uv,0xa5,sizeof(uv));
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&gpu_calls==1&&!cpu_calls&&c.ge2d_frames==1);
@@ -119,9 +122,11 @@ int main(void){
  c.ge2d_dev=&api;f.pixfmt=2;b.memory=1;b.planes[0].dbuf=b.planes[1].dbuf=NULL;
  begin_error=0;conversion_error=0;staged=true;
  for(unsigned frame=0;frame<3;frame++){
+  u64 direct_before=c.ge2d_direct_frames,copy_before=c.capture_copy_ns;
   memset(y,0xa5,sizeof(y));memset(uv,0xa5,sizeof(uv));
   assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b));
   assert(allocations==1&&!releases&&c.pool_bytes==1536&&sync_calls==frame+1);
+  assert(c.ge2d_direct_frames==direct_before&&c.capture_copy_ns==copy_before+100);
   for(unsigned p=0;p<2;p++)for(unsigned row=0;row<(p?8u:16u);row++)for(unsigned x=0;x<64;x++)
    assert((p?uv:y)[row*64+x]==(x<34?0x37+p:0));
  }
@@ -254,6 +259,31 @@ int main(void){
  cpu_error=0;
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==calls+2&&!cpu_access);
  assert(c.converted_frames==converted+1&&gpu_calls==old_gpu+2);
+ /* Contiguous MMAP is the GE2D destination itself, with no staging copy. */
+ b.memory=1;queue.mem_ops=&vb2_dma_contig_memops;
+ b.planes[0].dbuf=b.planes[1].dbuf=NULL;
+ b.planes[0].vaddr=y;b.planes[1].vaddr=uv;
+ conversion_error=0;allocation_error=-ENOMEM;
+ memset(s.pool.pad_cleared,0,sizeof(s.pool.pad_cleared));
+ memset(y,0xa5,sizeof(y));memset(uv,0xa5,sizeof(uv));
+ unsigned old_allocations=allocations;old_vmaps=vmaps;old_waits=resv_waits;
+ u64 direct_before=c.ge2d_direct_frames,copy_before=c.capture_copy_ns;
+ old_begin=begin_calls;old_end=end_calls;calls=cpu_calls;
+ assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b));
+ assert(allocations==old_allocations&&cpu_calls==calls&&vmaps==old_vmaps+2);
+ assert(y[0]==0xa5&&y[33]==0xa5&&y[34]==0&&uv[34]==0);
+ b.planes[0].vaddr=b.planes[1].vaddr=NULL;
+ assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b));
+ assert(vmaps==old_vmaps+2&&allocations==old_allocations&&cpu_calls==calls);
+ assert(resv_waits==old_waits&&begin_calls==old_begin&&end_calls==old_end);
+ assert(c.ge2d_direct_frames==direct_before+2&&c.capture_copy_ns==copy_before);
+ /* A failed scaled command invalidates both planes before ERROR returns. */
+ meson_capture_configure(&s.capture,34,16,18,8,true);
+ expected_width=18;expected_height=8;
+ b.planes[0].vaddr=y;b.planes[1].vaddr=uv;conversion_error=-ETIMEDOUT;
+ assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ETIMEDOUT&&cpu_calls==calls);
+ assert(!s.pool.pad_cleared[0][0].dma&&!s.pool.pad_cleared[0][1].dma);
+ assert(c.ge2d_direct_frames==direct_before+2&&c.capture_copy_ns==copy_before);
  return 0;
 }
 '''

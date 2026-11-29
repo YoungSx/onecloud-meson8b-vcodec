@@ -284,8 +284,7 @@ static bool amvdec_pad_is_cleared(struct amvdec_session *sess,
 {
 	const struct amvdec_pad_cleared *entry;
 
-	if (!vb->planes[plane].dbuf ||
-	    vb->index >= ARRAY_SIZE(sess->pool.pad_cleared))
+	if (vb->index >= ARRAY_SIZE(sess->pool.pad_cleared))
 		return false;
 	entry = &sess->pool.pad_cleared[vb->index][plane];
 	return entry->dbuf == vb->planes[plane].dbuf && entry->dma == dma &&
@@ -306,7 +305,7 @@ static void amvdec_mark_pad_cleared(struct amvdec_session *sess,
 	for (i = 0; i < 2; i++) {
 		struct amvdec_pad_cleared *entry = &sess->pool.pad_cleared[vb->index][i];
 
-		if (!padded[i] || !vb->planes[i].dbuf) {
+		if (!padded[i]) {
 			memset(entry, 0, sizeof(*entry));
 			continue;
 		}
@@ -326,7 +325,8 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 {
 	struct amvdec_core *core = sess->core;
 	struct amvdec_shadow *stage = &sess->pool.capture_stage;
-	bool imported = vb->memory == V4L2_MEMORY_DMABUF;
+	bool direct = vb->memory == V4L2_MEMORY_DMABUF ||
+		      vb->vb2_queue->mem_ops == &vb2_dma_contig_memops;
 	struct meson_capture_size capture = meson_capture_resolve(&sess->capture,
 							 geo->width, geo->height);
 	struct meson_capture_size compose = meson_compose_resolve(&sess->capture,
@@ -375,7 +375,7 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 			return -EINVAL;
 	}
 	/* Delivery holds delivery_lock, so one DMA destination serves every MMAP. */
-	if (!imported && stage->luma != luma) {
+	if (!direct && stage->luma != luma) {
 		if (stage->vaddr) {
 			core->pool_bytes -= stage->size;
 			amvdec_shadow_free(sess, stage);
@@ -385,7 +385,7 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 			goto fallback;
 		core->pool_bytes += stage->size;
 	}
-	if (!imported &&
+	if (!direct &&
 	    (stage->width != output.width || stage->height != output.height ||
 	     stage->stride != output.stride)) {
 		memset(stage->vaddr, 0, stage->size);
@@ -398,7 +398,7 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 		u32 payload = luma / (i ? 2 : 1);
 		bool pad = output.width < output.stride || payload > output.stride * rows;
 
-		if (imported) {
+		if (direct) {
 			dma_addr_t dma = vb2_dma_contig_plane_dma_addr(vb, i);
 
 			padded[i] = pad;
@@ -436,15 +436,18 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 	}
 	ret = core->ge2d_api->convert(core->ge2d_dev, &input, &output, &crop);
 	if (ret) {
-		if (imported && vb->index < ARRAY_SIZE(sess->pool.pad_cleared))
+		if (direct && vb->index < ARRAY_SIZE(sess->pool.pad_cleared))
 			memset(sess->pool.pad_cleared[vb->index], 0,
 			       sizeof(sess->pool.pad_cleared[vb->index]));
 		goto fallback;
 	}
-	if (imported)
+	if (direct)
 		amvdec_mark_pad_cleared(sess, vb, dma_addr, luma, &output, padded);
 	core->ge2d_frames++;
-	if (!imported) {
+	if (direct) {
+		core->ge2d_direct_frames++;
+	} else {
+		ktime_t copy_start = ktime_get();
 		const void *src = stage->vaddr;
 
 		if (stage->cached) {
@@ -454,6 +457,7 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 		}
 		memcpy(dst[0], src, luma);
 		memcpy(dst[1], src + luma, luma / 2);
+		core->capture_copy_ns += ktime_to_ns(ktime_sub(ktime_get(), copy_start));
 	}
 	return 0;
 

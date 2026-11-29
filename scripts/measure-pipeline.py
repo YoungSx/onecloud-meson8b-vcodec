@@ -17,7 +17,8 @@ import threading
 import time
 
 COUNTERS = {
-    "decoder": ("converted_frames", "convert_ns", "cropped_frames", "ge2d_frames"),
+    "decoder": ("converted_frames", "convert_ns", "cropped_frames", "ge2d_frames",
+                "ge2d_direct_frames", "capture_copy_ns"),
     "encoder": ("copied_frames", "copy_ns", "direct_frames"),
 }
 

@@ -79,7 +79,7 @@ int main(void){struct device consumer={0};
 struct device {void *of_node;};
 struct meson8b_ge2d_api {struct device *(*get)(struct device *);void (*put)(struct device *);};
 struct amvdec_core {struct device *dev,*ge2d_dev;const struct meson8b_ge2d_api *ge2d_api;};
-static bool capture_ge2d,property,present;
+static bool capture_ge2d,capture_contiguous,property,present;
 static int symbols,devices,get_error,action_error;
 static void (*action)(void *);static void *action_data;
 #define ERR_PTR(n) ((void *)(intptr_t)(n))
@@ -98,6 +98,8 @@ static int devm_add_action_or_reset(struct device *d,void (*fn)(void *),void *da
 ''' + body + r'''
 int main(void){struct device consumer={0};struct amvdec_core c={.dev=&consumer};
  assert(!vdec_acquire_ge2d(&c)&&!symbols&&!devices);
+ capture_contiguous=true;assert(vdec_acquire_ge2d(&c)==-EINVAL&&!symbols&&!devices);
+ capture_contiguous=false;
  capture_ge2d=true;assert(vdec_acquire_ge2d(&c)==-ENODEV&&!symbols);
  property=true;assert(vdec_acquire_ge2d(&c)==-EPROBE_DEFER&&!symbols);
  present=true;get_error=-EPROBE_DEFER;assert(vdec_acquire_ge2d(&c)==-EPROBE_DEFER&&!symbols&&!devices&&!c.ge2d_api);

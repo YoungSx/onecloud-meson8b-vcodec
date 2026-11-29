@@ -33,7 +33,11 @@
 
 static bool capture_ge2d;
 module_param(capture_ge2d, bool, 0444);
-MODULE_PARM_DESC(capture_ge2d, "Use explicitly linked GE2D and contiguous CAPTURE buffers");
+MODULE_PARM_DESC(capture_ge2d, "Use explicitly linked GE2D for CAPTURE conversion");
+
+static bool capture_contiguous;
+module_param(capture_contiguous, bool, 0444);
+MODULE_PARM_DESC(capture_contiguous, "Use contiguous MMAP CAPTURE (requires capture_ge2d)");
 
 static void vdec_release_ge2d(void *data)
 {
@@ -48,6 +52,8 @@ static int vdec_acquire_ge2d(struct amvdec_core *core)
 	typeof(&meson8b_ge2d_get_api) get_api;
 	int ret;
 
+	if (capture_contiguous && !capture_ge2d)
+		return -EINVAL;
 	if (!capture_ge2d)
 		return 0;
 	if (!of_find_property(core->dev->of_node, "amlogic,ge2d", NULL))
@@ -728,6 +734,17 @@ static void vdec_vb2_buf_finish(struct vb2_buffer *vb)
 	}
 }
 
+static void vdec_vb2_buf_cleanup(struct vb2_buffer *vb)
+{
+	struct amvdec_session *sess = vb2_get_drv_priv(vb->vb2_queue);
+
+	/* A new allocation/import at the same index must clear its own padding. */
+	if (V4L2_TYPE_IS_CAPTURE(vb->type) &&
+	    vb->index < ARRAY_SIZE(sess->pool.pad_cleared))
+		memset(sess->pool.pad_cleared[vb->index], 0,
+		       sizeof(sess->pool.pad_cleared[vb->index]));
+}
+
 static const struct vb2_ops vdec_vb2_ops = {
 	.queue_setup = vdec_queue_setup,
 	.start_streaming = vdec_start_streaming,
@@ -735,6 +752,7 @@ static const struct vb2_ops vdec_vb2_ops = {
 	.buf_queue = vdec_vb2_buf_queue,
 	.buf_prepare = vdec_vb2_buf_prepare,
 	.buf_finish = vdec_vb2_buf_finish,
+	.buf_cleanup = vdec_vb2_buf_cleanup,
 	.wait_prepare = vb2_ops_wait_prepare,
 	.wait_finish = vb2_ops_wait_finish,
 };
@@ -1458,10 +1476,12 @@ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 	dst_vq->ops = &vdec_vb2_ops;
 	dst_vq->mem_ops = &vb2_dma_contig_memops;
 	if (sess->core->platform->revision == VDEC_REVISION_MESON8B) {
-		dst_vq->mem_ops = sess->core->ge2d_dev ?
-			&amvdec_capture_memops : &vb2_vmalloc_memops;
-		if (!sess->core->ge2d_dev)
+		if (!sess->core->ge2d_dev) {
+			dst_vq->mem_ops = &vb2_vmalloc_memops;
 			dst_vq->io_modes = VB2_MMAP;
+		} else if (!capture_contiguous) {
+			dst_vq->mem_ops = &amvdec_capture_memops;
+		}
 	}
 	dst_vq->drv_priv = sess;
 	dst_vq->buf_struct_size = sizeof(struct amvdec_vb2_buffer);
@@ -1801,6 +1821,10 @@ static int vdec_probe(struct platform_device *pdev)
 	debugfs_create_u64("convert_ns", 0444, core->debugfs,
 			   &core->convert_ns);
 	debugfs_create_u64("ge2d_frames", 0444, core->debugfs, &core->ge2d_frames);
+	debugfs_create_u64("ge2d_direct_frames", 0444, core->debugfs,
+			   &core->ge2d_direct_frames);
+	debugfs_create_u64("capture_copy_ns", 0444, core->debugfs,
+			   &core->capture_copy_ns);
 	debugfs_create_u32("pool_slots", 0444, core->debugfs,
 			   &core->pool_slots);
 	debugfs_create_u64("pool_bytes", 0444, core->debugfs,

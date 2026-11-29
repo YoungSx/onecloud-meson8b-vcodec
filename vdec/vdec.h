@@ -102,9 +102,9 @@ enum amvdec_pool_end {
  * struct amvdec_frame_pool - Meson8b pictures in firmware byte order
  *
  * The canvases point at these slots, not at the CAPTURE buffers: a picture
- * is converted into the next CAPTURE buffer userspace queues, so the CMA the
- * decoder needs depends on the stream, not on how many buffers userspace
- * allocates.
+ * is converted into the next CAPTURE buffer userspace queues. Firmware pool
+ * CMA depends on the stream; contiguous CAPTURE allocations/imports add their
+ * own memory on top, according to the buffers userspace requests.
  *
  * @lock: protects the members below
  * @state: slot ownership and delivery order
@@ -193,6 +193,7 @@ struct amvdec_core {
 	struct dentry *debugfs;
 	u64 converted_frames, cropped_frames, convert_ns;
 	u64 ge2d_frames;
+	u64 ge2d_direct_frames, capture_copy_ns;
 	/* Meson8b frame pool of the current session: slots and their bytes */
 	u32 pool_slots;
 	u64 pool_bytes;

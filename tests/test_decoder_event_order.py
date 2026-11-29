@@ -12,7 +12,7 @@ class EventOrderTests(unittest.TestCase):
         b = p.index("\n/* Convert waiting pictures", a)
         s = (ROOT / "vdec/vdec.c").read_text()
         c = s.index("static void vdec_vb2_buf_finish(")
-        d = s.index("\nstatic const struct vb2_ops", c)
+        d = s.index("\nstatic void vdec_vb2_buf_cleanup(", c)
         code = (
             r"""
 #include <assert.h>

@@ -130,7 +130,10 @@ class PipelineMeasurementTests(unittest.TestCase):
             root = Path(directory)
             (root / "meson-vdec").mkdir()
             (root / "meson-vdec/convert_ns").write_text("17000\n")
-            self.assertEqual(measure.counters(root), {"decoder.convert_ns": 17000})
+            (root / "meson-vdec/ge2d_direct_frames").write_text("12\n")
+            (root / "meson-vdec/capture_copy_ns").write_text("700\n")
+            self.assertEqual(measure.counters(root), {"decoder.convert_ns": 17000,
+                             "decoder.ge2d_direct_frames": 12, "decoder.capture_copy_ns": 700})
 
     def test_successful_exit_still_rejects_short_or_wrong_content(self):
         rows = "0, 0, 0, 1, 100, abc\n0, 1, 1, 1, 100, def\n"

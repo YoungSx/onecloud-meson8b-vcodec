@@ -14,7 +14,7 @@ class CaptureBoundaryErrorTests(unittest.TestCase):
                            capture.index('/* The picture in @slot is finished;')]
         vdec = (ROOT / 'vdec/vdec.c').read_text()
         finish = vdec[vdec.index('static void vdec_vb2_buf_finish('):
-                      vdec.index('static const struct vb2_ops')]
+                      vdec.index('static void vdec_vb2_buf_cleanup(')]
         code = r'''
 #include <assert.h>
 #include <stdbool.h>
