@@ -1,13 +1,28 @@
 # 后续开发
 
-2026-11-26 按源码、部署记录与原 issue 关闭条件核对后的任务索引。
-当前在役为 v0.5.0，默认 NEON、GE2D 关闭，已部署单平面 NV12 直接读取；
-补齐GE2D首样本重复计数，独立decoder缩放272幅、真实共享转码244幅内容
-通过，包含原失败854→320及尺寸切换。此前600幅精确解码、185幅编码
-及小尺寸AAC/HLS按对应二进制记录，不代表完整厂商追平或1.3×吞吐已完成。
+2026-11-29 核对 GitHub 的 23 个开放 issue。当前在役为 v0.6.2，默认 NEON。
+可选 GE2D 共享转码已通过 1080p→640×360 的 H.264 与 HEVC 各 1800 帧，
+墙钟分别为 45.92 和 49.20 秒。全局 `CmaFree` 曾采样至 0 KiB。
+详见[长片和 CMA 验收](docs/validation-records.md#11-29-v062-共享转码与-cma)。
 能力、精确部署来源和版本结论分别见[能力与限制](docs/validation.md)、
 [部署快照](docs/rollout-status.md)及[验证记录](docs/validation-records.md)。
-下表是本次核对快照，后续状态以链接的 issue 为准。
+## 编号开发阶段
+
+| 阶段 | 开发内容与验收终点 | Issue |
+| --- | --- | --- |
+| 1. 共享转码与故障恢复 | 先覆盖 CMA 紧张时的分配失败、资源归还、同一会话重试和重开。扩充裁剪、比例、长片动态切换与 GE2D 超时恢复矩阵。核对完整帧数、PTS、逐帧画质和 DMA-BUF 生命周期。 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)、[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)、[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) |
+| 2. 原版应用全链与交付 | 用官方 FFmpeg 和 OpenList 原命令验证 1080p 视频＋AAC/HLS，完整处理 60 秒素材并达到 1.3× 实时。补标准缩放接入、镜像自动构建和播放、跳转、取消、错误回归。 | [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)、[#12](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/12)、[#13](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/13) |
+| 3. 已支持格式与码控 | 逐帧复核 MPEG-4 尾帧和 B-VOP resync 像素损坏，扩展 VC-1 隔行、HD 与 WMV3 simple/main 素材。测低码率可达范围，依据 S805 固件协议评估严格 CBR。 | [#9](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/9)、[#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10)、[#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11)、[#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)、[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
+| 4. 可靠性与版本恢复 | 继续并行采集 LAN/Tailnet 失联和瞬时读异常的独立证据，复核 H.264 299/300 与 IRQ/EOS 的因果。具备现场救援条件后演练冷启动、异常重启及 v0.4.0 整包降级。 | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4)、[#5](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/5)、[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)、[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
+| 5. 原厂对照与解码移植 | 建立同机同输入的原厂基线。核对 AVS JiZhun、RV8/9、MVC、DivX 3.11 的同芯片固件协议与标准接口，逐项验证可用格式和失败恢复。 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33)、[#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18)、[#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)、[#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28)、[#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) |
+| 6. 高级编解码协议 | 确认 H.264 B 帧、CABAC、Main/High 编码，HEVC 长期参考帧，以及 HCODEC 逐 slice 交付的可行范围。可用路径须有同芯片协议、标准接口和实机回归。 | [#20](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/20)、[#21](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/21)、[#22](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/22) |
+
+可独立交付的增量按开发、主机和实机验收、提交推送、发版、部署、业务复查的
+顺序执行。研究与取证结果按原 issue 的验收条件更新。设备侧暂缺的条件记入对应
+issue，同阶段的主机开发、回归和可独立验收任务继续推进。发布要求见
+[CI 与发版流程](docs/release.md)。
+
+以下保留早期验收依据。
 
 ## 首先推进的功能主线
 

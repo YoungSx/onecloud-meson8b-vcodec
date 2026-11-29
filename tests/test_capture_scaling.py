@@ -187,7 +187,10 @@ struct amvdec_session {struct amvdec_core *core;const struct amvdec_format *fmt_
  struct {u32 numerator,denominator;} pixelaspect;struct meson_capture_geometry capture;
  int esparser_queued_bufs,ctrl_min_buf_capture,esparser_queue_work;bool stop_requested;};
 static struct amvdec_session *vb2_get_drv_priv(struct vb2_queue *q){(void)q;extern struct amvdec_session session;return &session;}
-static void *dma_alloc_coherent(void *d,u32 sz,dma_addr_t *p,int g){(void)d;(void)sz;(void)g;static char v; *p=0x100000;return &v;}
+static bool fail_vififo;
+static unsigned src_ready, dst_ready, returned;
+static struct vb2_v4l2_buffer buf;
+static void *dma_alloc_coherent(void *d,u32 sz,dma_addr_t *p,int g){(void)d;(void)sz;(void)g;static char v; if(fail_vififo)return NULL;*p=0x100000;return &v;}
 static void dma_free_coherent(void *d,u32 sz,void *v,dma_addr_t p){(void)d;(void)sz;(void)v;(void)p;}
 static void kfree(const void *p){(void)p;}
 static void atomic_set(int *p,int v){*p=v;}
@@ -201,9 +204,9 @@ static void *kthread_run(void *fn,void *d,const char *n){(void)fn;(void)d;(void)
 static int vdec_recycle_thread(void *d){(void)d;return 0;}
 static void schedule_work(int *w){(void)w;}
 static bool vdec_capture_queue_fits(struct amvdec_session *s,struct vb2_queue *q){(void)s;(void)q;return false;}
-static struct vb2_v4l2_buffer *v4l2_m2m_src_buf_remove(void *m){(void)m;return NULL;}
-static struct vb2_v4l2_buffer *v4l2_m2m_dst_buf_remove(void *m){(void)m;return NULL;}
-static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,int st){(void)b;(void)st;}
+static struct vb2_v4l2_buffer *v4l2_m2m_src_buf_remove(void *m){(void)m;if(!src_ready)return NULL;src_ready--;return &buf;}
+static struct vb2_v4l2_buffer *v4l2_m2m_dst_buf_remove(void *m){(void)m;if(!dst_ready)return NULL;dst_ready--;return &buf;}
+static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,int st){assert(b==&buf&&st==VB2_BUF_STATE_QUEUED);returned++;}
 static struct platform plat={.revision=VDEC_REVISION_MESON8B};
 static struct amvdec_codec_ops ops={0};
 static struct amvdec_format fmt={.flags=V4L2_FMT_FLAG_DYN_RESOLUTION,.codec_ops=&ops};
@@ -214,7 +217,19 @@ int main(void){
  session=(struct amvdec_session){.core=&core,.fmt_out=&fmt,.status=STATUS_STOPPED,.dpb_size=5,
   .capture={.source_width=1920,.source_height=1080,.width=1280,.height=720}};
  struct vb2_queue out={.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE};
+ struct vb2_queue cap={.type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE};
+ dst_ready=2;
+ assert(!vdec_start_streaming_locked(&cap,2));
+ src_ready=1;
+ fail_vififo=true;
+ assert(vdec_start_streaming_locked(&out,1)==-ENOMEM);
+ assert(!src_ready && dst_ready==2 && returned==1);
+ assert(!session.streamon_out && session.streamon_cap);
+ assert(session.status==STATUS_STOPPED && !core.cur_sess);
+ src_ready=1; /* vb2 passes the triggering queue back to the driver on retry. */
+ fail_vififo=false;
  assert(!vdec_start_streaming_locked(&out,1));
+ assert(src_ready==1 && dst_ready==2 && returned==1);
  assert(session.status==STATUS_INIT&&!session.dpb_size);
  assert(!session.capture.source_width&&!session.capture.source_height&&!session.capture.width&&!session.capture.height);
  struct meson_capture_size resolved=meson_capture_resolve(&session.capture,1920,1080);

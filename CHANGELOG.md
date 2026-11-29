@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.3 — 2026-11-29
+
+- Preserve buffers on the running V4L2 queue when the peer queue fails
+  to start, so an OUTPUT allocation failure can be retried on the same fd.
+
 ## v0.6.2 — 2026-11-29
 
 - Let the native validation client select one to four compressed OUTPUT
