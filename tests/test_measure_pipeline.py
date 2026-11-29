@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -13,6 +14,53 @@ spec.loader.exec_module(measure)
 
 
 class PipelineMeasurementTests(unittest.TestCase):
+    def test_quality_requires_every_frame_and_plane(self):
+        good = "n:1 psnr_y:45.2 psnr_u:42.1 psnr_v:inf\n"
+        for rows, error in ((good * 0, "0 of 1"),
+                            (good.replace("42.1", "29.9"), "plane u"),
+                            (good.replace("42.1", "30.0"), "plane u"),
+                            (good.replace("45.2", "nan"), "plane y"),
+                            (good.replace("n:1", "n:2"), "nonsequential"),
+                            (good, None)):
+            with self.subTest(rows=rows), tempfile.TemporaryDirectory() as directory:
+                reference = Path(directory) / "reference"
+                reference.write_bytes(b"fixed input")
+
+                def compare(command, **kwargs):
+                    (Path(kwargs["cwd"]) / "psnr.log").write_text(rows)
+                    self.assertIn("-xerror", command)
+                    self.assertIn("-filter_complex_threads", command)
+                    return subprocess.CompletedProcess(command, 0, "", "")
+
+                with mock.patch.object(measure, "verify") as complete, \
+                        mock.patch.object(measure.subprocess, "run", side_effect=compare):
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
+                            measure.verify_quality(Path("output"), reference, "ffmpeg", 1, 30, 3)
+                    else:
+                        result = measure.verify_quality(Path("output"), reference, "ffmpeg", 1, 30, 3)
+                        self.assertEqual(result["minimum_plane_psnr_db"],
+                                         {"y": 45.2, "u": 42.1, "v": "inf"})
+                    complete.assert_called_once_with(reference, "ffmpeg", 1, None, 3)
+
+    def test_complete_content_below_speed_target_fails_acceptance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "result.json"
+            output = Path(directory) / "output"
+            argv = ["measure", "--stage", "full", "--report", str(report),
+                    "--output", str(output), "--frames", "1800", "--media-seconds", "60",
+                    "--minimum-speed", "1.3", "--", "command"]
+            with mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(measure, "measure", return_value={"returncode": 0,
+                                      "wall_seconds": 60}), \
+                    mock.patch.object(measure, "verify", return_value={"frames": 1800}):
+                self.assertTrue(measure.main())
+            result = json.loads(report.read_text())
+            self.assertTrue(result["content_passed"])
+            self.assertFalse(result["performance_passed"])
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["speed"], 1)
+
     @staticmethod
     def timeline():
         return {"streams": [

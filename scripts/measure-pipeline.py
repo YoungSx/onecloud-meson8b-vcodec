@@ -12,6 +12,7 @@ import math
 from pathlib import Path
 import resource
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -155,6 +156,41 @@ def verify_av(output, ffprobe, audio_seconds, tolerance, timeout):
     return av_timeline(json.loads(result.stdout), audio_seconds, tolerance)
 
 
+def verify_quality(output, reference, ffmpeg, expected_frames, minimum, timeout):
+    # A complete reference prevents framesync from masking a missing tail.
+    verify(reference, ffmpeg, expected_frames, None, timeout)
+    with tempfile.TemporaryDirectory() as directory:
+        result = subprocess.run(
+            [ffmpeg, "-nostdin", "-v", "error", "-xerror", "-filter_complex_threads", "1",
+             "-i", str(output.resolve()), "-i", str(reference.resolve()),
+             "-filter_complex", "[0:v:0]settb=1/1,setpts=N,format=yuv420p[a];"
+             "[1:v:0]settb=1/1,setpts=N,format=yuv420p[b];"
+             "[a][b]psnr=stats_file=psnr.log:shortest=1:repeatlast=0[score]",
+             "-map", "[score]", "-an", "-fps_mode", "passthrough", "-f", "null", "-"],
+            cwd=directory, capture_output=True, text=True, timeout=timeout,
+        )
+        if result.returncode or result.stderr.strip():
+            raise ValueError("quality software decode failed: " + result.stderr[-2000:])
+        rows = (Path(directory) / "psnr.log").read_text().splitlines()
+    if len(rows) != expected_frames:
+        raise ValueError(f"quality compared {len(rows)} of {expected_frames} frames")
+    minima = {plane: math.inf for plane in ("y", "u", "v")}
+    for index, row in enumerate(rows, 1):
+        fields = dict(field.split(":", 1) for field in row.split())
+        if int(fields["n"]) != index:
+            raise ValueError("nonsequential quality comparison")
+        for plane in minima:
+            value = float(fields["psnr_" + plane])
+            if math.isnan(value) or value <= minimum:
+                raise ValueError(f"frame {index} plane {plane} PSNR {value} "
+                                 f"does not exceed {minimum} dB")
+            minima[plane] = min(minima[plane], value)
+    return {"video_quality_checked": True, "quality_frames": len(rows),
+            "minimum_plane_psnr_db": {p: v if math.isfinite(v) else "inf"
+                                      for p, v in minima.items()},
+            "required_plane_psnr_db": minimum, "quality_reference_sha256": digest(reference)}
+
+
 def measure(command, timeout, debugfs, log):
     before = counters(debugfs)
     minimum = memory()
@@ -205,6 +241,12 @@ def main():
     parser.add_argument("--frames", type=int, required=True)
     parser.add_argument("--media-seconds", type=float, required=True)
     parser.add_argument("--reference", type=Path)
+    parser.add_argument("--video-reference", type=Path,
+                        help="software-decodable reference for per-frame Y/U/V PSNR")
+    parser.add_argument("--minimum-plane-psnr", type=float, default=30,
+                        help="every frame and plane must exceed this PSNR (default: 30 dB)")
+    parser.add_argument("--minimum-speed", type=float,
+                        help="fail acceptance below this media/wall speed, after content checks")
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--ffprobe", default="ffprobe")
     parser.add_argument("--audio-seconds", type=float,
@@ -224,10 +266,15 @@ def main():
             (args.audio_seconds is not None and
              (not math.isfinite(args.audio_seconds) or args.audio_seconds <= 0))):
         parser.error("audio duration must be positive and timeline tolerance nonnegative")
+    if (not math.isfinite(args.minimum_plane_psnr) or args.minimum_plane_psnr < 0 or
+            (args.minimum_speed is not None and
+             (not math.isfinite(args.minimum_speed) or args.minimum_speed <= 0))):
+        parser.error("PSNR must be nonnegative and speed must be positive")
     if args.output.exists():
         parser.error("output must be a new file, to exclude a stale successful result")
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    report = {"stage": args.stage, "status": "failed", "audio_timeline_checked": False}
+    report = {"stage": args.stage, "status": "failed", "audio_timeline_checked": False,
+              "video_quality_checked": False, "content_passed": False}
     try:
         report.update(measure(command, args.timeout, args.debugfs,
                               args.report.with_suffix(".log")))
@@ -238,7 +285,16 @@ def main():
         if args.audio_seconds is not None:
             report.update(verify_av(args.output, args.ffprobe, args.audio_seconds,
                                     args.timeline_tolerance, args.timeout))
+        if args.video_reference is not None:
+            report.update(verify_quality(args.output, args.video_reference, args.ffmpeg,
+                                         args.frames, args.minimum_plane_psnr, args.timeout))
+        report["content_passed"] = True
         report["speed"] = args.media_seconds / report["wall_seconds"]
+        if args.minimum_speed is not None:
+            report["required_speed"] = args.minimum_speed
+            report["performance_passed"] = report["speed"] >= args.minimum_speed
+            if not report["performance_passed"]:
+                raise ValueError(f"speed {report['speed']:.3f} is below {args.minimum_speed}")
         report["status"] = "passed"
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         report["error"] = str(error)
