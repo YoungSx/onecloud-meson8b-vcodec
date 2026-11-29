@@ -856,6 +856,19 @@ static void vdec_effective_source(const struct amvdec_session *sess,
 	}
 }
 
+static u32 vdec_min_width(u32 pixfmt)
+{
+	switch (pixfmt) {
+	case V4L2_PIX_FMT_H263:
+	case V4L2_PIX_FMT_JPEG:
+		return 32;
+	case V4L2_PIX_FMT_VC1_ANNEX_G:
+		return 176;
+	default:
+		return 256;
+	}
+}
+
 static const struct amvdec_format *
 vdec_try_fmt_common(struct amvdec_session *sess, u32 size,
 		    struct v4l2_format *f)
@@ -900,8 +913,7 @@ vdec_try_fmt_common(struct amvdec_session *sess, u32 size,
 	}
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
-		u32 min_w = (fmt_out->pixfmt == V4L2_PIX_FMT_H263 ||
-			     fmt_out->pixfmt == V4L2_PIX_FMT_JPEG) ? 32u : 256u;
+		u32 min_w = vdec_min_width(fmt_out->pixfmt);
 		u32 min_h = (fmt_out->pixfmt == V4L2_PIX_FMT_H263 ||
 			     fmt_out->pixfmt == V4L2_PIX_FMT_JPEG) ? 32u : 144u;
 
@@ -1139,7 +1151,7 @@ static int vdec_enum_framesizes(struct file *file, void *fh,
 		if (fsize->index)
 			return -EINVAL;
 		fsize->type = V4L2_FRMSIZE_TYPE_STEPWISE;
-		fsize->stepwise.min_width = 32;
+		fsize->stepwise.min_width = vdec_min_width(fmt->pixfmt);
 		fsize->stepwise.max_width = fmt->max_width;
 		fsize->stepwise.step_width = step;
 		fsize->stepwise.min_height = 32;
@@ -1152,7 +1164,7 @@ static int vdec_enum_framesizes(struct file *file, void *fh,
 
 	fsize->type = V4L2_FRMSIZE_TYPE_CONTINUOUS;
 
-	fsize->stepwise.min_width = 256;
+	fsize->stepwise.min_width = vdec_min_width(fmt->pixfmt);
 	fsize->stepwise.max_width = fmt->max_width;
 	fsize->stepwise.step_width = 1;
 	fsize->stepwise.min_height = 144;

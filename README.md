@@ -22,7 +22,7 @@ No HEVC encoding, Main10, H.264 Main/High/B-frame encoding, end-to-end zero-copy
 or realtime throughput guarantee is provided. See
 [capabilities, evidence and remaining work](docs/validation.md).
 
-Latest stable release: **v0.6.6**. Installation and rollback use complete,
+Latest stable release: **v0.6.7**. Installation and rollback use complete,
 checksum-verified packages. The default is NEON with GE2D disabled and unmodified
 official FFmpeg. Exact deployment identities are in the
 [deployment snapshot](docs/rollout-status.md). Historical network/cache incidents,

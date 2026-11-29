@@ -2794,3 +2794,13 @@ S805 / Linux 5.15.79-meson 单 CAPTURE 缓冲实机验收。ARM 候选
 四组均收到 LAST/EOS，池归零。试验后恢复 v0.6.5，五项 HTTP
 检查通过。下场优先由主机解析和交付回归覆盖。见
 [#9](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/9)。
+
+## 11-29 VC-1 Advanced 176×144 协商
+
+Annex G 的宽度下限为 176，帧尺寸枚举和格式协商使用同一值。
+S805 / Linux 5.15.79-meson 单 CAPTURE 缓冲复验 `SA00040.vc1`。
+OUTPUT 和 CAPTURE 原样协商为 176×144，输出 15/15 个显示事件，
+其中 7 幅唯一图像。全 Y/U/V 与软解逐像素一致，收到 LAST/EOS，
+退出后帧池归零。最终 ARM 模块 SHA-256 为
+`05476fed41a073a004805c234b06dea6a37e5600307231e229897e9cb8d17692`，
+其输出像素与时间戳散列同试验模块一致。

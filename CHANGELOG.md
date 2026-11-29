@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.7 — 2026-11-29
+
+- Negotiate VC-1 Advanced Profile down to 176 pixels wide so CIF-family
+  streams can report their native frame geometry.
+
 ## v0.6.6 — 2026-11-29
 
 - Decode frame- and field-interlaced VC-1 Advanced Profile pictures on

@@ -38,6 +38,7 @@ typedef uint32_t u32;typedef uint16_t u16;typedef uint8_t u8;typedef uint64_t u6
 #define V4L2_PIX_FMT_HEVC 6
 #define V4L2_PIX_FMT_JPEG 7
 #define V4L2_PIX_FMT_MPEG4 8
+#define V4L2_PIX_FMT_VC1_ANNEX_G 9
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define V4L2_PIX_FMT_H263 1
 #define min(a,b) ((a)<(b)?(a):(b))
@@ -94,7 +95,7 @@ static void vb2_set_plane_payload(struct vb2_buffer *b,int plane,u32 n){assert(!
 ''' + ratio + negotiate + getter + setter + enum + inspect + r'''
 int main(int argc,char **argv){
  assert(argc==3);
- struct amvdec_format formats[]={{1,1920,1080,{3,0}},{2,1920,1080,{3,0}},{5,1920,1080,{3,0}},{6,1920,1088,{3,0}}};struct platform p={formats,4};
+ struct amvdec_format formats[]={{1,1920,1080,{3,0}},{2,1920,1080,{3,0}},{5,1920,1080,{3,0}},{6,1920,1088,{3,0}},{9,1920,1080,{3,0}}};struct platform p={formats,5};
  struct m2m m={0};struct core c={.platform=&p};struct amvdec_session s={.core=&c,.fmt_out=&formats[0],.width=128,.height=96,.m2m_ctx=&m};
  s.src_buffer_size=SZ_1M;
  struct v4l2_format format={.type=1};
@@ -120,6 +121,13 @@ int main(int argc,char **argv){
  e.index=1;assert(vdec_enum_framesizes(&f,NULL,&e)==-EINVAL);
  e.pixel_format=2;e.index=0;assert(!vdec_enum_framesizes(&f,NULL,&e)&&e.type==2);
  e.index=1;assert(vdec_enum_framesizes(&f,NULL,&e)==-EINVAL);
+ e.pixel_format=V4L2_PIX_FMT_VC1_ANNEX_G;e.index=0;
+ assert(!vdec_enum_framesizes(&f,NULL,&e)&&e.stepwise.min_width==176&&e.stepwise.min_height==144);
+ format.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_VC1_ANNEX_G;
+ format.fmt.pix_mp.width=176;format.fmt.pix_mp.height=144;
+ assert(!vdec_s_fmt(&f,NULL,&format)&&s.width==176&&s.height==144);
+ format.type=2;
+ assert(!vdec_g_fmt(&f,NULL,&format)&&format.fmt.pix_mp.width==176&&format.fmt.pix_mp.height==144);
  /* First OUTPUT S_FMT must use the selected codec for CAPTURE geometry too. */
  s.fmt_out=&formats[1];s.pixfmt_cap=V4L2_PIX_FMT_NV12M;
  format=(struct v4l2_format){.type=1};
