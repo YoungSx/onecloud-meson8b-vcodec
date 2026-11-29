@@ -55,6 +55,13 @@ python3 scripts/measure-pipeline.py --stage av-hls \
 缩短、错位、断口和分段缺失均不能算成功。m3u8的`output_sha256`只覆盖
 列表，归档还须保留全部分段及其SHA256。
 
+有损视频验收可增加 `--video-reference reference.mp4 --minimum-plane-psnr 30`，
+逐帧检查 Y/U/V 都严格超过30 dB。参考也必须完整解码为指定帧数；按帧序比较，
+不缩放、平移、补帧或重排输出，原音视频时间戳仍由上述时间线检查独立核对。
+`--minimum-speed 1.3` 在内容检查后执行性能门槛；内容正确但未达速度时，报告
+保留 `content_passed=true`、实际速度与 `performance_passed=false`，整体仍失败。
+软件验图与参考解码均在计时外，必须在工作机执行，不能把其CPU计入硬件链。
+
 ## GE2D 第一个验收边界
 
 [GE2D 驱动](../ge2d/meson8b-ge2d.c)独立使用标准 V4L2 M2M GREY、连续 NV12
@@ -272,6 +279,54 @@ COMPOSE、DMA-BUF、共享取消/重开也通过。
 UV硬件命令，不据这轮质量验收承诺吞吐。生产仍为v0.5.0默认NEON，官方
 FFmpeg标准应用接入和完整吞吐继续独立跟踪。详见
 [分数比例验收](validation-records.md#11-29-分数比例色度网格与滤波验收)。
+
+## 标准应用接入的容量边界
+
+未修改的 GStreamer 1.16.3 可用 `v4l2h264dec`、`v4l2convert`、`v4l2h264enc`
+构造标准链。对 BT.709 输入，转换前后显式保留 `colorimetry=bt709`；普通
+`-vf scale` 仍不因此成为 FFmpeg 的硬件滤镜。V4L2 插件按探测结果注册元素，
+单设备情况下使用通用元素名，多设备时须按 `gst-inspect-1.0` 结果选择。
+
+在已临时加载GE2D和编码容量候选、源为1080p BT.709时，可使用标准视频链：
+
+```sh
+gst-launch-1.0 -e filesrc location=input.mp4 ! qtdemux name=d \
+  d.video_0 ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! \
+  v4l2h264dec capture-io-mode=mmap output-io-mode=mmap ! \
+  video/x-raw,format=NV12,colorimetry=bt709 ! \
+  v4l2convert output-io-mode=mmap capture-io-mode=dmabuf ! \
+  video/x-raw,format=NV12,width=1280,height=720,colorimetry=bt709 ! \
+  v4l2h264enc output-io-mode=dmabuf-import \
+  extra-controls=controls,video_bitrate=4000000 ! h264parse ! \
+  video/x-h264,stream-format=byte-stream ! filesink location=scaled.h264 sync=false
+```
+
+该链仍有decoder到GE2D输入的CPU搬运，只证明GE2D输出面的标准DMA-BUF编码
+交接。音频/HLS须另行验收，不能将此视频命令算作OpenList原命令。
+
+实测 GE2D 输出 `1280×720` NV12M 的最小平面为921600/460800字节，旧编码器
+把736行和额外64字节软件padding当成所有导入面所需容量，GStreamer首次
+DMA-BUF QBUF返回EINVAL。当前候选按可见行报告/分配原始面，硬件直接读取
+仍另查宏块行容量，不满足时复制至已对齐staging；不放宽DMA范围、fence和
+payload校验。此前只改G_FMT而保留旧MMAP分配的中间版本出现色度错误，已
+保留为失败，不能作为完整兼容版本。
+
+官方 FFmpeg/OpenList 的队列数量仍须在输入/输出各自作用域设置；Meson候选
+应用参数为decoder CAPTURE24/OUTPUT2、encoder OUTPUT4，并仅对硬编设置
+标准 `-max_interleave_delta 1`，及时释放音视频交错封装持有的压缩输出包。2秒H.264+AAC/HLS
+三组60帧已软解/全平面与时间线通过，原参数和调整后输出相同。完整60秒命令
+的驱动计数为1800/1800、容器调用墙钟73.657秒，未达46秒/1.3×；原参数对照
+在100秒超时，仅有1320次解码/1316次编码，不能计算有效加速。完整H.264输出随后在主机确认1800幅、30个HLS分段、
+逐帧Y/U/V严格超过30 dB及连续音画时间线，最低Y/U/V为35.11/43.01/36.92 dB。固定997Hz音频
+的598个100ms内部窗口均通过信号核对；不由此推断任意音轨的波形质量。
+
+最后编码容量候选的主机163项测试、ARM双构建和checkpatch通过，DMA-BUF
+与MMAP两条标准缩放链各60幅工作机验图通过，最低Y/U/V为34.33/45.75/36.63 dB；
+前者编码direct60/copied0，后者仍复制。首次回退遇模块占用，独立timer随后
+恢复生产，原boot id、包哈希、三个服务和四项HTTP200已核对。60秒H.264完整输出
+的工作机检查通过；最终交错缓冲参数下H.264/HEVC各1800幅的完整HLS也
+通过逐帧/音画/固定音轨核对，分别79.631/73.753秒，性能门槛均未通过。未替换生产安装包，不将部分结果记为
+#14/#32/#7关闭。详见[记录](validation-records.md#11-29-标准应用容量与完整命令增量)。
 
 ## 单平面 NV12 的编码交接增量
 
