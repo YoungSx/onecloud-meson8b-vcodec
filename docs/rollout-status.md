@@ -1,6 +1,15 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役：v0.6.4**（`5e83ba13bfc16f250df7fba0c87fce5460af7579`）。
+**当前在役：v0.6.5**（`48c2b7cde8bcec7bad1f82fa60a141d5bbefe402`）。
+11-29 21:53 UTC 确认热部署，正式运行包 SHA-256 为
+`9a1b872f3c65f5c59bd98e830600ba1fd3a163165463c74e3c58c36bcb51aa8f`。
+三个在役模块 build ID 匹配发布包，MPEG-4 B-VOP 30/30 帧的像素及 PTS
+通过。原版 FFmpeg 7.0.2 硬解 50/50 帧哈希一致，硬转码 50/50 帧经独立
+软解，最低单平面 PSNR 为 40.08 dB。五个持久容器和五项 HTTP 检查通过，
+解码帧池归零。v0.6.4 整包与固件回退状态已校验。
+见[验收记录](validation-records.md#11-29-mpeg-4-图像与时间戳匹配)。
+
+**此前在役：v0.6.4**（`5e83ba13bfc16f250df7fba0c87fce5460af7579`）。
 11-29 20:26 UTC 确认热部署。正式运行归档 SHA-256 为
 `3158976305ad7b9d6d5f4cbce1794a3010c4d7220ac374687f89b35c78dbacbb`。
 可选 GE2D 模块与实机候选逐字节一致。生产默认 NEON，三个在役模块
