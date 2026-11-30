@@ -3356,3 +3356,19 @@ GE2D 和连续 CAPTURE，以标准 S_FMT、S_SELECTION(COMPOSE)
 40.12/43.82/42.97 dB 和 40.61/43.69/42.86 dB。
 结束后恢复 v0.6.13 默认 NEON，帧池归零，五项 HTTP 检查通过。
 见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
+
+## 11-30 v0.6.13 四参考帧共享转码
+
+将原四参考帧 H.264 的 2 秒样片无重编码拼接为 16 秒。用 v0.6.13
+的正式模块临时启用 GE2D，以未修改的 GStreamer 1.16.3 完成
+1080p→720p，两段经标准 DMA-BUF 交接。480/480 帧通过原版 FFmpeg
+严格软解，GE2D 直接输出和编码直读均为 480 次，编码复制为零。
+软件缩放对照的逐帧最低 Y/U/V PSNR 为 34.30/45.75/36.63 dB。
+
+墙钟 19.61 秒，约 0.816×。64 MiB CMA 在 200 ms 采样中的最低
+空闲值为 48 KiB。跟踪期间成功分配的页面峰值为 15471 页，无
+分配失败或事件丢失，退出后跟踪到的页面全部释放。恢复默认
+NEON 后帧池归零，五项 HTTP 检查通过。测试范围为单路重复样片，
+持续负载和完整应用链仍分别由
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) 和
+[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) 跟踪。
