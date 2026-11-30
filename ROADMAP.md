@@ -96,7 +96,7 @@ decoder缩放接口接入完整标准链的内容与收益尚未验收。
 
 | 工作 | 当前进度与剩余条件 | Issue |
 | --- | --- | --- |
-| MPEG-4 Part2尾帧 | LMEM 尾帧交付、STOP/START 与按 VOP 类型匹配时间戳已通过有界实机复验。两组 I/P 与一组 B-VOP 共 170 帧内容、PTS 和 EOS 通过，早期 90 帧复现原件待找回。 | [#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10) |
+| MPEG-4 Part 2 尾帧 | v0.6.10 修复全 I 流 EOS 丢失前一幅参考图。正式包复验 120 帧，含重开、全 I 和有包标记的 B 流。早期 90 VOP 复现原件待找回。 | [#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10) |
 | MPEG-4 B 图内容 | v0.6.9 修复 B 帧视频包标记，候选 600 帧和正式包 180 帧通过像素、PTS 与 LAST/EOS。 | [#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11)（已完成） |
 | WMV3 simple/main | 320×240 原始五帧和正式版语法 B 帧的尾部 PTS 通过。三条早期语法样片的预测帧存在像素损坏，已排查宽度对齐。官方 FFmpeg 缺 WMV3 M2M 映射。 | [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17) |
 | 码控 | v0.6.8 已部署目标切换与帧周期测量修复。640×360 运动流降到 500 kbps 时首幅与短段码量下降，复杂运动低目标仍受 QP32 饱和限制。继续评估 S805 严格 CBR。 | [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |

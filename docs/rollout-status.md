@@ -1,6 +1,14 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役：v0.6.9**（`72a16d95e829c6a4fea2d2b4911394eda6c8cc74`）。
+**当前在役：v0.6.10**（`0f873efb7133d5bbe55f4cadf8dc810c683fad7c`）。
+11-30 07:00 UTC 确认热部署，正式运行包 SHA-256 为
+`1790e4a94c8935084b1cbdcabaa388c53cb4e1f220dfb50607cdcbe515864a18`。
+全 I 和带视频包标记的 B 帧共 120/120，通过像素、PTS 和 LAST/EOS。
+原版 FFmpeg 7.0.2 H.264 硬解和硬转码各 50/50。三个在役模块
+build ID、固件、回退包、五项 HTTP 检查与帧池归零均已核对。
+见[全 I 尾帧验收](validation-records.md#11-30-mpeg-4-全-i-帧的待交付参考槽)。
+
+**此前在役：v0.6.9**（`72a16d95e829c6a4fea2d2b4911394eda6c8cc74`）。
 11-30 06:08 UTC 确认热部署，正式运行包 SHA-256 为
 `ce8790e260ff3cee2687195d4734bc60a19f94d98eb185a9725de9bb8e8d6557`。
 MPEG-4 交付 120/120 帧，通过逐帧像素、PTS 与 LAST/EOS 复验。
