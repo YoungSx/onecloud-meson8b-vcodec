@@ -7,6 +7,10 @@ changed.
 
 ## Unreleased
 
+## v0.6.13 — 2026-11-30
+
+- Support RGB565 input and output on the optional GE2D V4L2 device.
+
 ## v0.6.12 — 2026-11-30
 
 - Allocate encoder input staging on the first copy and allocate the four H.264

@@ -230,6 +230,15 @@ int main(void) {
  output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.address={0x200000,0x204000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV12,.colorspace=MESON8B_GE2D_CS_BT709_LIM};
  assert(!ge2d_blit(&c,&input,&output,&crop));
  assert((registers[MATRIX_CTRL/4]&BIT(0))&&((registers[MATRIX_COEF00_01/4]>>16)==0x0bb));
+ /* RGB565 packs two bytes per pixel with hardware color map 5. */
+ input.format=MESON8B_GE2D_FMT_RGB565;input.stride=1024;
+ output=input;output.format=MESON8B_GE2D_FMT_RGB24;output.stride=1536;output.address[0]=0x200000;
+ assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(registers[GEN_CTRL2/4]==(BIT(23)|(5u<<19)|(2u<<16)|BIT(7)|(5u<<3)|1u));
+ assert(!(registers[MATRIX_CTRL/4]&BIT(0)));
+ input.address[0]=0x200000;output.address[0]=0x100000;
+ assert(!ge2d_blit(&c,&output,&input,&crop));
+ assert(registers[GEN_CTRL2/4]==(BIT(23)|(5u<<19)|(1u<<16)|BIT(7)|(5u<<3)|2u));
  /* 90-degree rotation swaps scaled axes, sets dst_xy_swap and chroma phase bits. */
  input=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.address={0x100000,0x104000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV12};
  output=(struct meson8b_ge2d_image){.width=32,.height=512,.stride=32,.address={0x200000,0x204000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV12};

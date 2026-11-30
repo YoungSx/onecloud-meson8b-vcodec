@@ -3303,3 +3303,13 @@ v0.6.12 正式包编码模块与候选逐字节一致。安装后原版 FFmpeg
 耗时为 10.83、10.67 秒，两轮采样最低 CmaFree 均为 0 KiB。
 退出后帧池归零，五项 HTTP 检查通过。见
 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)。
+
+## 11-30 GE2D RGB565
+
+S805 / Linux 5.15.79-meson，以 v0.6.12 为基线。候选 GE2D 模块
+SHA-256 为 `3c5af2e23c845a9ad17fc6c3e714e7428abcba70f2a7945fa5fe22bfa959d654`。
+318×178 动态纹理覆盖 RGB565 原样复制和 RGB565 与 RGB24 双向转换。
+MMAP 和 DMA-BUF 各三组，每组 3/3，行尾有填充，可见区逐像素与
+整数参考一致，序号、时间戳和有效载荷均通过。NV12M 原尺寸复制与
+DMA-BUF 160×120 缩小对照各 3/3。试验后恢复 v0.6.12，帧池归零，
+五项 HTTP 检查通过。见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。

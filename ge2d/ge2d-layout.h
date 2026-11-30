@@ -21,6 +21,7 @@ enum meson8b_ge2d_format {
 	MESON8B_GE2D_FMT_ABGR32,
 	MESON8B_GE2D_FMT_RGBA32,
 	MESON8B_GE2D_FMT_ARGB32,
+	MESON8B_GE2D_FMT_RGB565,
 };
 
 enum meson8b_ge2d_blend {
@@ -86,7 +87,7 @@ static inline bool meson8b_ge2d_format_is_yuv(enum meson8b_ge2d_format fmt)
 
 static inline bool meson8b_ge2d_format_is_rgb(enum meson8b_ge2d_format fmt)
 {
-	return fmt >= MESON8B_GE2D_FMT_RGB24 && fmt <= MESON8B_GE2D_FMT_ARGB32;
+	return fmt >= MESON8B_GE2D_FMT_RGB24 && fmt <= MESON8B_GE2D_FMT_RGB565;
 }
 
 static inline bool meson8b_ge2d_format_has_alpha(enum meson8b_ge2d_format fmt)
@@ -107,6 +108,7 @@ static inline u32 meson8b_ge2d_format_bpp(enum meson8b_ge2d_format fmt)
 {
 	switch (fmt) {
 	case MESON8B_GE2D_FMT_UYVY:
+	case MESON8B_GE2D_FMT_RGB565:
 		return 2;
 	case MESON8B_GE2D_FMT_RGB24:
 	case MESON8B_GE2D_FMT_BGR24:
@@ -168,7 +170,7 @@ static inline int meson8b_ge2d_image_valid(const struct meson8b_ge2d_image *imag
 	enum meson8b_ge2d_format fmt = meson8b_ge2d_resolved_format(image);
 	u32 stride, size, bpp, planes, min_stride, i, j;
 
-	if ((u32)image->format > MESON8B_GE2D_FMT_ARGB32 ||
+	if ((u32)image->format > MESON8B_GE2D_FMT_RGB565 ||
 	    (u32)image->colorspace > MESON8B_GE2D_CS_BT709_FULL)
 		return -EINVAL;
 	if (meson8b_ge2d_layout(image->width, image->height, &stride, &size))

@@ -71,6 +71,15 @@ int main(void)
 	assert(meson8b_ge2d_crop_valid(&rgb, &crop) == -EINVAL);
 	crop.rotate = 90;
 	assert(!meson8b_ge2d_crop_valid(&rgb, &crop));
+	struct meson8b_ge2d_image rgb565 = {
+		.width = 318, .height = 178, .stride = 640,
+		.address = { 0x1000000 }, .format = MESON8B_GE2D_FMT_RGB565,
+	};
+	assert(meson8b_ge2d_format_is_rgb(rgb565.format));
+	assert(!meson8b_ge2d_format_has_alpha(rgb565.format));
+	assert(!meson8b_ge2d_image_valid(&rgb565));
+	rgb565.stride = 608;
+	assert(meson8b_ge2d_image_valid(&rgb565) == -EINVAL);
 	struct meson8b_ge2d_image argb = {
 		.width = 64, .height = 32, .stride = 256,
 		.address = { 0x1000000 }, .format = MESON8B_GE2D_FMT_ARGB32,
