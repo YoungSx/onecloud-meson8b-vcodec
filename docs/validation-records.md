@@ -3222,3 +3222,20 @@ S805 / Linux 5.15.79-meson，以 v0.6.11 为基线。临时编码模块
 采样只记录寄存器，尚未建立提前可读的完整 NAL 边界或 DMA 发布协议。
 试验后恢复 v0.6.11，帧池归零，五项 HTTP 检查通过。见
 [#22](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/22)。
+
+## 11-30 MPEG-4 历史尾帧样片复验
+
+找回 320×240、3 I + 87 P 的原件，MD5 为
+`02eab497726be0633a58b962e4198d14`，与历史记录一致。原版 FFmpeg
+用 `testsrc2=size=320x240:rate=30:duration=3`、`-c:v mpeg4 -q:v 4 -g 30`
+重新生成的码流与原件逐字节一致。另按历史脚本用
+`testsrc=size=320x240:rate=25`、`-t 2 -c:v mpeg4 -q:v 5`
+生成 50 VOP I/P 流。
+
+S805 / Linux 5.15.79-meson，在役 v0.6.11，单 CAPTURE 缓冲。
+原件全部 90/90 幅交付，重建的短流 50/50 幅交付。两组对原版
+FFmpeg 参考均无漏帧、重复或乱序，最大 16×16 亮度块 MAD 分别
+为 0.754 和 0.676。PTS 全匹配，每条流各收到一次 LAST 后 EOS。
+会话释放后帧池归零，两次前后五项 HTTP 检查通过。全 I 和 B 流验收
+见[全 I 帧的待交付参考槽](#11-30-mpeg-4-全-i-帧的待交付参考槽)。
+见 [#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10)。
