@@ -10,6 +10,11 @@
 - 提取前检查输入哈希，提取后检查布局及输出哈希。MPEG-4/VC-1/HEVC 等
   没有尾部哨兵的数组保留最后真实指令。
 
+MPEG-4 提取时先校验原版 `vmpeg4_mc_5` 的 16 KiB 映像，再生成 B-VOP
+视频包标记修正。微码按 `max(2, forward_f_code, backward_f_code)` 设置
+标记长度，保持运动矢量码长和原有寄存器访问顺序。原版和修正版的哈希
+均记录于 `firmware/sources.json`，由提取脚本复现。
+
 ```sh
 python3 scripts/extract-firmware.py --fetch
 ```

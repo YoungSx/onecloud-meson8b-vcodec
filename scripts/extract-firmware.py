@@ -39,6 +39,39 @@ def _words(text, expected_words, array, sentinel=True):
     return struct.pack("<" + "I" * expected_words, *(int(t, 16) for t in tokens))
 
 
+def _fix_mpeg4_b_marker(blob):
+    """Use max(2, forward f_code, backward f_code) in the B-VOP header."""
+    words = list(struct.unpack("<4096I", blob))
+    entry, continuation, stub = 1040, 1047, 3196
+    if words[entry - 2:continuation] != [
+        0x0a6100a0, 0x0fc03200, 0x0fc03240, 0x07c01b89, 0x07c01b48,
+        0x09503248, 0x09809149, 0x060c2109, 0x060c0e08,
+    ] or any(words[stub:]):
+        raise ValueError("Unexpected vmpeg4_mc_5 B-VOP layout")
+
+    def jump(pc, target):
+        return 0x0c780000 | (((target - pc) & 0x1fff) << 6)
+
+    # Only B-VOPs fall through to the backward code read. I/P entry points
+    # keep the original path. Preserve the order of the code reads, LMEM
+    # stores and paired register writes in the relocated B-VOP path.
+    program = words[entry:entry + 3]
+    for code in range(7, 1, -1):
+        if code > 2:
+            # BEQ r8, code, +4 enters the handler if the forward code
+            # matches. BNE r9, code, +8 skips it if the backward code
+            # also differs. Each branch has a NOP delay slot.
+            program.extend((0x0aa10008 | (code << 6), 0,
+                            0x0a620009 | (code << 6), 0))
+        program.extend(words[entry + 3:continuation - 1])
+        program.append(0x080c0e00 | code)  # Write RESYNC_MARKER_LENGTH.
+        program.extend((jump(stub + len(program), continuation), 0))
+
+    words[entry:entry + 2] = [jump(entry, stub), 0]
+    words[stub:stub + len(program)] = program
+    return struct.pack("<4096I", *words)
+
+
 def _fetch(url, attempts=7):
     """Download a pinned file, retrying the transient failures GitHub returns
     for unauthenticated raw fetches (429 rate limiting, 5xx).
@@ -121,6 +154,9 @@ def main():
     # DivX/Xvid content), zero-padded to one 16K IMEM image.
     mpeg4 = manifest["mpeg4"]
     blob = _load_vendor(mpeg4, manifest["commit"]).ljust(16 * 1024, b"\0")
+    if hashlib.sha256(blob).hexdigest() != mpeg4["vendor_output_sha256"]:
+        raise ValueError("MPEG-4 vendor firmware checksum or layout mismatch")
+    blob = _fix_mpeg4_b_marker(blob)
     if hashlib.sha256(blob).hexdigest() != mpeg4["output_sha256"]:
         raise ValueError("MPEG-4 firmware output checksum or layout mismatch")
     outputs.append((blob, ROOT / "firmware/meson/vdec/meson8b_mpeg4.bin"))

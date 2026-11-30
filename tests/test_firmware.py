@@ -69,6 +69,41 @@ class FirmwareTests(unittest.TestCase):
             data = subprocess.check_output([str(path / 'check')])
         self.assertEqual(data, (ROOT / 'firmware/meson/vdec/meson8b_h263.bin').read_bytes())
 
+    def test_mpeg4_b_vop_marker_branches_select_the_larger_code(self):
+        source = ROOT / 'sources/vendor/drivers/amlogic/amports/m8/ucode/mpeg4/vmpeg4_mc.c'
+        original = fw._words(source.read_text(), 3196, 'vmpeg4_mc_5', sentinel=False)
+        original = original.ljust(16384, b'\0')
+        updated = fw._fix_mpeg4_b_marker(original)
+        self.assertEqual(updated, (ROOT / 'firmware/meson/vdec/meson8b_mpeg4.bin').read_bytes())
+        words = struct.unpack('<4096I', updated)
+        self.assertEqual(updated[:1040 * 4], original[:1040 * 4])
+        self.assertEqual(updated[1042 * 4:3196 * 4], original[1042 * 4:3196 * 4])
+
+        def signed(displacement, bits):
+            sign = 1 << (bits - 1)
+            return (displacement ^ sign) - sign
+
+        self.assertEqual(1040 + signed((words[1040] >> 6) & 0x1fff, 13), 3196)
+        for forward in range(1, 8):
+            for backward in range(1, 8):
+                with self.subTest(forward=forward, backward=backward):
+                    registers = {8: forward, 9: backward}
+                    pc = 3199
+                    for _ in range(11):
+                        word = words[pc]
+                        opcode = word >> 20
+                        if opcode not in (0xaa, 0xa6):
+                            break
+                        self.assertEqual(words[pc + 1], 0)
+                        equal = registers[word & 0x3f] == ((word >> 6) & 0xff)
+                        displacement = signed((word >> 14) & 0x3f, 6)
+                        pc += displacement if equal == (opcode == 0xaa) else 2
+                    else:
+                        self.fail('no marker handler reached')
+                    self.assertEqual(words[pc:pc + 3], (0x09503248, 0x09809149, 0x060c2109))
+                    self.assertEqual(words[pc + 3], 0x080c0e00 | max(2, forward, backward))
+                    self.assertEqual(pc + 4 + signed((words[pc + 4] >> 6) & 0x1fff, 13), 1047)
+
     def test_jpeg_microcode_matches_the_independent_vendor_array(self):
         source = ROOT / 'sources/vendor/drivers/amlogic/amports/m8/ucode/jpeg/jpeg_mc.c'
         code = '#include <stdint.h>\n#include <stdio.h>\ntypedef uint32_t u32;\n'

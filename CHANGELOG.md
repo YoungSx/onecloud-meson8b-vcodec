@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.9 — 2026-11-30
+
+- Use both MPEG-4 Part 2 motion-vector codes when decoding B-picture video
+  packet markers on Meson8b.
+
 ## v0.6.8 — 2026-11-30
 
 - Recompute the next H.264 picture QP immediately after a bitrate change.
