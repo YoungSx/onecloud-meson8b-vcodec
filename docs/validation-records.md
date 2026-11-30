@@ -3052,3 +3052,31 @@ S805 / Linux 5.15.79-meson，在役 v0.6.10，640×360 NV12、
 17 组均经原版 FFmpeg 独立软解 60/60。两次试验均恢复 v0.6.10，
 帧池归零且五项 HTTP 检查通过。见
 [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)。
+
+## 11-30 v0.6.10 的 GE2D 独立 CAPTURE 缩放
+
+S805 / Linux 5.15.79-meson，临时启用正式 v0.6.10 的 GE2D 和连续
+MMAP CAPTURE。解码、编码和 GE2D 模块 SHA-256 分别为
+`fc7c1d88240aaa624419750508327ee85fdce712abaae7ea51d119a016bb05e7`、
+`dd41a3f4153f4f60645e23de89ee887db3af7ccaee86dffc5c0f53e5dc8bab3b` 和
+`272b154b310e5c763206da8d72f9a0af16a156b89dea18eb11ee44ff4dd0896b`。
+1080p25 BT.709 合成运动样片使用原版 FFmpeg 生成，H.264 和 HEVC 的
+SHA-256 分别为
+`c9309a0b3159c5085fc48be8341b00c7a6d52534bc94426efe74d19186a9ec70` 和
+`f42104917f461cace8ccd06bea05e5f5f7f65a3f7bd3f951f36cd82f44ef6af7`。
+
+通过标准 V4L2 ioctl 协商独立输出尺寸，导出两平面并交给编码器，
+解码 OUTPUT/CAPTURE 和编码输入队列大小为 2/1/1。每组均通过
+24/24 帧、PTS 和 EOS。GE2D 直写与编码直读计数各增加 24，编码输入
+复制计数均无增量。工作机用原版 FFmpeg 独立软解，与同源双线性参考
+比较最低单平面 PSNR。
+
+| 输出尺寸 | H.264 耗时 / 最低 PSNR | HEVC 耗时 / 最低 PSNR |
+| --- | ---: | ---: |
+| 1280×720 | 0.96 秒 / 39.81 dB | 1.02 秒 / 40.16 dB |
+| 768×576 | 0.79 秒 / 39.97 dB | 0.81 秒 / 39.94 dB |
+| 480×270 | 0.82 秒 / 35.72 dB | 0.75 秒 / 35.77 dB |
+
+回退到 v0.6.10 默认路径后帧池归零，五项 HTTP 检查通过。
+标准应用接入、真实 DMA 停滞恢复和 60 秒全链性能继续跟踪。
+见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
