@@ -99,7 +99,7 @@ decoder缩放接口接入完整标准链的内容与收益尚未验收。
 | MPEG-4 Part2尾帧 | LMEM 尾帧交付、STOP/START 与按 VOP 类型匹配时间戳已通过有界实机复验。两组 I/P 与一组 B-VOP 共 170 帧内容、PTS 和 EOS 通过，早期 90 帧复现原件待找回。 | [#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10) |
 | MPEG-4 B图内容 | 已实机隔离为 `vmpeg4_mc_5` B-VOP `resync_marker` 边界：`ts-q2-1t`（`-threads 1`）与 `ts-q2-ps500`（仅 I/P 含 resync）均 `30/30` 零像素误差，`ts-q2-ps100`（B 帧含 resync）仅 B 帧 band 5..7 退化、`ts-q2`/`ts-q6`（多线程每 VOP 4 个 `0000` resync）`11/30`、`ts-bf1` `29/30`、`ts-q2-vflip` `30/30` | [#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11) |
 | WMV3 simple/main | 320×240 原始五帧和正式版语法 B 帧的尾部 PTS 通过。三条早期语法样片的预测帧存在像素损坏，已排查宽度对齐。官方 FFmpeg 缺 WMV3 M2M 映射。 | [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17) |
-| 码控 | 实测 `640×360 @ 500k`（`qp=32` 饱和 `57/60`）与 `1080p @ 1000k`（`qp=32` 饱和 `28/30`）；固定 `encoder.c` 无 S805 CBR 路径，继续评估 | [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
+| 码控 | v0.6.8 已部署目标切换与帧周期测量修复。640×360 运动流降到 500 kbps 时首幅与短段码量下降，复杂运动低目标仍受 QP32 饱和限制。继续评估 S805 严格 CBR。 | [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
 | 原厂对照 | 获取原厂配置及可恢复环境，按同输入/质量/内存分别比较播放、解码和转码 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33) |
 
 ## 尚未移植的厂商路径与协议研究
