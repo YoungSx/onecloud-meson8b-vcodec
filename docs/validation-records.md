@@ -3116,3 +3116,8 @@ S805 / Linux 5.15.79-meson，基线为 v0.6.10。以 320×240 NV12M
 候选另通过原尺寸 NV12M 复制 3/3 和 DMA-BUF 缩至 160×120 的 3/3。
 回退到 v0.6.10 后帧池归零，五项 HTTP 检查通过。见
 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
+
+安装 v0.6.11 后，用包内 GE2D 模块重跑三种量程各 3/3 帧，最大 RGB
+误差依次为 0、0、1。NV12M 复制和 DMA-BUF 缩放各通过 3/3。恢复
+默认服务后帧池归零，五项 HTTP 检查通过。默认路径另通过 H.264 硬解
+和硬转码各 50/50，以及 MPEG-4 120/120 帧的像素、PTS 与 LAST/EOS。

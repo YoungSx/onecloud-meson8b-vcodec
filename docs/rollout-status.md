@@ -1,6 +1,14 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役：v0.6.10**（`0f873efb7133d5bbe55f4cadf8dc810c683fad7c`）。
+**当前在役：v0.6.11**（`524098852224b53ef50452127c721f5e8656b16c`）。
+11-30 11:05 UTC 确认热部署，正式运行包 SHA-256 为
+`01136acedfaea99daeefbdc8cee06c3f72867438bfec206d761c3a7d59b84335`。
+原版 FFmpeg 7.0.2 H.264 硬解和硬转码各通过 50/50，MPEG-4 通过
+120/120 帧。正式 GE2D 模块复测 JPEG 默认量程、显式量程和 NV12M
+复制及缩放，通过后恢复默认加载方式。帧池归零，五项 HTTP 检查通过，
+v0.6.10 回退包已校验。见[量程复验](validation-records.md#11-30-ge2d-jpeg-默认量程)。
+
+**此前在役：v0.6.10**（`0f873efb7133d5bbe55f4cadf8dc810c683fad7c`）。
 11-30 07:00 UTC 确认热部署，正式运行包 SHA-256 为
 `1790e4a94c8935084b1cbdcabaa388c53cb4e1f220dfb50607cdcbe515864a18`。
 全 I 和带视频包标记的 B 帧共 120/120，通过像素、PTS 和 LAST/EOS。
