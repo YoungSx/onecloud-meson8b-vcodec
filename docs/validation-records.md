@@ -3095,3 +3095,10 @@ GE2D 和编码器在两组中各成功收到 36 次 DMA-BUF QBUF。
 五项 HTTP 检查通过。普通源的 CMA 余量、长片和完整应用性能仍
 由 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)
 和 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) 跟踪。
+
+同一四参考帧样片临时设置 `h264_extra_buffers=1` 后，GStreamer
+交付 60/60，编码直读 60 次、复制为零，最低 Y/U/V PSNR 为
+34.33/45.75/36.63 dB。启动成功后仍观测到 GE2D CAPTURE
+`VIDIOC_CREATE_BUFS` 为额外缓冲分配亮度面时返回 `ENOMEM`。
+回退后帧池归零，五项 HTTP 检查通过。该对照不足以改变 H.264
+参考池的默认余量。
