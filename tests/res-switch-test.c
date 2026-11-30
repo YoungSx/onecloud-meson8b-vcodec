@@ -18,6 +18,8 @@
  * FRAME_PTS=FILE records one returned presentation timestamp per picture.
  * INPUT_PTS=FILE supplies one nonnegative presentation timestamp in microseconds
  * per input access unit, in coded order (needed to order H.264 EOS B pictures).
+ * TRACE_V4L2=1 logs the decoder's queue and event timeline to stderr, and
+ * requires a successful V4L2_EVENT_EOS dequeue after the final LAST.
  * ENCODE_DEVICE=PATH ENCODE_STREAM=FILE encodes each shared NV12M picture
  * before returning it to the decoder; requires CAPTURE_DMABUF or CAPTURE_EXPORT.
  */
@@ -31,6 +33,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 #include <linux/videodev2.h>
 #include <linux/dma-buf.h>
@@ -59,6 +62,7 @@ struct buffer {
 static int fd;
 static int capture_drm = -1;
 static bool capture_export;
+static bool trace_v4l2;
 static struct buffer outbufs[N_OUT], capbufs[MAX_CAP];
 static int ncap;
 /* CAPTURE buffers to request; CAPTURE_BUFFERS overrides */
@@ -574,12 +578,60 @@ static int dump_frame(struct v4l2_buffer *b, bool *requeue_vdec)
 	return bytes != 0;
 }
 
+static void trace_ioctl(unsigned long request, const void *argument)
+{
+	struct timespec now;
+
+	if (!trace_v4l2)
+		return;
+	if (request != VIDIOC_QBUF && request != VIDIOC_DQBUF &&
+	    request != VIDIOC_DQEVENT && request != VIDIOC_DECODER_CMD &&
+	    request != VIDIOC_STREAMOFF)
+		return;
+	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) {
+		perror("trace clock");
+		exit(1);
+	}
+	fprintf(stderr, "v4l2 %lld.%09ld ", (long long)now.tv_sec, now.tv_nsec);
+	switch (request) {
+	case VIDIOC_QBUF:
+	case VIDIOC_DQBUF: {
+		const struct v4l2_buffer *buffer = argument;
+		const struct v4l2_plane *planes = buffer->m.planes;
+
+		fprintf(stderr, "%s type=%u index=%u sequence=%u pts_us=%lld flags=%#x bytesused=",
+			request == VIDIOC_QBUF ? "QBUF" : "DQBUF",
+			buffer->type, buffer->index, buffer->sequence,
+			(long long)buffer->timestamp.tv_sec * 1000000 + buffer->timestamp.tv_usec,
+			buffer->flags);
+		for (unsigned int i = 0; i < buffer->length; i++)
+			fprintf(stderr, "%s%u", i ? "," : "", planes[i].bytesused);
+		break;
+	}
+	case VIDIOC_DQEVENT: {
+		const struct v4l2_event *event = argument;
+
+		fprintf(stderr, "DQEVENT type=%u sequence=%u", event->type, event->sequence);
+		break;
+	}
+	case VIDIOC_DECODER_CMD:
+		fprintf(stderr, "DECODER_CMD cmd=%u",
+			((const struct v4l2_decoder_cmd *)argument)->cmd);
+		break;
+	case VIDIOC_STREAMOFF:
+		fprintf(stderr, "STREAMOFF type=%u", *(const enum v4l2_buf_type *)argument);
+		break;
+	}
+	fputc('\n', stderr);
+}
+
 static void xioctl(unsigned long req, void *arg, const char *what)
 {
 	if (ioctl(fd, req, arg) < 0) {
 		fprintf(stderr, "%s: %s\n", what, strerror(errno));
 		exit(1);
 	}
+	trace_ioctl(req, arg);
 }
 
 /* Exercise both queue shutdown orders while decoded pictures still exist. */
@@ -828,6 +880,7 @@ static void drain_capture(enum v4l2_buf_type type)
 			perror("drain DQBUF");
 			exit(1);
 		}
+		trace_ioctl(VIDIOC_DQBUF, &b);
 		if (b.flags & V4L2_BUF_FLAG_ERROR) {
 			fprintf(stderr, "decoder returned a corrupt picture during source change\n");
 			exit(1);
@@ -938,6 +991,7 @@ int main(int argc, char **argv)
 	size_t *chunks;
 	size_t nchunks = 0, chunk_idx = 0, espos = 0;
 
+	trace_v4l2 = getenv("TRACE_V4L2") != NULL;
 	if (getenv("CAPTURE_EXPORT")) {
 		if (strcmp(getenv("CAPTURE_EXPORT"), "1") || getenv("CAPTURE_DMABUF")) {
 			fprintf(stderr, "CAPTURE_EXPORT must be 1 and cannot be combined with CAPTURE_DMABUF\n");
@@ -1184,6 +1238,10 @@ int main(int argc, char **argv)
 	if (!dynamic)
 		setup_capture();
 	xioctl(VIDIOC_SUBSCRIBE_EVENT, &sub, "SUBSCRIBE_EVENT");
+	if (trace_v4l2) {
+		sub.type = V4L2_EVENT_EOS;
+		xioctl(VIDIOC_SUBSCRIBE_EVENT, &sub, "SUBSCRIBE_EVENT(EOS)");
+	}
 	xioctl(VIDIOC_STREAMON, &out_type, "STREAMON(OUTPUT)");
 	if (!dynamic)
 		xioctl(VIDIOC_STREAMON, &cap_type, "STREAMON(CAPTURE)");
@@ -1231,19 +1289,22 @@ int main(int argc, char **argv)
 		}
 
 		if (pfd.revents & POLLPRI) {
-			if (ioctl(fd, VIDIOC_DQEVENT, &ev) == 0 &&
-			    ev.type == V4L2_EVENT_SOURCE_CHANGE) {
-				struct v4l2_format fmt = {0};
+			if (ioctl(fd, VIDIOC_DQEVENT, &ev) == 0) {
+				trace_ioctl(VIDIOC_DQEVENT, &ev);
+				if (ev.type == V4L2_EVENT_SOURCE_CHANGE) {
+					struct v4l2_format fmt = { .type = cap_type };
 
-				fmt.type = cap_type;
-				xioctl(VIDIOC_G_FMT, &fmt, "G_FMT");
-				printf("SRC_CHANGE %ux%u\n",
-				       fmt.fmt.pix_mp.width,
-				       fmt.fmt.pix_mp.height);
-				resolutions++;
-				reinit_capture();
+					xioctl(VIDIOC_G_FMT, &fmt, "G_FMT");
+					printf("SRC_CHANGE %ux%u\n",
+					       fmt.fmt.pix_mp.width,
+					       fmt.fmt.pix_mp.height);
+					resolutions++;
+					reinit_capture();
+				} else if (trace_v4l2 && ev.type == V4L2_EVENT_EOS) {
+					fprintf(stderr, "EOS event dequeued before final LAST\n");
+					return 1;
+				}
 			}
-			/* EOS may precede dequeuing LAST; finish on that buffer. */
 			continue;
 		}
 
@@ -1253,6 +1314,7 @@ int main(int argc, char **argv)
 			b.length = 1;
 			b.m.planes = planes;
 			if (ioctl(fd, VIDIOC_DQBUF, &b) == 0) {
+				trace_ioctl(VIDIOC_DQBUF, &b);
 				if (b.flags & V4L2_BUF_FLAG_ERROR) {
 					fprintf(stderr, "decoder rejected input access unit\n");
 					return 1;
@@ -1287,6 +1349,7 @@ int main(int argc, char **argv)
 			if (ioctl(fd, VIDIOC_DQBUF, &b) == 0) {
 				bool requeue = true;
 
+				trace_ioctl(VIDIOC_DQBUF, &b);
 				if (b.flags & V4L2_BUF_FLAG_ERROR) {
 					fprintf(stderr, "decoder returned a corrupt picture\n");
 					return 1;
@@ -1295,6 +1358,13 @@ int main(int argc, char **argv)
 				if (stop_early(pictures))
 					return 0;
 				if (b.flags & V4L2_BUF_FLAG_LAST) {
+					if (trace_v4l2) {
+						xioctl(VIDIOC_DQEVENT, &ev, "DQEVENT(final EOS)");
+						if (ev.type != V4L2_EVENT_EOS) {
+							fprintf(stderr, "expected EOS after final LAST, got event %u\n", ev.type);
+							return 1;
+						}
+					}
 					encode_stop(true);
 					if (encode_stream && fclose(encode_stream)) {
 						perror("encoded stream close");

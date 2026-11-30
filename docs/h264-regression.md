@@ -58,19 +58,27 @@ LAST/EOS、元数据及source-change序号重置；`dcbc890`修复这些标记�
 交付、出队与 EOS，也没有确定少的是哪一幅。当前主机结果只能锁定已知
 软件机制的覆盖，不能关闭历史调查。
 
-恢复取证与救援条件后，复用[直接 V4L2 客户端](../tests/res-switch-test.c)，
-先完成以下准备再执行有界检查：
+[直接 V4L2 客户端](../tests/res-switch-test.c)的 `TRACE_V4L2=1`
+用 `CLOCK_MONOTONIC` 记录 QBUF、DQBUF、DQEVENT、STOP 与 STREAMOFF，
+并在最终 LAST 出队后读取 EOS。用 `INPUT_PTS` 提供编码顺序的每 AU
+时间戳，用 `CAPTURE_DELAY_MS` 在出队后延迟归还图像缓冲。
 
-1. 为客户端补单调时刻与 QBUF/DQBUF/DQEVENT/STOP/STREAMOFF 记录、CAPTURE
-   延迟归还；B 帧输入需从工作机给出每 AU 的真实 PTS。现有 raw ES 客户端
-   没有这些 PTS，不能拿它直接验收 B 帧呈现顺序。
-2. 先使用已有驱动 debugfs/picture 日志，核实能否逐幅关联 IRQ 槽、offset/PTS、
-   pool、CAPTURE。若缺少关联点，再考虑可关闭的内核 trace event；主机日志
-   不冒充设备采样。日志存到独立工作机并保留失败现场。
-3. 工作机准备 Baseline 300 帧、B 帧/多参考流及尺寸切换输入和逐帧软件参考；
-   记录输入、模块、固件、Overlay 哈希及内核。执行 CAPTURE 1/4/10、有界回压、
-   尺寸切换、两种 STREAMOFF 顺序/重开，比较实际完整帧数和内容。
-4. 按 IRQ 少帧、帧池丢弃、CAPTURE 完成后未取走、LAST/EOS 顺序分类；
-   若仍不可复现，报告未建立因果关系，不补假尾帧或重复图片。
+```sh
+TRACE_V4L2=1 INPUT_PTS=input.coded.pts FRAME_PTS=output.pts \
+  OUTPUT_BUFFERS=2 CAPTURE_BUFFERS=1 CAPTURE_DELAY_MS=2 \
+  ./res-switch-test /dev/videoN input.h264 H264 1920 1080 2>v4l2.log
+```
 
-生产持续负载仍暂停。性能拆分随后推进，格式扩展继续排后。
+11-30 在 S805 / Linux 5.15.79-meson、v0.6.11 默认路径验证取证入口。
+独立 tracefs 实例使用 `mono` 时钟，按解码 IRQ 和视频节点 minor
+采集 IRQ、vb2 完成和 V4L2 出队。两次均无跟踪丢失。320×240
+对照帧 50/50 与软件参考逐像素相同。仓库历史 1080p Baseline 样片
+（SHA-256 `3144c1a5690175a1fed1c29118647eaa8906950e8f51fa791d5c1ffb39d8db52`）
+在单 CAPTURE 缓冲下交付 300/300、PTS 顺序正确。两组均在最后一幅
+LAST 后读到 EOS。同一历史样片另用原版 FFmpeg 7.0.2 核对 300/300
+帧哈希。驱动解码模块 SHA-256 为
+`fc7c1d88240aaa624419750508327ee85fdce712abaae7ea51d119a016bb05e7`。
+
+仍需覆盖 B 帧、多参考流、尺寸切换及两种 STREAMOFF 顺序后重开。
+现有 IRQ 事件没有逐幅固件槽位，历史现场也缺该记录，299/300 的机制
+仍未确定。生产持续负载等待独立救援条件。

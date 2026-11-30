@@ -282,7 +282,7 @@ int main(void){
 #undef main
 #include <assert.h>
 #include <stdarg.h>
-static int stopped,polls,fault;
+static int stopped,polls,fault,events,last_dequeued;
 int test_poll(struct pollfd *fds,nfds_t n,int timeout) {
  assert(n==1&&timeout==10000&&polls<2);
  fds[0].revents=fault==1?POLLERR:(polls?POLLIN:POLLOUT|POLLIN);polls++;return 1;
@@ -290,12 +290,19 @@ int test_poll(struct pollfd *fds,nfds_t n,int timeout) {
 int test_ioctl(int unused,unsigned long request,...) {
  (void)unused;va_list ap;va_start(ap,request);void *arg=va_arg(ap,void *);va_end(ap);
  if((unsigned int)request==(unsigned int)VIDIOC_DECODER_CMD){assert(!out_queued&&pictures==1);stopped++;return 0;}
+ if((unsigned int)request==(unsigned int)VIDIOC_DQEVENT){
+  struct v4l2_event *event=arg;
+  assert(trace_v4l2&&last_dequeued);
+  event->type=fault==3?V4L2_EVENT_SOURCE_CHANGE:V4L2_EVENT_EOS;
+  events++;
+  return 0;
+ }
  struct v4l2_buffer *b=arg;
  assert((unsigned int)request==(unsigned int)VIDIOC_DQBUF||(unsigned int)request==(unsigned int)VIDIOC_QBUF);
  if(b->type==V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE){assert((unsigned int)request==(unsigned int)VIDIOC_DQBUF&&!stopped);if(fault==2)b->flags=V4L2_BUF_FLAG_ERROR;return 0;}
  if((unsigned int)request==(unsigned int)VIDIOC_QBUF)return 0;
  b->index=0;b->m.planes[0].bytesused=stopped?0:4;b->m.planes[1].bytesused=stopped?0:2;
- if(stopped)b->flags=V4L2_BUF_FLAG_LAST;
+ if(stopped){b->flags=V4L2_BUF_FLAG_LAST;last_dequeued=1;}
  return 0;
 }
 static int run_capture_loop(void) {
@@ -327,6 +334,12 @@ int main(void) {
  for(fault=1;fault<=2;fault++){
   polls=stopped=0;pictures=0;out_queued=1;
   assert(run_capture_loop()==1 && polls==1 && !stopped && !pictures);
+ }
+ trace_v4l2=true;
+ for(fault=0;fault<=3;fault+=3){
+  polls=stopped=events=last_dequeued=0;pictures=0;out_queued=1;
+  assert(run_capture_loop()==(fault==3));
+  assert(events==1 && last_dequeued && pictures==1);
  }
  return 0;
 }
