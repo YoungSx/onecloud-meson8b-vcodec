@@ -12,6 +12,9 @@ class EncoderBufferTests(unittest.TestCase):
         source = (ROOT / 'venc/venc.c').read_text()
         body = source[source.index('static void venc_free_buffers('):
                       source.index('/*\n * FIXED_SLICE_CFG')]
+        header = (ROOT / 'venc/venc.h').read_text()
+        start = header.index('enum venc_buffer_id {')
+        ids = header[start:header.index('};', start) + 2]
         code = r'''
 #include <assert.h>
 #include <errno.h>
@@ -22,28 +25,35 @@ typedef uint32_t u32;typedef uintptr_t dma_addr_t;
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define PAGE_ALIGN(n) ALIGN(n,4096)
+#define PAGE_SIZE 4096
+#define VENC_BITSTREAM_SIZE 0x100000
 #define GFP_KERNEL 0
 #define DMA_ATTR_WRITE_COMBINE 1
 #define V4L2_PIX_FMT_JPEG 1
 #define dev_err(...) ((void)0)
-enum {VENC_INPUT,VENC_REF0,VENC_REF1,VENC_WORKSPACE,VENC_STREAM,VENC_ANALYSIS};
+''' + ids + r'''
 struct buffer {void *vaddr;dma_addr_t paddr;u32 size;};
 struct core {void *dev;};
-struct venc_ctx {struct core *core;void *src;u32 coded_width,height,dst_fmt;struct buffer buffers[6];};
+struct venc_ctx {struct core *core;void *src;u32 coded_width,height,dst_fmt;struct buffer buffers[VENC_BUFFER_COUNT];};
 static unsigned allocated,freed,live,attempts,fail_at;
-static u32 sizes[6];static void *addresses[6];static unsigned indices[6];
+static u32 sizes[VENC_BUFFER_COUNT];
+static void *addresses[VENC_BUFFER_COUNT];
+static unsigned flags[VENC_BUFFER_COUNT];
 static u32 venc_staging_bytes(void *fmt,u32 width,u32 height){(void)fmt;return ALIGN(width,32)*ALIGN(height,16)*3/2;}
 static void *dma_alloc_attrs(void *dev,u32 n,dma_addr_t *dma,int g,unsigned attrs){
  (void)dev;
  unsigned slot=0;
- while(slot<6&&addresses[slot])slot++;
+ while(slot<VENC_BUFFER_COUNT&&addresses[slot])slot++;
  unsigned call=attempts++;if(fail_at==call+1)return NULL;
- assert(slot<6&&!g&&attrs==(slot==VENC_INPUT&&!allocated?DMA_ATTR_WRITE_COMBINE:0));
- sizes[slot]=n;void *p=malloc(n);assert(p);addresses[slot]=p;indices[slot]=slot;*dma=(uintptr_t)p;allocated++;live++;return p;
+ assert(slot<VENC_BUFFER_COUNT&&!g);
+ sizes[slot]=n;void *p=malloc(n);assert(p);addresses[slot]=p;flags[slot]=attrs;*dma=(uintptr_t)p;allocated++;live++;return p;
+}
+static void *dma_alloc_coherent(void *dev,u32 n,dma_addr_t *dma,int g){
+ return dma_alloc_attrs(dev,n,dma,g,0);
 }
 static void dma_free_attrs(void *dev,u32 n,void *p,dma_addr_t dma,unsigned attrs){
- (void)dev;unsigned i;for(i=0;i<6;i++)if(addresses[i]==p)break;
- assert(i<6&&n==sizes[i]&&dma==(uintptr_t)p&&attrs==(i==VENC_INPUT?DMA_ATTR_WRITE_COMBINE:0));
+ (void)dev;unsigned i;for(i=0;i<VENC_BUFFER_COUNT;i++)if(addresses[i]==p)break;
+ assert(i<VENC_BUFFER_COUNT&&n==sizes[i]&&dma==(uintptr_t)p&&attrs==flags[i]);
  addresses[i]=NULL;freed++;live--;free(p);
 }
 ''' + body + r'''
@@ -60,28 +70,37 @@ int main(void){
    unsigned char *p=c.buffers[i].vaddr;p[stride*rows-1]=0x11;p[bytes-1]=0x22;
   }
   assert(c.buffers[VENC_WORKSPACE].size==0xc0000);
-  assert(c.buffers[VENC_STREAM].size==0x100000&&c.buffers[VENC_ANALYSIS].size==0x110000);
-  assert(allocated==6);
+  assert(c.buffers[VENC_STREAM].size==VENC_BITSTREAM_SIZE);
+  assert(c.buffers[VENC_INTER_BITS].size==0x8000&&c.buffers[VENC_INTRA_BITS].size==0x8000);
+  assert(c.buffers[VENC_INTER_MV].size==0x80000&&c.buffers[VENC_INTRA_PRED].size==0x80000);
+  assert(c.buffers[VENC_QDCT].size==PAGE_SIZE&&allocated==9);
+  assert(!c.buffers[VENC_INPUT].vaddr);
+  fail_at=attempts+1;
+  assert(venc_alloc_staging(&c)==-ENOMEM&&!c.buffers[VENC_INPUT].size&&live==9);
+  fail_at=0;
+  assert(!venc_alloc_staging(&c)&&c.buffers[VENC_INPUT].size==PAGE_ALIGN(bytes));
+  assert(!venc_alloc_staging(&c)&&allocated==10);
   venc_free_buffers(&c);assert(!live&&allocated==freed);
-  for(unsigned i=0;i<6;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
+  for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
 
   /* JPEG encodes intra-only and skips reference/analysis CMA allocations. */
   c.dst_fmt=V4L2_PIX_FMT_JPEG;attempts=allocated=freed=0;
-  assert(!venc_alloc_buffers(&c)&&allocated==3);
-  assert(c.buffers[VENC_INPUT].vaddr&&!c.buffers[VENC_REF0].vaddr&&!c.buffers[VENC_REF1].vaddr);
-  assert(c.buffers[VENC_WORKSPACE].vaddr&&c.buffers[VENC_STREAM].vaddr&&!c.buffers[VENC_ANALYSIS].vaddr);
+  assert(!venc_alloc_buffers(&c)&&allocated==2);
+  assert(!c.buffers[VENC_INPUT].vaddr&&!c.buffers[VENC_REF0].vaddr&&!c.buffers[VENC_REF1].vaddr);
+  assert(c.buffers[VENC_WORKSPACE].vaddr&&c.buffers[VENC_STREAM].vaddr&&!c.buffers[VENC_QDCT].vaddr);
+  assert(!venc_alloc_staging(&c)&&allocated==3);
   venc_free_buffers(&c);assert(!live&&allocated==freed);
-  for(unsigned i=0;i<6;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
+  for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
  }
- for(fail_at=1;fail_at<=6;fail_at++){
+ for(fail_at=1;fail_at<=9;fail_at++){
   struct venc_ctx c={.core=&core,.coded_width=1280,.height=720};attempts=allocated=freed=0;
   assert(venc_alloc_buffers(&c)==-ENOMEM&&!live&&allocated==freed);
-  for(unsigned i=0;i<6;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
+  for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
  }
- for(fail_at=1;fail_at<=3;fail_at++){
+ for(fail_at=1;fail_at<=2;fail_at++){
   struct venc_ctx c={.core=&core,.coded_width=1920,.height=1080,.dst_fmt=V4L2_PIX_FMT_JPEG};attempts=allocated=freed=0;
   assert(venc_alloc_buffers(&c)==-ENOMEM&&!live&&allocated==freed);
-  for(unsigned i=0;i<6;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
+  for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
  }
  return 0;
 }

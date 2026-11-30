@@ -786,17 +786,16 @@ static void venc_buffspec_init(struct venc_ctx *ctx)
 	if (ctx->dst_fmt == V4L2_PIX_FMT_JPEG)
 		return;
 
-	ctx->mem.dct_start = ctx->buffers[VENC_INPUT].paddr;
-	ctx->mem.dct_end = ctx->mem.dct_start + ctx->buffers[VENC_INPUT].size - 1;
+	ctx->mem.dct_start = ctx->buffers[VENC_QDCT].paddr;
+	ctx->mem.dct_end = ctx->mem.dct_start + ctx->buffers[VENC_QDCT].size - 1;
 	ctx->mem.dec0_y = ctx->buffers[VENC_REF0].paddr;
 	ctx->mem.dec0_uv = ctx->mem.dec0_y + cw * ch;
 	ctx->mem.dec1_y = ctx->buffers[VENC_REF1].paddr;
 	ctx->mem.dec1_uv = ctx->mem.dec1_y + cw * ch;
-	base = ctx->buffers[VENC_ANALYSIS].paddr;
-	ctx->mem.inter_bits = base;
-	ctx->mem.inter_mv = base + 0x8000;
-	ctx->mem.intra_bits = base + 0x88000;
-	ctx->mem.intra_pred = base + 0x90000;
+	ctx->mem.inter_bits = ctx->buffers[VENC_INTER_BITS].paddr;
+	ctx->mem.inter_mv = ctx->buffers[VENC_INTER_MV].paddr;
+	ctx->mem.intra_bits = ctx->buffers[VENC_INTRA_BITS].paddr;
+	ctx->mem.intra_pred = ctx->buffers[VENC_INTRA_PRED].paddr;
 
 	ctx->dblk_canvas = (ctx->canvas[2] << 16) | (ctx->canvas[1] << 8) |
 			   ctx->canvas[0];
@@ -870,29 +869,30 @@ static void venc_free_buffers(struct venc_ctx *ctx)
 
 static int venc_alloc_buffers(struct venc_ctx *ctx)
 {
-	static const u32 sizes[] = {
-		0, 0, 0, 0xc0000, 0x100000, 0x110000
+	static const u32 sizes[VENC_BUFFER_COUNT] = {
+		[VENC_WORKSPACE] = 0xc0000,
+		[VENC_STREAM] = VENC_BITSTREAM_SIZE,
+		[VENC_INTER_BITS] = 0x8000,
+		[VENC_INTER_MV] = 0x80000,
+		[VENC_INTRA_BITS] = 0x8000,
+		[VENC_INTRA_PRED] = 0x80000,
+		/* MFDIN supplies raw input independently of the QDCT ring. */
+		[VENC_QDCT] = PAGE_SIZE,
 	};
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(ctx->buffers); i++) {
-		/* JPEG encodes intra-only directly to the bitstream without references. */
+	for (i = VENC_REF0; i < ARRAY_SIZE(ctx->buffers); i++) {
+		/* JPEG uses the firmware workspace and bitstream buffer. */
 		if (ctx->dst_fmt == V4L2_PIX_FMT_JPEG &&
-		    (i == VENC_REF0 || i == VENC_REF1 || i == VENC_ANALYSIS))
+		    i != VENC_WORKSPACE && i != VENC_STREAM)
 			continue;
 		ctx->buffers[i].size = sizes[i];
-		/* MFDIN reads raw planes, not the vendor private MB input ABI. */
-		if (i == VENC_INPUT)
-			ctx->buffers[i].size = PAGE_ALIGN(venc_staging_bytes(ctx->src,
-					ctx->coded_width, ctx->height));
-		else if (i == VENC_REF0 || i == VENC_REF1)
+		if (i == VENC_REF0 || i == VENC_REF1)
 			/* Reference canvases are NV12, independent of input format. */
 			ctx->buffers[i].size = PAGE_ALIGN(ALIGN(ctx->coded_width, 32) *
 					ALIGN(ctx->height, 16) * 3 / 2);
-		/* CPU only writes staging; combine stores before the DMA kick. */
-		ctx->buffers[i].vaddr = dma_alloc_attrs(ctx->core->dev,
-			ctx->buffers[i].size, &ctx->buffers[i].paddr, GFP_KERNEL,
-			i == VENC_INPUT ? DMA_ATTR_WRITE_COMBINE : 0);
+		ctx->buffers[i].vaddr = dma_alloc_coherent(ctx->core->dev,
+			ctx->buffers[i].size, &ctx->buffers[i].paddr, GFP_KERNEL);
 		if (!ctx->buffers[i].vaddr) {
 			dev_err(ctx->core->dev, "DMA region %u (%u bytes) unavailable\n",
 				i, ctx->buffers[i].size);
@@ -901,7 +901,26 @@ static int venc_alloc_buffers(struct venc_ctx *ctx)
 		}
 	}
 
-	memset(ctx->buffers[VENC_INPUT].vaddr, 0, ctx->buffers[VENC_INPUT].size);
+	return 0;
+}
+
+static int venc_alloc_staging(struct venc_ctx *ctx)
+{
+	u32 size = PAGE_ALIGN(venc_staging_bytes(ctx->src, ctx->coded_width,
+					       ctx->height));
+	dma_addr_t address;
+	void *buffer;
+
+	if (ctx->buffers[VENC_INPUT].vaddr)
+		return 0;
+	buffer = dma_alloc_attrs(ctx->core->dev, size, &address, GFP_KERNEL,
+				 DMA_ATTR_WRITE_COMBINE);
+	if (!buffer)
+		return -ENOMEM;
+	memset(buffer, 0, size);
+	ctx->buffers[VENC_INPUT].vaddr = buffer;
+	ctx->buffers[VENC_INPUT].paddr = address;
+	ctx->buffers[VENC_INPUT].size = size;
 	return 0;
 }
 
@@ -1287,8 +1306,8 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 	struct v4l2_pix_format_mplane pix = {
 		.width = ctx->width, .height = ctx->height,
 	};
-	dma_addr_t staging = ctx->buffers[VENC_INPUT].paddr;
-	u8 *dst = ctx->buffers[VENC_INPUT].vaddr, *src;
+	dma_addr_t staging;
+	u8 *dst, *src;
 	u32 rows = ALIGN(ctx->height, 16), width;
 	bool direct = fmt->planes == 2;
 	unsigned int i;
@@ -1317,6 +1336,11 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 			ctx->core->direct_frames++;
 			return 0;
 		}
+		ret = venc_alloc_staging(ctx);
+		if (ret)
+			return ret;
+		staging = ctx->buffers[VENC_INPUT].paddr;
+		dst = ctx->buffers[VENC_INPUT].vaddr;
 		src = venc_input_begin_cpu(b, 0);
 		if (!src)
 			return -EFAULT;
@@ -1348,6 +1372,11 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 		ctx->core->direct_frames++;
 		return 0;
 	}
+	ret = venc_alloc_staging(ctx);
+	if (ret)
+		return ret;
+	staging = ctx->buffers[VENC_INPUT].paddr;
+	dst = ctx->buffers[VENC_INPUT].vaddr;
 	start = ktime_get();
 	for (i = 0; i < fmt->planes; i++) {
 		width = venc_canvas_bytes(fmt, ctx->coded_width, i);

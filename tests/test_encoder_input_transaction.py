@@ -54,9 +54,12 @@ struct venc_ctx {struct venc_core *core;const struct venc_format *src;u32 src_fo
  struct {dma_addr_t paddr;u8 *vaddr;} buffers[2];dma_addr_t input[3];u32 quant,jpeg_quality;
  bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps;struct {u32 bitstream_start;} mem;};
 struct vb2_buffer {unsigned num_planes;u8 *data[3];u32 size[3],payload[3];bool imported;};
-static unsigned waits,begins,ends,kicks,done,barriers,active;
-static int wait_error,begin_fail=-1,end_fail=-1;static bool direct;
+static unsigned waits,begins,ends,kicks,done,barriers,active,staging_requests;
+static int wait_error,begin_fail=-1,end_fail=-1,staging_error;static bool direct;
 static dma_addr_t imported_address=0x200000;
+static int venc_alloc_staging(struct venc_ctx *c){
+ assert(c->buffers[VENC_INPUT].vaddr&&!active);staging_requests++;return staging_error;
+}
 static inline int venc_input_wait(struct vb2_buffer *b){(void)b;assert(!active);waits++;return wait_error;}
 static void *venc_input_begin_cpu(struct vb2_buffer *b,unsigned i){
  assert(!active&&i<b->num_planes);begins++;if((int)i==begin_fail)return NULL;active=1u<<i;return b->data[i];
@@ -90,7 +93,7 @@ static void venc_write(struct venc_core *c,u32 reg,u32 v){(void)c;(void)reg;(voi
 static void reinit_completion(int *c){(void)c;}
 static void venc_amrisc_start(struct venc_core *c){(void)c;assert(!active);kicks++;}
 ''' + canvas + layout + stage + encode + r'''
-static void reset(void){waits=begins=ends=kicks=done=barriers=active=0;wait_error=0;begin_fail=end_fail=-1;direct=false;}
+static void reset(void){waits=begins=ends=kicks=done=barriers=active=staging_requests=0;wait_error=staging_error=0;begin_fail=end_fail=-1;direct=false;}
 int main(void){
  u8 y[2048],u[1024],v[1024],staging[2048],bitstream[1024],output[2048];
  memset(y,0x31,sizeof(y));memset(u,0x72,sizeof(u));memset(v,0x93,sizeof(v));memset(bitstream,0x55,sizeof(bitstream));bitstream[126]=0xff;bitstream[127]=0xd9;
@@ -100,6 +103,9 @@ int main(void){
   struct venc_core core={0};struct venc_ctx c={.core=&core,.src=fmt,.src_fourcc=layout?fmt->fourcc:V4L2_PIX_FMT_NV12,.width=32,.height=16,.coded_width=32,
    .buffers={{0x100000,staging},{0x500000,bitstream}},.mem={0x500000}};
   struct vb2_buffer src={.num_planes=planes,.imported=true,.data={y,u,v},.size={sizeof(y),sizeof(u),sizeof(v)},.payload={768,512,512}},dst={.num_planes=1,.data={output},.size={sizeof(output)}};
+  reset();staging_error=-ENOMEM;
+  assert((jpeg?venc_encode_jpeg(&c,&src,&dst):venc_encode_frame(&c,&src,&dst,false))==-ENOMEM);
+  assert(staging_requests==1&&!begins&&!ends&&!kicks&&!core.copied_frames);
   for(int fault=0;fault<3;fault++)for(unsigned plane=0;plane<planes;plane++){
    reset();core=(struct venc_core){0};
    if(fault==0)end_fail=plane;else if(fault==1)begin_fail=plane;else wait_error=-ETIMEDOUT;
@@ -115,7 +121,7 @@ int main(void){
   if(layout<2){
    reset();core=(struct venc_core){0};direct=true;
    assert(!(jpeg?venc_encode_jpeg(&c,&src,&dst):venc_encode_frame(&c,&src,&dst,false)));
-   assert(waits==1&&!begins&&!ends&&kicks==1&&core.direct_frames==1&&!core.copied_frames);
+   assert(waits==1&&!staging_requests&&!begins&&!ends&&kicks==1&&core.direct_frames==1&&!core.copied_frames);
    assert(c.input[0]==0x200000&&c.input[1]==0x200000+(layout?0x10000:32*16));
   }
  }

@@ -80,6 +80,12 @@ struct venc_format {
 	u32 max_width;		/* 0 for the encoder's 1920 */
 };
 
+enum venc_buffer_id {
+	VENC_INPUT, VENC_REF0, VENC_REF1, VENC_WORKSPACE, VENC_STREAM,
+	VENC_INTER_BITS, VENC_INTER_MV, VENC_INTRA_BITS, VENC_INTRA_PRED,
+	VENC_QDCT, VENC_BUFFER_COUNT,
+};
+
 struct venc_ctx {
 	struct v4l2_fh fh;
 	struct venc_core *core;
@@ -131,7 +137,7 @@ struct venc_ctx {
 		void *vaddr;
 		dma_addr_t paddr;
 		u32 size;
-	} buffers[6]; /* input, reference 0/1, firmware, bitstream, analysis */
+	} buffers[VENC_BUFFER_COUNT];
 	const struct firmware *fw;
 
 	struct {
@@ -153,10 +159,6 @@ struct venc_ctx {
 	u32 sps_pps_size;
 	void *sps_pps;
 	bool initialized;
-};
-
-enum venc_buffer_id {
-	VENC_INPUT, VENC_REF0, VENC_REF1, VENC_WORKSPACE, VENC_STREAM, VENC_ANALYSIS
 };
 
 static inline void *venc_stream_vaddr(struct venc_ctx *ctx)

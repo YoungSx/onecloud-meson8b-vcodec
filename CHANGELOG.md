@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.12 — 2026-11-30
+
+- Allocate encoder input staging on the first copy and allocate the four H.264
+  analysis regions independently to reduce CMA contention during transcode.
+
 ## v0.6.11 — 2026-11-30
 
 - Use full-range YUV for JPEG colorspace with default quantization in GE2D.
