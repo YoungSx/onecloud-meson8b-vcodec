@@ -1709,8 +1709,6 @@ static bool venc_pick_picture(struct venc_ctx *ctx, bool new_session)
 	if (new_session) {
 		ctx->gop_idx = 0;
 		ctx->rc_restart = true;
-		memset(&ctx->rc_measure, 0, sizeof(ctx->rc_measure));
-		ctx->rc_unreachable_reported = false;
 	}
 	idr = ctx->force_key || !ctx->gop_idx ||
 	      (ctx->gop_size && ctx->gop_idx >= ctx->gop_size);
@@ -1787,7 +1785,7 @@ static int venc_account_picture(struct venc_ctx *ctx, bool idr, u32 bytes,
 		if (ctx->picture_rc) {
 			venc_rc_update(&ctx->rc, bytes, ctx->quant, idr);
 			venc_rc_measure(m, &ctx->rc, bytes, ctx->quant, idr);
-			if (m->streak_ns >= 1000000000u &&
+			if (m->streak_frames * ctx->rc.numerator >= ctx->rc.denominator &&
 			    m->current_bps > ctx->rc.bitrate + ctx->rc.bitrate / 10 &&
 			    !ctx->rc_unreachable_reported) {
 				dev_warn_ratelimited(core->dev,
@@ -1806,7 +1804,7 @@ static int venc_account_picture(struct venc_ctx *ctx, bool idr, u32 bytes,
 	core->rc_stats.window_ns = m->window_ns;
 	core->rc_stats.qp = ctx->quant;
 	core->rc_stats.saturated_frames = m->saturated_frames;
-	core->rc_stats.saturated_ns = m->saturated_ns;
+	core->rc_stats.saturated_ns = venc_rc_elapsed_ns(&ctx->rc, m->saturated_frames);
 	core->rc_stats.overshoots = m->overshoots;
 	core->rc_stats.overflows = m->overflows;
 	core->rc_stats.peak_limit_bps = ctx->limit.peak_bps;

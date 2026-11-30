@@ -147,8 +147,16 @@ int main(void)
 	assert(venc_rc_budget(&rc) == 2000000 / 30);
 	venc_rc_update(&rc, 10000, 26, false);
 	u64 model = rc.p_complexity;
+	s32 previous_qp = rc.qp;
 	venc_rc_configure(&rc, &config, false, 26);
 	assert(rc.bitrate == 3000000 && rc.fullness == 0 && rc.p_complexity == model);
+	assert(venc_rc_picture_qp(&rc, false) == previous_qp - VENC_RC_MAX_DOWN);
+	previous_qp = rc.qp;
+	config.bitrate = 200000;
+	venc_rc_configure(&rc, &config, false, 26);
+	assert(rc.p_complexity == model &&
+	       venc_rc_picture_qp(&rc, false) == previous_qp + VENC_RC_MAX_UP);
+	config.bitrate = 3000000;
 	config.numerator = 1001;
 	config.denominator = 30000;
 	venc_rc_configure(&rc, &config, false, 26);
@@ -166,8 +174,8 @@ int main(void)
 	configure(&rc, 2000000);
 	for (int frame = 0; frame < 300; frame++)
 		venc_rc_measure(&measurement, &rc, 10000, 32, false);
-	assert(measurement.count <= 31 && measurement.count >= 30);
-	assert(measurement.current_bps >= 2399990 && measurement.current_bps <= 2400010);
+	assert(measurement.count == 30 && measurement.window_ns == 1000000000u);
+	assert(measurement.current_bps == 2400000);
 	assert(measurement.saturated_frames == 300 && measurement.overshoots == 300);
 	assert(measurement.bytes == 3000000);
 	/* First IDR in a long GOP uses qp_max as its ceiling, not the P ceiling. */
@@ -181,15 +189,13 @@ int main(void)
 	measurement = (struct venc_rc_measurement){0};
 	for (int frame = 0; frame < 29; frame++)
 		venc_rc_measure(&measurement, &rc, 10000, 32, false);
-	assert(measurement.streak_ns < 1000000000);
+	assert(measurement.streak_frames == 29);
 	venc_rc_measure(&measurement, &rc, 10000, 31, true);
-	for (int frame = 0; frame < 2; frame++)
-		venc_rc_measure(&measurement, &rc, 10000, 32, false);
-	assert(measurement.streak_ns >= 1000000000 &&
-	       measurement.streak_ns == measurement.saturated_ns &&
-	       measurement.saturated_frames == 31);
+	venc_rc_measure(&measurement, &rc, 10000, 32, false);
+	assert(measurement.streak_frames == 30 && measurement.saturated_frames == 30);
+	assert(venc_rc_elapsed_ns(&rc, measurement.saturated_frames) == 1000000000u);
 	venc_rc_measure(&measurement, &rc, 10000, 31, false);
-	assert(!measurement.streak_ns);
+	assert(!measurement.streak_frames);
 	/* Raising qp_min above the P ceiling raises the effective P measurement ceiling. */
 	measurement = (struct venc_rc_measurement){0};
 	rc.idr_run = 0;
@@ -204,7 +210,8 @@ int main(void)
 	rc.denominator = 30000;
 	for (int frame = 0; frame < 300; frame++)
 		venc_rc_measure(&measurement, &rc, 10000, 26, false);
-	assert(measurement.current_bps >= 2397590 && measurement.current_bps <= 2397620);
+	assert(measurement.count == 30 && measurement.window_ns == 1001000000u);
+	assert(measurement.current_bps == 2397602);
 	assert(!measurement.saturated_frames);
 	puts("rate control checks passed");
 	return 0;

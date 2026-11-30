@@ -7,6 +7,12 @@ changed.
 
 ## Unreleased
 
+## v0.6.8 — 2026-11-30
+
+- Recompute the next H.264 picture QP immediately after a bitrate change.
+- Measure the bitrate window and saturation duration from the negotiated
+  rational frame period.
+
 ## v0.6.7 — 2026-11-29
 
 - Negotiate VC-1 Advanced Profile down to 176 pixels wide so CIF-family

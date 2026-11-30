@@ -17,8 +17,9 @@ fixed I/P QPs.
 请求留给下一帧。GOP1 和密集强制 IDR 使用 I 模型与每帧预算。
 
 Pending controls apply when a picture is selected; that picture is accounted
-against the same configuration. Retargeting preserves complexity and clears
-the error bucket. A period change or new STREAMOFF/ON session resets history.
+against the same configuration. Retargeting preserves complexity, clears
+the error bucket and computes the next QP with the existing step limits.
+A period change or new STREAMOFF/ON session resets history.
 Force-key requests are consumed at selection, so a request arriving during an
 IDR remains pending. All-IDR and dense forced-IDR runs use the I-picture model
 and a per-picture budget.
