@@ -96,6 +96,14 @@ int main(void){
  b.planes[0].payload=b.planes[0].size;
  struct meson8b_ge2d_image image=ge2d_buffer_image(&b,&c.input);
  assert(image.address[1]==image.address[0]+c.input.plane_fmt[0].bytesperline*c.input.height);
+ struct v4l2_pix_format_mplane color={.colorspace=V4L2_COLORSPACE_JPEG};
+ assert(ge2d_image_colorspace(&color)==MESON8B_GE2D_CS_BT601_FULL);
+ color.quantization=V4L2_QUANTIZATION_LIM_RANGE;
+ assert(ge2d_image_colorspace(&color)==MESON8B_GE2D_CS_BT601_LIM);
+ color.quantization=V4L2_QUANTIZATION_DEFAULT;color.colorspace=V4L2_COLORSPACE_REC709;
+ assert(ge2d_image_colorspace(&color)==MESON8B_GE2D_CS_BT709_LIM);
+ color.quantization=V4L2_QUANTIZATION_FULL_RANGE;
+ assert(ge2d_image_colorspace(&color)==MESON8B_GE2D_CS_BT709_FULL);
  b.planes[0].address=UINT32_MAX-15;image=ge2d_buffer_image(&b,&c.input);
  assert(!image.width&&ge2d_prepare(&b)==-EINVAL);
  b.planes[0].address=0x1000000;

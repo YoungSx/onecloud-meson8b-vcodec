@@ -807,8 +807,14 @@ ge2d_image_colorspace(const struct v4l2_pix_format_mplane *format)
 	bool bt709 = format->ycbcr_enc == V4L2_YCBCR_ENC_709 ||
 		     (format->ycbcr_enc == V4L2_YCBCR_ENC_DEFAULT &&
 		      format->colorspace == V4L2_COLORSPACE_REC709);
-	bool full = format->quantization == V4L2_QUANTIZATION_FULL_RANGE;
+	u32 quantization = format->quantization;
+	bool full;
 
+	/* The matrix uses the quantization of the YUV side. */
+	if (quantization == V4L2_QUANTIZATION_DEFAULT)
+		quantization = V4L2_MAP_QUANTIZATION_DEFAULT(false, format->colorspace,
+							    format->ycbcr_enc);
+	full = quantization == V4L2_QUANTIZATION_FULL_RANGE;
 	if (bt709)
 		return full ? MESON8B_GE2D_CS_BT709_FULL : MESON8B_GE2D_CS_BT709_LIM;
 	return full ? MESON8B_GE2D_CS_BT601_FULL : MESON8B_GE2D_CS_BT601_LIM;

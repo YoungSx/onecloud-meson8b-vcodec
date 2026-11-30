@@ -7,6 +7,10 @@ changed.
 
 ## Unreleased
 
+## v0.6.11 — 2026-11-30
+
+- Use full-range YUV for JPEG colorspace with default quantization in GE2D.
+
 ## v0.6.10 — 2026-11-30
 
 - Deliver the older pending MPEG-4 reference picture before the final I-picture
