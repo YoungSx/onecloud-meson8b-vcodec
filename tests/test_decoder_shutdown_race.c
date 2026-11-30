@@ -16,6 +16,7 @@ typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t dma_addr_t;
 #define VDEC_REVISION_MESON8B 1
 #define VDEC_REVISION_SM1 2
 #define V4L2_FIELD_NONE 0
+#define V4L2_PIX_FMT_MPEG4 1
 #define V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE 1
 #define V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE 2
 #define V4L2_FMT_FLAG_DYN_RESOLUTION 1
@@ -45,7 +46,7 @@ struct vb2_v4l2_buffer {int unused;};
 struct v4l2_m2m_buffer {int vb;};
 struct amvdec_codec_ops {int (*stop)(struct amvdec_session *);void (*drain)(struct amvdec_session *);void (*quiesce)(struct amvdec_session *);};
 struct amvdec_ops {int (*stop)(struct amvdec_session *);};
-struct amvdec_format {struct amvdec_codec_ops *codec_ops;struct amvdec_ops *vdec_ops;int flags;};
+struct amvdec_format {struct amvdec_codec_ops *codec_ops;struct amvdec_ops *vdec_ops;int flags;u32 pixfmt;};
 struct platform {int revision,ao_sysctrl_offset;};
 struct amvdec_core {void *dev,*dev_dec,*regmap_ao,*vdec_1_clk,*dos_clk,*dos_parser_clk;int vdec_irq;_Atomic(void *) cur_sess;struct platform *platform;};
 struct amvdec_pool {struct work_struct work;};

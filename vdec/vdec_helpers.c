@@ -779,6 +779,7 @@ int amvdec_flush_lmem_tail(struct amvdec_session *sess)
 {
 	struct amvdec_core *core = sess->core;
 	u32 kind, b_slot, new_ref, old_ref;
+	u32 reference_mask = 0;
 	u32 status = 0, wrrsp = 0;
 	int first = -1;
 
@@ -803,6 +804,10 @@ int amvdec_flush_lmem_tail(struct amvdec_session *sess)
 
 	amvdec_write_dos(core, MDB_ADDR_REG, 0x52);
 	kind = amvdec_read_dos(core, MDB_DATA_REG);
+	if (kind == 1 && sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4) {
+		amvdec_write_dos(core, MDB_ADDR_REG, 0x53);
+		reference_mask = amvdec_read_dos(core, MDB_DATA_REG);
+	}
 	amvdec_write_dos(core, MDB_ADDR_REG, 0x55);
 	b_slot = amvdec_read_dos(core, MDB_DATA_REG);
 	amvdec_write_dos(core, MDB_ADDR_REG, 0x56);
@@ -815,6 +820,11 @@ int amvdec_flush_lmem_tail(struct amvdec_session *sess)
 		first = old_ref;
 	else if (kind == 3 && b_slot < 4)
 		first = b_slot;
+	/* A final I-VOP can still hold both references in display order. */
+	else if (reference_mask && old_ref < 4 && new_ref < 4 &&
+		 old_ref != new_ref &&
+		 (reference_mask & BIT(old_ref)) && (reference_mask & BIT(new_ref)))
+		first = old_ref;
 
 	/* MDB_DATA_REG is read-only on S805; clear host recycle mailbox before resume. */
 	amvdec_write_dos(core, AV_SCRATCH_8, 0);

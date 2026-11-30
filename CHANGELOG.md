@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.10 — 2026-11-30
+
+- Deliver the older pending MPEG-4 reference picture before the final I-picture
+  when both slots are still held by the firmware.
+
 ## v0.6.9 — 2026-11-30
 
 - Use both MPEG-4 Part 2 motion-vector codes when decoding B-picture video

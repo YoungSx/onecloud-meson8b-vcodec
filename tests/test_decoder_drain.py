@@ -323,11 +323,13 @@ typedef uint32_t u32;
 #define VDEC_REVISION_MESON8B 1
 #define VDEC_REVISION_GXBB 2
 #define V4L2_FIELD_NONE 0
+#define V4L2_PIX_FMT_MPEG4 1
 #include "dos_regs.h"
 struct device { int unused; };
 struct vdec_platform { int revision; };
 struct amvdec_core { struct device *dev; const struct vdec_platform *platform; };
-struct amvdec_session { struct amvdec_core *core; };
+struct amvdec_format { u32 pixfmt; };
+struct amvdec_session { struct amvdec_core *core; struct amvdec_format *fmt_out; };
 static u32 regs[65536];
 static u32 lmem[1024];
 static u32 mps_history[8];
@@ -375,7 +377,8 @@ int main(void) {
     struct vdec_platform gx = { .revision = VDEC_REVISION_GXBB };
     struct vdec_platform m8b = { .revision = VDEC_REVISION_MESON8B };
     struct amvdec_core core = { .dev = &dev, .platform = &gx };
-    struct amvdec_session s = { .core = &core };
+    struct amvdec_format format = { .pixfmt = V4L2_PIX_FMT_MPEG4 };
+    struct amvdec_session s = { .core = &core, .fmt_out = &format };
 
     lmem[0x52] = 2; lmem[0x56] = 1; lmem[0x57] = 0;
     amvdec_flush_lmem_tail(&s);
@@ -396,6 +399,25 @@ int main(void) {
     lmem[0x52] = 3; lmem[0x53] = 0x5; lmem[0x55] = 2; lmem[0x56] = 0; lmem[0x57] = 1;
     amvdec_flush_lmem_tail(&s);
     assert(done_count == 2 && done_slots[0] == 2 && done_slots[1] == 0);
+
+    const struct { u32 pixfmt, mask, old_slot, count; } i_cases[] = {
+        { V4L2_PIX_FMT_MPEG4, 0xa, 3, 2 },
+        { V4L2_PIX_FMT_MPEG4, 0x2, 3, 1 },
+        { V4L2_PIX_FMT_MPEG4, 0x8, 3, 1 },
+        { V4L2_PIX_FMT_MPEG4, 0x2, 1, 1 },
+        { V4L2_PIX_FMT_MPEG4, 0x2, 0xff, 1 },
+        { 0, 0xa, 3, 1 },
+    };
+    for (unsigned int i = 0; i < ARRAY_SIZE(i_cases); i++) {
+        reset_sim();
+        format.pixfmt = i_cases[i].pixfmt;
+        lmem[0x52] = 1; lmem[0x53] = i_cases[i].mask; lmem[0x55] = 0xff;
+        lmem[0x56] = 1; lmem[0x57] = i_cases[i].old_slot;
+        amvdec_flush_lmem_tail(&s);
+        assert(done_count == i_cases[i].count && done_slots[done_count - 1] == 1);
+        if (done_count == 2)
+            assert(done_slots[0] == 3);
+    }
 
     reset_sim();
     lmem[0x52] = 0; lmem[0x53] = 0x1; lmem[0x55] = 0xff; lmem[0x56] = 0; lmem[0x57] = 0xff;
