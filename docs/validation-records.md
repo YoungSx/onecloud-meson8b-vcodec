@@ -3155,3 +3155,24 @@ SHA-256 为 `ea3fd9a915e4ab87ba865970fc8e9643d830342d9ab0285d664e3cca2187663b`�
 申请 1734 页时，本轮持有 14072 页（54.97 MiB），仍在首幅编码前失败。
 两轮分别记录 127、100 个事件，无丢失，退出后本轮持有页数均为零。
 生产恢复 v0.6.11，帧池归零，五项 HTTP 检查通过。
+
+## 11-30 DivX 固件对照
+
+S805 / Linux 5.15.79-meson，以 v0.6.11 为基线。临时解码模块
+（SHA-256 `df8c8c212653c3658f8ca72a2dab4535e39c1836616a94458d5bff974f99c911`）
+仅改 MPEG-4 固件文件名。两条 352×240 的 MPEG-4 Part 2 `DIVX` I/P
+样片各取 50 帧。厂商 `vmpeg4_mc_4`、原版 `vmpeg4_mc_5` 和在役
+视频包标记修正版三组各 100/100，完整 NV12M 输出逐字节一致，PTS
+顺序正确，每条流各收到一次 LAST 后 EOS。对独立 FFmpeg 参考，
+`odivx.avi` 和 `10-short.avi` 的最大 16×16 亮度块 MAD 分别为
+1.656 和 0.441，均通过 2 的门槛。样片来自
+[FFmpeg testsuite](https://samples.ffmpeg.org/testsuite/odivx.avi)
+和 [OpenDivX 样片库](https://samples.ffmpeg.org/V-codecs/OpenDivX/10-short.avi)。
+
+厂商 `vmpeg4_mc_311` 使用尺寸前缀及逐帧长度封装，320×240、
+352×288 两条合成 MSMPEG4v3 I/P 流均交付 14/14，PTS 和 LAST/EOS
+正确。以同一亮度块门槛验收，分别有 14、13 幅超差，最大 MAD
+为 4.402、6.203。FFmpeg 的 int、simple、faani、xvid 四种 IDCT
+均检出同样的失败帧。两次试验结束后恢复 v0.6.11，删除临时固件，
+帧池归零，五项 HTTP 检查通过。见
+[#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29)。
