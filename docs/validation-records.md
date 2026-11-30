@@ -3080,3 +3080,18 @@ SHA-256 分别为
 回退到 v0.6.10 默认路径后帧池归零，五项 HTTP 检查通过。
 标准应用接入、真实 DMA 停滞恢复和 60 秒全链性能继续跟踪。
 见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
+
+同版模块用未修改的 GStreamer 1.16.3，通过
+`v4l2h264dec → v4l2convert → v4l2h264enc` 验收两段 DMA-BUF 交接。
+GE2D 和编码器在两组中各成功收到 36 次 DMA-BUF QBUF。
+独立软解确认 720p→640×360 和 1080p→1280×720 均为 36/36，最低
+单平面 PSNR 分别为 36.72 和 39.66 dB。720p 输出的输入面容量按
+360 行协商，编码器所需的宏块高度为 368，36 帧走内部复制。
+1080p 样片声明一个参考帧和零重排，编码器直读 36 次，复制为零。
+
+1080p 测试采样最低 `CmaFree=0 KiB`。另一个 1080p 样片声明四个
+参考帧和两帧重排，编码会话在 CMA 分配时返回 `-ENOMEM`。
+输出验证仍使用相同的 64 MiB CMA 及固定时钟。试验后帧池归零，
+五项 HTTP 检查通过。普通源的 CMA 余量、长片和完整应用性能仍
+由 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)
+和 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) 跟踪。
