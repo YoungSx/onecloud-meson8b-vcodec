@@ -3081,6 +3081,21 @@ SHA-256 分别为
 标准应用接入、真实 DMA 停滞恢复和 60 秒全链性能继续跟踪。
 见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
 
+## 11-30 WMV3 早期变换语法改写对照
+
+在工作机记录早期样片的 TTBLK 和独立子块模式。三个样片中，
+早期规则额外读取的 10311 个子块模式都有独立 TTBLK。离线试验用
+正式语法的单半块或双半块 TTBLK 表示同一变换，去除被其表达的
+子块模式，保留系数、时间戳和帧顺序。三条改写流由原版 FFmpeg
+严格软解，64 幅可见像素均与原始输入的软解逐字节一致。
+
+在役 v0.6.13 使用单 CAPTURE 缓冲解码三条改写流。
+`niceday`、Main、Simple 分别交付 16/16、24/24、24/24，
+最大 16×16 亮度块 MAD 为 0.328、0.355、0。PTS 与原流试验一致，
+三组均由客户端报告 LAST 和 EOS。帧池归零，五项 HTTP 检查通过。
+改写试验依赖软件解码取得变换码的精确比特位置，尚需实现原生
+早期 WMV3 输入的兼容路径。见 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)。
+
 同版模块用未修改的 GStreamer 1.16.3，通过
 `v4l2h264dec → v4l2convert → v4l2h264enc` 验收两段 DMA-BUF 交接。
 GE2D 和编码器在两组中各成功收到 36 次 DMA-BUF QBUF。
