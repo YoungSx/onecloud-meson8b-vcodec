@@ -3204,3 +3204,21 @@ S805 / Linux 5.15.79-meson 的 v0.6.11 在原始 10、18 单元前缀均
 这些对照未触及长期参考列表、POC wrap 或 MPRED 的实现验收。
 试验结束后确认在役 v0.6.11、帧池归零及五项 HTTP 检查。
 见 [#21](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/21)。
+
+## 11-30 HCODEC 多 slice 帧内状态
+
+S805 / Linux 5.15.79-meson，以 v0.6.11 为基线。临时编码模块
+（SHA-256 `f41ad929774ea365b0593348a5d66b2a5762e0cf9116a4ec56f3752c6c6da547`）
+在编码期间按约 3 ms 间隔读取命令状态、VLC 写指针、累计字节数和
+图像位置，并记录 mailbox 中断。两组各编码 6 幅 720p 运动画面，
+固定 QP 27、GOP 3，分别生成每幅 1 和 12 个 slice NAL。两组均
+通过 PTS、EOS 和原版 FFmpeg 严格软解 6/6。
+
+单 slice 与多 slice 的每幅图均只记录一次图像完成中断，状态为
+`ENCODER_IDR_DONE`，包括 P 图。多 slice 可见图像位置和写指针
+在完成前变化。例如一幅 IDR 在第 6.71 ms 读到写指针偏移 22656、
+累计 22709 字节，此时采样的状态是厂商定义的
+`ENCODER_NON_IDR_INTRA`。中断时两个字节读数为 42752 和 42748。
+采样只记录寄存器，尚未建立提前可读的完整 NAL 边界或 DMA 发布协议。
+试验后恢复 v0.6.11，帧池归零，五项 HTTP 检查通过。见
+[#22](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/22)。

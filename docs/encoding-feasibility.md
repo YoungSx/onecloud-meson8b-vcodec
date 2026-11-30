@@ -66,3 +66,7 @@ H.264 B/CABAC/Main/High 的可用编码路径尚未发现；11-28 再次核对�
 并在帧末读一次 `VLC_TOTAL_BYTES`，无 slice-ready 中断/偏移寄存器（#20/#22 继续保持开放研究边界）。
 这些需要固件/寄存器依据、逐帧内容、时延与服务并存实测；多分片NAL已经存在
 不等于硬件能在整帧前交付。GE2D也需要Meson8b实际转换验证后才能集成。
+
+720p 多 slice 实测中，VLC 写指针和图像位置在帧内推进，12 个 slice
+的每幅图只收到一次图像完成中断。标准 CAPTURE 以完整 access unit
+交付。详见 [帧内状态对照](validation-records.md#11-30-hcodec-多-slice-帧内状态)。
