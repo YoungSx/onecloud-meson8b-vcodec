@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.14 — 2026-11-30
+
+- Add an opt-in H.264 tracepoint for firmware picture slots, stream offsets,
+  and matched presentation timestamps.
+
 ## v0.6.13 — 2026-11-30
 
 - Support RGB565 input and output on the optional GE2D V4L2 device.

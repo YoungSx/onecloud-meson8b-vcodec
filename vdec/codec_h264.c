@@ -14,6 +14,9 @@
 #include "codec_h264.h"
 #include "codec-par.h"
 
+#define CREATE_TRACE_POINTS
+#include "trace-h264.h"
+
 #define SIZE_EXT_FW	(20 * SZ_1K)
 #define SIZE_WORKSPACE	0x1ee000
 #define SIZE_SEI	(8 * SZ_1K)
@@ -514,6 +517,12 @@ static void codec_h264_frames_ready(struct amvdec_session *sess, u32 status)
 		frames[i].offset |= get_offset_msb(core, i);
 		frames[i].has_timestamp = amvdec_timestamp_for_offset(sess,
 			frames[i].offset, &frames[i].timestamp);
+		if (trace_h264_picture_ready_enabled())
+			trace_h264_picture_ready(core->vdev_dec->minor, i,
+						 frames[i].status & BUF_IDX_MASK,
+						 frames[i].offset, frames[i].status,
+						 frames[i].has_timestamp,
+						 frames[i].has_timestamp ? frames[i].timestamp : 0);
 	}
 	/* The M8 EOS batch can be in decode order. Preserve presentation order
 	 * using the queued PTS; byte offsets alone would sort B pictures wrongly.

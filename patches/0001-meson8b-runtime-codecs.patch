@@ -205,7 +205,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/Makefile
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,15 @@
 +# SPDX-License-Identifier: GPL-2.0
 +# Makefile for Amlogic meson video decoder driver
 +
@@ -216,6 +216,8 @@
 +meson-vdec-objs += codec_mpeg12.o codec_mpeg4.o codec_vc1.o codec_mjpeg.o codec_jpeg.o codec_h264.o codec_hevc_common.o codec_hevc.o codec_vp9.o
 +
 +obj-m += meson-vdec.o
++
++CFLAGS_codec_h264.o += -I$(src)
 +
 +# -ffreestanding lets arm_neon.h build in the kernel (as lib/raid6)
 +CFLAGS_meson8b-swap-neon.o += -ffreestanding -march=armv7-a -mfloat-abi=softfp -mfpu=neon
@@ -366,7 +368,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_h264.c
-@@ -0,0 +1,629 @@
+@@ -0,0 +1,638 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2019 BayLibre, SAS
@@ -382,6 +384,9 @@
 +#include "dos_regs.h"
 +#include "codec_h264.h"
 +#include "codec-par.h"
++
++#define CREATE_TRACE_POINTS
++#include "trace-h264.h"
 +
 +#define SIZE_EXT_FW	(20 * SZ_1K)
 +#define SIZE_WORKSPACE	0x1ee000
@@ -883,6 +888,12 @@
 +		frames[i].offset |= get_offset_msb(core, i);
 +		frames[i].has_timestamp = amvdec_timestamp_for_offset(sess,
 +			frames[i].offset, &frames[i].timestamp);
++		if (trace_h264_picture_ready_enabled())
++			trace_h264_picture_ready(core->vdev_dec->minor, i,
++						 frames[i].status & BUF_IDX_MASK,
++						 frames[i].offset, frames[i].status,
++						 frames[i].has_timestamp,
++						 frames[i].has_timestamp ? frames[i].timestamp : 0);
 +	}
 +	/* The M8 EOS batch can be in decode order. Preserve presentation order
 +	 * using the queued PTS; byte offsets alone would sort B pictures wrongly.
@@ -11130,6 +11141,53 @@
 +}
 +
 +#endif
+--- /dev/null
++++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/trace-h264.h
+@@ -0,0 +1,44 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM meson_vdec
++
++#if !defined(MESON_VDEC_TRACE_H264_H) || defined(TRACE_HEADER_MULTI_READ)
++#define MESON_VDEC_TRACE_H264_H
++
++#include <linux/tracepoint.h>
++
++TRACE_EVENT(h264_picture_ready,
++	TP_PROTO(int minor, int batch_index, u32 slot, u32 offset,
++		 u32 status, bool has_timestamp, u64 timestamp),
++	TP_ARGS(minor, batch_index, slot, offset, status, has_timestamp, timestamp),
++	TP_STRUCT__entry(
++		__field(int, minor)
++		__field(int, batch_index)
++		__field(u32, slot)
++		__field(u32, offset)
++		__field(u32, status)
++		__field(bool, has_timestamp)
++		__field(u64, timestamp)
++	),
++	TP_fast_assign(
++		__entry->minor = minor;
++		__entry->batch_index = batch_index;
++		__entry->slot = slot;
++		__entry->offset = offset;
++		__entry->status = status;
++		__entry->has_timestamp = has_timestamp;
++		__entry->timestamp = timestamp;
++	),
++	TP_printk("minor=%d batch_index=%d slot=%u offset=%#x status=%#x has_timestamp=%d timestamp_ns=%llu",
++		  __entry->minor, __entry->batch_index, __entry->slot,
++		  __entry->offset, __entry->status, __entry->has_timestamp,
++		  (unsigned long long)__entry->timestamp)
++);
++
++#endif
++
++#undef TRACE_INCLUDE_PATH
++#define TRACE_INCLUDE_PATH .
++#undef TRACE_INCLUDE_FILE
++#define TRACE_INCLUDE_FILE trace-h264
++#include <trace/define_trace.h>
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vc1-header.h
 @@ -0,0 +1,118 @@

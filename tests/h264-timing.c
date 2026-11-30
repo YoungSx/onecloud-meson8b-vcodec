@@ -115,10 +115,12 @@ struct amvdec_codec_ops {
 };
 struct amvdec_format { struct amvdec_codec_ops *codec_ops; };
 struct platform { int revision; };
+struct video_device { int minor; };
 struct amvdec_core {
 	struct platform *platform;
 	struct amvdec_session *cur_sess;
 	void *dev, *dev_dec;
+	struct video_device *vdev_dec;
 	u32 pool_waiting_peak;
 };
 struct amvdec_session {
@@ -146,6 +148,22 @@ static u64 now, finish_at;
 static unsigned int firmware, copied, returned, dequeued, events, errors, recycled;
 static unsigned int expected, random_state;
 static bool copy_irq;
+static int traced_pictures;
+
+static bool trace_h264_picture_ready_enabled(void) { return true; }
+static void trace_h264_picture_ready(int minor, int batch_index, u32 slot,
+				    u32 offset, u32 status, bool has_timestamp,
+				    u64 timestamp)
+{
+	u32 high = registers[(AV_SCRATCH_A + batch_index / 2 * 4) / 4];
+	u32 low = status >> 16;
+
+	assert(minor == 7 && batch_index == traced_pictures++);
+	assert(status == registers[AV_SCRATCH_1 / 4 + batch_index]);
+	assert(slot == (status & 31));
+	assert(offset == ((((high >> (batch_index % 2 * 16)) & 0xffff) << 16) | low));
+	assert(has_timestamp && timestamp);
+}
 
 static void trace(const char *stage, int identity)
 {
@@ -282,7 +300,11 @@ static int amvdec_meson8b_copy_capture(struct amvdec_session *s,
 static irqreturn_t firmware_isr(struct amvdec_session *s) { return IRQ_WAKE_THREAD; }
 static irqreturn_t firmware_thread(struct amvdec_session *s)
 {
-	codec_h264_frames_ready(s, registers[AV_SCRATCH_0 / 4]);
+	u32 status = registers[AV_SCRATCH_0 / 4];
+
+	traced_pictures = 0;
+	codec_h264_frames_ready(s, status);
+	assert(traced_pictures == (int)((status >> 8) & 0xff));
 	return IRQ_HANDLED;
 }
 static void resume(struct amvdec_session *s) { assert(!"unexpected resume"); }
@@ -304,12 +326,14 @@ static void init(void)
 		.recycle = recycle_available, .resume = resume,
 	};
 	static struct amvdec_format format = { &ops };
+	static struct video_device video = { .minor = 7 };
 	static struct amvdec_core core;
 	memset(&session, 0, sizeof(session));
 	memset(&core, 0, sizeof(core));
 	memset(buffers, 0, sizeof(buffers));
 	memset(registers, 0, sizeof(registers));
 	core.platform = &platform;
+	core.vdev_dec = &video;
 	core.cur_sess = &session;
 	session.core = &core;
 	session.fmt_out = &format;

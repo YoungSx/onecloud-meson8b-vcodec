@@ -9,5 +9,7 @@ meson-vdec-objs += codec_mpeg12.o codec_mpeg4.o codec_vc1.o codec_mjpeg.o codec_
 
 obj-m += meson-vdec.o
 
+CFLAGS_codec_h264.o += -I$(src)
+
 # -ffreestanding lets arm_neon.h build in the kernel (as lib/raid6)
 CFLAGS_meson8b-swap-neon.o += -ffreestanding -march=armv7-a -mfloat-abi=softfp -mfpu=neon
