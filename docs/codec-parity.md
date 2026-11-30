@@ -228,6 +228,14 @@ JiZhun。当前不开放该格式，完整追平目标仍未完成。
 [FATE](https://fate-suite.ffmpeg.org/real/) 的 `rv30.rm` 和
 `spygames-2MB.rmvb` 各前 24 帧。
 
+MVC 的厂商固件按视图分别申请参考区和显示槽，通过显示 POC 配对，
+以基础视图的字节偏移查找 PTS，回收命令分别携带视图号和槽号。
+工作机用 [JMVC 8.5](https://github.com/cmurphy/JMVC/tree/5a96c1aa777f112582c5beceecb940108c38c87b)
+生成 320×240 双视图短流，含跨视图预测。参考解码两路各 9 幅，
+分别与编码器重建图逐字节一致。提取基础视图后，原版 FFmpeg
+也逐像素通过。两路实机图像和标准 CAPTURE 布局继续由
+[#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28) 跟踪。
+
 11-28 一手源码与 UAPI/工具链再核对补充确认：`linux-5.15.79` `videodev2.h` 仍无 `AVS`/`RV30`/`RV40`/`DIV3` 压缩格式（已含 `V4L2_PIX_FMT_XVID` 与 `V4L2_PIX_FMT_H264_MVC`），官方 FFmpeg 7.0.2 亦无 `wmv3`/`avs`/`rv*`/`div3`/`h264_mvc`/`jpeg` M2M 解码器映射；`vreal.c` 依赖 `rmparser` 与 RV8 `LMEM_DMA`，`vh264mvc.c` 依赖 CCPU `CPC_P=0xc00` 与双视图 DPB。当前仅 [#30](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/30) 独立 JPEG 解码已完成移植并补全 `SOF2` 拒绝、`STREAMOFF` 重开、1295 字微码核对与 `JPEG->H264` 验收，其余 P3 路径继续保持研究/开放状态，不开放虚假能力枚举。
 
 旧格式 IRQ handler 已纠正一个确定的错误边界：MPEG-1/2 的1–8、
