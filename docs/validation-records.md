@@ -3176,3 +3176,31 @@ S805 / Linux 5.15.79-meson，以 v0.6.11 为基线。临时解码模块
 均检出同样的失败帧。两次试验结束后恢复 v0.6.11，删除临时固件，
 帧池归零，五项 HTTP 检查通过。见
 [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29)。
+
+## 11-30 HEVC SPS 长期参考表对照
+
+原版 FFmpeg 严格软解 FATE 的
+[`LTRPSPS_A_Qualcomm_1.bit`](https://fate-suite.ffmpeg.org/hevc-conformance/LTRPSPS_A_Qualcomm_1.bit)
+得到 500 帧。416×240 Main 样片的 SPS 有 8 项长期参考表，首个非零
+`num_long_term_sps` 出现在第 11 个访问单元。
+
+S805 / Linux 5.15.79-meson 的 v0.6.11 在原始 10、18 单元前缀均
+交付 0 帧。仅增加观测日志的模块（SHA-256
+`a418aaec27fdd89604fc7a8b002015e6fcba61a4b5072dfcd04a7f035fd2c9cb`）
+显示首次进入图像配置时收到 POC 8，参考列表要求尚未入池的 POC 0。
+单独改变首个 IDR 的 NAL 类型或起始码长度均复现失败。
+
+以下对照保留前 10 个访问单元，各版原版 FFmpeg 输出逐字节一致。
+
+| SPS 长期参考表 | 硬解交付 | 结果 |
+| --- | ---: | --- |
+| 无长期参考标志 | 10/10 | 可见 Y/U/V 逐像素一致，PTS 和 LAST/EOS 通过 |
+| 保留标志，0 项 | 10/10 | 可见 Y/U/V 逐像素一致，PTS 和 LAST/EOS 通过 |
+| 1 项 | 0/10 | 停滞，内核 watchdog 终止会话 |
+| 7 项 | 0/10 | 会话中止 |
+| 原片 8 项 | 0/10 | 缺短期参考 POC 0，会话中止 |
+
+该样片的非空 SPS 表在 slice 首次使用长期参考之前即可触发问题。
+这些对照未触及长期参考列表、POC wrap 或 MPRED 的实现验收。
+试验结束后确认在役 v0.6.11、帧池归零及五项 HTTP 检查。
+见 [#21](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/21)。
