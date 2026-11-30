@@ -1,6 +1,16 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役：v0.6.12**（`03ed52221e7bdd1fd72de8e94fed2092103f882c`）。
+**当前在役：v0.6.13**（`27a7a3dd3ce760b9c415cccb9ad8f31a46a93f3c`）。
+11-30 19:30 UTC 确认热部署，正式运行包 SHA-256 为
+`fa6cc10dcb5e04d624cd03a60b7a86757d62f6b9d4caa830da8807da47e8716b`。
+在役模块 build ID 匹配发布包。原版 FFmpeg 7.0.2 H.264 硬解和硬转码
+各 50/50，MMAP H.264 12/12 和 JPEG 4/4 的软解帧散列与 v0.6.12 一致。
+正式 GE2D 模块临时复验 RGB565 18/18 像素一致，H.264 和 HEVC 的
+1080p→720p 标准 V4L2 共享链各 24/24。恢复默认 NEON 后帧池归零，
+五项 HTTP 检查通过，v0.6.12 回退包已校验。
+见 [RGB565 与缩放复验](validation-records.md#11-30-ge2d-rgb565)。
+
+**此前在役：v0.6.12**（`03ed52221e7bdd1fd72de8e94fed2092103f882c`）。
 11-30 16:20 UTC 确认热部署，正式运行包 SHA-256 为
 `42b5577cc0de5ad915769db2fe7ad42cda8cdf20bd7e0760c55f860e88db5186`。
 三个在役模块 build ID 匹配发布包。原版 FFmpeg 7.0.2 H.264 硬解和

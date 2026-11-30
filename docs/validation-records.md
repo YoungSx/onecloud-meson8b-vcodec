@@ -3313,3 +3313,13 @@ MMAP 和 DMA-BUF 各三组，每组 3/3，行尾有填充，可见区逐像素�
 整数参考一致，序号、时间戳和有效载荷均通过。NV12M 原尺寸复制与
 DMA-BUF 160×120 缩小对照各 3/3。试验后恢复 v0.6.12，帧池归零，
 五项 HTTP 检查通过。见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
+
+v0.6.13 正式 GE2D 模块与候选逐字节一致，部署后复测 RGB565
+18/18，NV12M 原尺寸复制和 DMA-BUF 缩小各 3/3。临时启用解码器
+GE2D 和连续 CAPTURE，以标准 S_FMT、S_SELECTION(COMPOSE)
+及 EXPBUF 将 1080p H.264 和 HEVC 缩至 720p 后直接交给编码器。
+两组各 24/24，PTS 和 EOS 检查通过，GE2D 直接交付和编码直读各 24、
+编码复制为零。独立软解与软件缩放参考的平均 Y/U/V PSNR 分别为
+40.12/43.82/42.97 dB 和 40.61/43.69/42.86 dB。
+结束后恢复 v0.6.13 默认 NEON，帧池归零，五项 HTTP 检查通过。
+见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。

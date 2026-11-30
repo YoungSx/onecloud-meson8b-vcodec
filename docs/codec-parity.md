@@ -214,6 +214,20 @@ AVS JiZhun 的 S805 固件和厂商帧协议存在，不属于已证明的硬件
 标准 UAPI/应用落点，不能借用 MPEG4/VC1 标识，不能把 AVS2/AVS3 当成 AVS
 JiZhun。当前不开放该格式，完整追平目标仍未完成。
 
+固定的原版 FFmpeg [`f45a79f`](https://github.com/FFmpeg/FFmpeg/commit/f45a79f62997ee2ee23611a121ec67325e8a7395)
+可严格软解 [FATE 样片库](https://fate-suite.ffmpeg.org/cavs/)的
+`jizhun-lowdelay-broadcom.avs` 5 帧和 `jizhun-field-cesi.avs` 7 帧。
+`bunny.mp4` 经 `dump_extra` 导出裸流后，60 帧的解码 CRC 与容器输入一致。
+厂商固件使用四个 NV21 槽，SD 和 HD 的画布几何及色度偏移不同。
+实机还需核对画布端序、场输出的槽位寿命和尾帧交付。
+
+主线 Linux 已通过 [`ec9aa62a1e4d`](https://github.com/torvalds/linux/commit/ec9aa62a1e4d151e9f14b7bda0b13438a901f904)
+定义 `RV30` 和 `RV40`，可作为 5.15.79 的 UAPI 回移植依据。S805
+厂商实现使用 RM 专用解析器，RV8 另外经 LMEM 加载尺寸表。后续须验证
+标准解复用帧到 S805 固件输入的转换。原版 FFmpeg 已严格软解
+[FATE](https://fate-suite.ffmpeg.org/real/) 的 `rv30.rm` 和
+`spygames-2MB.rmvb` 各前 24 帧。
+
 11-28 一手源码与 UAPI/工具链再核对补充确认：`linux-5.15.79` `videodev2.h` 仍无 `AVS`/`RV30`/`RV40`/`DIV3` 压缩格式（已含 `V4L2_PIX_FMT_XVID` 与 `V4L2_PIX_FMT_H264_MVC`），官方 FFmpeg 7.0.2 亦无 `wmv3`/`avs`/`rv*`/`div3`/`h264_mvc`/`jpeg` M2M 解码器映射；`vreal.c` 依赖 `rmparser` 与 RV8 `LMEM_DMA`，`vh264mvc.c` 依赖 CCPU `CPC_P=0xc00` 与双视图 DPB。当前仅 [#30](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/30) 独立 JPEG 解码已完成移植并补全 `SOF2` 拒绝、`STREAMOFF` 重开、1295 字微码核对与 `JPEG->H264` 验收，其余 P3 路径继续保持研究/开放状态，不开放虚假能力枚举。
 
 旧格式 IRQ handler 已纠正一个确定的错误边界：MPEG-1/2 的1–8、
