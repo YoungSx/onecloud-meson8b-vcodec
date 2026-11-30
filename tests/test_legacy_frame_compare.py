@@ -88,6 +88,24 @@ class LegacyFrameComparisonTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('malformed signature', result.stderr)
 
+    def test_luma_block_limit_detects_small_edge_defect(self):
+        width, height = 34, 34
+        hardware, reference, _ = self.picture(width, height)
+        args = ('--canvas', '--size', '34x34', '--max-luma-block-mad', '2')
+        self.assertEqual(self.run_comparison(hardware, reference, *args).returncode, 0)
+
+        bad = bytearray(hardware)
+        stride = compare.align(width, 32)
+        for y in range(height - 2, height):
+            for x in range(width - 2, width):
+                bad[y * stride + x] ^= 64
+
+        self.assertEqual(self.run_comparison(bad, reference, *args[:-2]).returncode, 0)
+        result = self.run_comparison(bad, reference, *args)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('max luma block MAD=64.000', result.stdout)
+        self.assertIn('pixel_errors=[0]', result.stdout)
+
     def test_complete_prefix_and_identical_static_frames(self):
         a, ra, _ = self.picture(32, 16, 0)
         b, rb, _ = self.picture(32, 16, 1)

@@ -218,12 +218,13 @@ MPEG-4/VC-1/MJPEG的1–4固件槽号先验证再转换为零起始索引。旧�
 倍数宽度；旧64字节布局必须显式 `--canvas-align 64`。参考为 `yuv420p`，
 `--ref-format nv12` 可读取交错参考。所有raw输入必须包含完整帧，空输出、
 截断、乱序、少/多帧均失败；每幅匹配后检查全部可见Y/U/V像素，输出各平面
-MAD/PSNR，`--max-mad` 限制每平面的平均绝对误差（默认2）。图案签名仅用于
-身份诊断，signature-only输出会标明未检查像素；不作为图片内容验收。
+MAD/PSNR，`--max-mad` 限制每平面的平均绝对误差（默认2）。
+`--max-luma-block-mad` 同时限制每个可见 16×16 亮度块的平均绝对误差，
+边缘不足 16 像素时按可见样本计算。图案签名用于定位帧序，图片内容验收使用原始像素。
 
 ```sh
 python3 scripts/m4v-frame-compare.py hardware.nv12 software.yuv \
-  --size 854x480 --canvas --bands 16 --max-mad 2
+  --size 854x480 --canvas --bands 16 --max-mad 2 --max-luma-block-mad 2
 ```
 
 [MPEG-2顺序诊断](../scripts/m2v-frame-order.py)也使用同样canvas布局与完整帧

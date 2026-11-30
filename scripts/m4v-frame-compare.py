@@ -112,6 +112,22 @@ def band_errors(a, b, w, h, bands):
     return out
 
 
+def max_luma_block_mad(a, b, w, h):
+    """Maximum MAD over visible 16x16 luma blocks, including partial edges."""
+    maximum = 0
+    for y in range(0, h, 16):
+        rows = min(16, h - y)
+        for x in range(0, w, 16):
+            columns = min(16, w - x)
+            error = 0
+            for row in range(y, y + rows):
+                start = row * w + x
+                stop = start + columns
+                error += sum(abs(p - q) for p, q in zip(a[start:stop], b[start:stop]))
+            maximum = max(maximum, error / (rows * columns))
+    return maximum
+
+
 def read_signatures(path, w, h, canvas, alignment=32):
     """Signatures from a raw frame file, or from lines of 64 numbers."""
     data = Path(path).read_bytes()
@@ -180,6 +196,8 @@ def main():
     ap.add_argument('--ref-format', choices=('yuv420p', 'nv12'), default='yuv420p')
     ap.add_argument('--max-mad', type=float, default=2,
                     help='maximum mean absolute sample error of each raw Y/U/V plane')
+    ap.add_argument('--max-luma-block-mad', type=float,
+                    help='maximum MAD in any visible 16x16 luma block (requires --canvas)')
     ap.add_argument("--signature", action="store_true",
                     help="print the hw file's signatures and stop")
     ap.add_argument("--tolerance", type=int, default=2,
@@ -197,6 +215,11 @@ def main():
     if w < 8 or h < 8 or w % 2 or h % 2 or a.tolerance < 0 or \
             not math.isfinite(a.max_mad) or a.max_mad < 0 or not 0 <= a.bands <= h:
         ap.error('need even dimensions >= 8, nonnegative tolerances and bands <= height')
+    if a.max_luma_block_mad is not None and (
+        not a.canvas or a.signature or not math.isfinite(a.max_luma_block_mad)
+        or a.max_luma_block_mad < 0
+    ):
+        ap.error('--max-luma-block-mad needs a finite nonnegative threshold and raw comparison')
     if a.self_test:
         self_test(w, h)
         return 0
@@ -254,7 +277,12 @@ def main():
                            for plane in range(3)]
                 print('        ' + ' '.join(f'{name}:MAD={mad:.3f},PSNR={psnr:.3f}'
                                           for name, (mad, psnr) in zip('YUV', metrics)))
-                if any(mad > a.max_mad for mad, _ in metrics):
+                pixel_failed = any(mad > a.max_mad for mad, _ in metrics)
+                if a.max_luma_block_mad is not None:
+                    block_mad = max_luma_block_mad(hwp[i], refp[best[1]], w, h)
+                    print(f'        max luma block MAD={block_mad:.3f}')
+                    pixel_failed |= block_mad > a.max_luma_block_mad
+                if pixel_failed:
                     pixel_errors.append(i)
             if a.bands and hwp and best[1] < len(refp):
                 bands = band_errors(hwp[i], refp[best[1]], w, h, a.bands)
