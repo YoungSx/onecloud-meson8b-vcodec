@@ -11,7 +11,7 @@
 | 阶段 | 开发内容与验收终点 | Issue |
 | --- | --- | --- |
 | 1. 共享转码与故障恢复 | CMA 部分分配回收、同一会话重试、长片尺寸切换、GE2D 离线隔离和同一 fd 重启已完成有界实机验证。继续验证持续负载下的 CMA、真实硬件停滞恢复和标准应用链。 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)、[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)、[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) |
-| 2. 原版应用全链与交付 | 配套 ARMv7 镜像已实现自动发布并完成实机部署。HLS 视频时序与浏览器回归通过；继续补 AAC 分块时序、实机取消与标准缩放，用官方 FFmpeg 和 OpenList 原命令追踪 1080p 视频＋AAC/HLS 的 1.3× 实时目标。 | [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)、[#12](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/12)（已完成）、[#13](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/13) |
+| 2. 原版应用全链与交付 | 配套 ARMv7 镜像已自动发布并部署。HLS 音视频时序、浏览器回归及实机取消与重开通过。继续用官方 FFmpeg 和 OpenList 原命令验证标准缩放，推进 1080p 视频＋AAC/HLS 的 1.3× 实时目标。 | [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)、[#12](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/12)（已完成）、[#13](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/13)（已完成） |
 | 3. 已支持格式与码控 | VC-1 Advanced 隔行与原始样片、MPEG-4 B 帧视频包标记修复已验收部署。推进 MPEG-4 尾帧复验、早期 WMV3 预测帧损坏及低码率可达性。 | [#9](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/9)（已完成）、[#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10)、[#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11)（已完成）、[#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)、[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
 | 4. 可靠性与版本恢复 | 继续并行采集 LAN/Tailnet 失联和瞬时读异常的独立证据，复核 H.264 299/300 与 IRQ/EOS 的因果。具备现场救援条件后演练冷启动、异常重启及 v0.4.0 整包降级。 | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4)、[#5](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/5)、[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)、[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
 | 5. 原厂对照与解码移植 | 建立同机同输入的原厂基线。核对 AVS JiZhun、RV8/9、MVC、DivX 3.11 的同芯片固件协议与标准接口，逐项验证可用格式和失败恢复。 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33)、[#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18)、[#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)、[#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28)、[#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) |
@@ -137,8 +137,8 @@ S805 HEVC编码、Main10及高级H.264编码没有可靠同芯片可用路径时
 
 配套官方FFmpeg镜像的自动构建/发布由[#12](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/12)
 跟踪；自动播放/跳转/取消/错误端到端回归由[#13](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/13)
-跟踪。人工播放、小尺寸AAC/HLS或已有镜像交付不替代自动化关闭条件；应用
-代码仍在OpenList后端/前端fork，禁止维护私有FFmpeg功能分支。
+跟踪。两项已验收，见 [OpenList 分块时序与硬件取消](docs/validation-records.md#11-30-openlist-aac-分块时序与硬件取消)。
+应用代码位于 OpenList 后端和前端 fork，使用官方原版 FFmpeg。
 这两项作为#7的配套交付/验证推进，驱动开发主线仍先做#14/#32；不为铺开
 发布自动化而推迟基础数据路径，也不把应用回归算成驱动硬件验收。
 

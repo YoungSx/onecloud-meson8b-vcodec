@@ -59,7 +59,15 @@ build ID 均匹配发布包。原版 FFmpeg 7.0.2 硬解 50/50 帧哈希一致�
 五个持久容器及五项 HTTP 检查通过。确认保留 v0.6.3 整包及固件状态后
 撤销部署回退定时器。见[解码缩放与恢复验收](validation-records.md#11-29-解码缩放异常交付与同一文件描述符恢复)。
 
-**OpenList 在役：`openlist-onecloud:v4.2.10-1`**。11-29 20:48 UTC
+**OpenList 当前在役：`openlist-onecloud:v4.2.10-2`**。
+11-30 08:22 UTC 完成生产复查，后端为
+`ef02f35a99703a892088f2fd3d83a964cb66e8f5`，前端为
+`1b8dac5149587d3b993e9312c99a915f5a3c1ae1`。运行镜像 ID 为
+`sha256:6390f9ab5e3046a310bd38ed086b0d6475a8d11ab3e79dc97bf29bfe07ce2ef3`。
+五项 HTTP 检查通过，`v4.2.10-1` 镜像、配置与数据备份已校验。
+见[AAC 分块时序与取消验收](validation-records.md#11-30-openlist-aac-分块时序与硬件取消)。
+
+**此前 OpenList 在役：`openlist-onecloud:v4.2.10-1`**。11-29 20:48 UTC
 确认生产切换。后端为 `e52682377dba1ee0bbe6bf05c70b5a2d6bdd9071`，
 内嵌前端为 `1b8dac5149587d3b993e9312c99a915f5a3c1ae1`。运行镜像 ID 为
 `sha256:8c8a0b034ba825a76e2807bc7960398cd517cc67fa8ca94d9718947f61904dbd`。

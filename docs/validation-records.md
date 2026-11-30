@@ -2726,6 +2726,25 @@ OpenList 为每个独立 MPEG-TS 分块明确连续计数重置，并统一视�
 两个分块边界 AAC DTS 均仍有约 10.7 ms 回退，由 #13 跟踪。
 20:48 UTC 完成生产切换和业务复查，原镜像、配置和数据备份已核验。
 
+## 11-30 OpenList AAC 分块时序与硬件取消
+
+[onecloud-v4.2.10-2](https://github.com/YoungSx/OpenList/releases/tag/onecloud-v4.2.10-2)
+移除独立 AAC 编码的后续分块中 DTS 为负的预滚包，保留首块预滚。
+镜像归档 SHA-256 为
+`bb62652132bcbe0177d47d215bb8fca771172f56790cd5d897b8402f73d98184`。
+原版 FFmpeg 8.1.3 和 ffprobe 与上一版逐字节一致。
+
+标签 CI 通过软件 HLS 六片、短尾、缓存回读、取消与重开，以及
+Chromium 播放、前后跳转和播放器替换。后端回归覆盖失败、超时、
+错误脱敏和旧进程退出前保持设备占用。
+
+WanOS 隔离实例使用在役 v0.6.10 硬解硬编 320×180 样片，
+完成六片、282/282 幅和 531 个 AAC 包，DTS 全程递增。独立软解
+最低 Y/U/V PSNR 为 41.73/39.02/38.94 dB。取消时确认一个 FFmpeg
+进程持有硬件，2.47 秒后进程退出、帧池归零，重新发起播放后首片
+正常返回。生产切换后五项 HTTP 检查通过，旧镜像和备份已核验。
+见 [#13](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/13)。
+
 ## 11-29 MPEG-4 图像与时间戳匹配
 
 按 S805 厂商实现，MPEG-4 固件偏移用于 I/P 帧。驱动解析输入 VOP 类型，
