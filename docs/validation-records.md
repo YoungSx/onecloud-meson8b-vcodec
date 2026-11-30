@@ -2827,3 +2827,9 @@ OUTPUT 和 CAPTURE 原样协商为 176×144，输出 15/15 个显示事件，
 为 126，最大样本误差为 253。无 resync 对照最大样本误差为 2。
 五项 HTTP 检查通过。像素缺陷继续由
 [#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11) 跟踪。
+
+后续在同一板上用临时 ARM 模块把 ESPARSER 最小负载填充从 4 KiB
+提高到 8 KiB，保留 512 字节搜索窗口。两条原始码流分别用一个
+CAPTURE 缓冲交付 30/30 帧并收到 LAST/EOS。两条流的 NV12 和 PTS
+均与对应的 4 KiB 基线散列一致，带 resync 的 17 幅损坏图像原样复现。
+试验后恢复 v0.6.7，解码帧池归零，五项 HTTP 检查通过。
