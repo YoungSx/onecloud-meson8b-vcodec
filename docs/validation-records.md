@@ -3192,6 +3192,13 @@ S805 / Linux 5.15.79-meson，以 v0.6.11 为基线。临时解码模块
 帧池归零，五项 HTTP 检查通过。见
 [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29)。
 
+以 v0.6.13 为基线复测 [FFmpeg testsuite](https://samples.ffmpeg.org/testsuite/)
+的 `div3.avi`、`div4.avi`。两条均为 352×240 的 `DIV3` I/P 流。
+隔离模块使用厂商 `_311` 和尺寸及逐帧长度前缀，两组均 50/50，
+PTS 与 LAST/EOS 通过。最大 16×16 亮度块 MAD 分别为 0.938 和
+1.020，均通过独立软解对照。合成流超差及标准输入接口仍待处理。
+试验后恢复在役包，移除试验固件，帧池归零，五项 HTTP 检查通过。
+
 ## 11-30 HEVC SPS 长期参考表对照
 
 原版 FFmpeg 严格软解 FATE 的
