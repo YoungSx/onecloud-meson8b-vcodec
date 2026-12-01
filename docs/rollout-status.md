@@ -1,6 +1,15 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役：v0.6.18**（`1df91b374b1ffb2f68203a4579d7938f58d9196b`）。
+**当前在役：v0.6.19**（`a0f8df85a27ba4d936712cef4024210aae1d9be3`）。
+12-01 06:12 UTC 确认热部署，运行包 SHA-256 为
+`c9bc688eb9cfa0100edc83c55d0df8a7fca09b33659fb8133448c703598893a5`。
+在役模块 build ID 与发布包一致。原版 FFmpeg 7.0.2 H.264 硬解和硬转码
+各 50/50，MMAP H.264 12/12 和 JPEG 4/4 的软解帧散列匹配参考。
+正式模块临时启用 GE2D 后复验 HEVC 尺寸切换 24/24，PTS、旧段 LAST
+和最终 LAST/EOS 通过。恢复默认 NEON，帧池归零，五项 HTTP 检查通过。
+v0.6.18 回退包已校验。见 [HEVC 重排帧几何](validation-records.md#12-01-hevc-重排帧几何)。
+
+**此前在役：v0.6.18**（`1df91b374b1ffb2f68203a4579d7938f58d9196b`）。
 12-01 04:54 UTC 确认热部署，运行包 SHA-256 为
 `f8eb75e8f10531784b2f6f49a8321cafd7b2557b89500562d56cc6eb6543e1be`。
 在役模块 build ID 与发布包一致。原版 FFmpeg 7.0.2 H.264 硬解和硬转码
