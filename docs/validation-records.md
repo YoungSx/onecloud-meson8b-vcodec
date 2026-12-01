@@ -3595,3 +3595,6 @@ SHA-256 为 `047a270d3575675e23aff9fa2385a25b64c47b556dd6f14b56fc3321d065a2c7`�
 正常路径通过 RGB565 与 RGB24 翻转 24/24，NV12M 复制与 DMA-BUF
 缩放各 3/3。测试后恢复默认 NEON，帧池归零，五项 HTTP 检查通过。
 真实 DMA 停滞恢复继续由 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) 跟踪。
+
+v0.6.22 正式 GE2D 模块与候选逐字节一致，热部署后复跑上述 30 幅正常路径
+结果一致。恢复默认 NEON 后帧池归零，五项 HTTP 检查通过。
