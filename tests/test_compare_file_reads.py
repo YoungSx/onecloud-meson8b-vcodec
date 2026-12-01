@@ -67,6 +67,34 @@ class CompareFileReadsTests(unittest.TestCase):
                 self.assertEqual(original, data[page['offset']:page['offset'] + page['bytes']])
             self.assertEqual(source.read_bytes(), data)
 
+    def test_reference_preserves_bytes_when_both_reads_agree_on_wrong_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source'
+            reference = Path(directory) / 'reference'
+            original = b'a' * 4096 + b'b'
+            reference.write_bytes(original)
+            source.write_bytes(original[:-1] + b'c')
+            digest = hashlib.sha256(original).hexdigest()
+            result = COMPARE.compare(source, digest, reference)
+            if result.get('error_errno') in (errno.EINVAL, errno.EOPNOTSUPP):
+                self.skipTest('test filesystem does not support O_DIRECT')
+
+            self.assertEqual(result['status'], 'mismatch')
+            self.assertTrue(result['reads_match'])
+            self.assertFalse(result['buffered_matches_reference'])
+            self.assertFalse(result['direct_matches_reference'])
+            self.assertEqual(result['reference_sha256'], digest)
+            page, = result['different_pages']
+            self.assertEqual(page['offset'], 4096)
+            self.assertEqual(base64.b64decode(page['buffered_base64']), b'c')
+            self.assertEqual(base64.b64decode(page['direct_base64']), b'c')
+            self.assertEqual(base64.b64decode(page['reference_base64']), b'b')
+
+            invalid = COMPARE.compare(source, '0' * 64, reference)
+            self.assertEqual(invalid['status'], 'failed')
+            self.assertIn('reference SHA256', invalid['error'])
+            self.assertEqual(invalid['different_pages'], [page])
+
     def test_short_read_unsupported_io_and_changed_input_cannot_pass(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'source'

@@ -70,3 +70,19 @@ sudo systemd-run --unit=vcodec-network-observer --collect \
 原始记录仅供私下取证。此采集不读取clock寄存器/任务堆栈，也不能代替串口、
 独立内核日志或已验证的crash buffer；异常断电后持久化还取决于磁盘缓存。
 第二轮失联根因仍待故障现场证据，生产持续负载保持暂停。
+
+## 瞬时读取差异
+
+进程报告坏包或哈希异常时，使用 [compare-file-reads.py](../scripts/compare-file-reads.py)
+保留普通读取和 `O_DIRECT` 的差异页。若有独立校验的同版本文件，也可比较
+第三份字节。即使两种设备读取一致，只要与参考不同，该页也会保存在报告中。
+
+```sh
+python3 scripts/compare-file-reads.py /path/to/affected-file \
+  --reference /path/to/verified-copy --expected-sha256 "$expected_sha256" \
+  --report /path/to/private-diagnostics/read-comparison.json
+```
+
+`different_bytes` 统计两种设备读取之间的差异。报告中的参考散列和差异页
+另行标出与参考文件的比较结果。参考文件发生变化或与给定散列不符时，报告
+标为失败并保留已经采到的差异页。文件字节只保存在独占创建的私有报告中。

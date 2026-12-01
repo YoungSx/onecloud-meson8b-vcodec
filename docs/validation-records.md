@@ -3532,3 +3532,11 @@ WanOS / Linux 5.15.79-meson 以 v0.6.18 在役模块作对照，临时加载
 33.85/32.81/29.33 dB，两段均与在役模块相同。随后恢复默认 NEON，
 帧池归零，五项 HTTP 检查通过。
 见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
+
+## 12-01 瞬时读取差异的参考副本
+
+读取比较工具可用独立参考文件保留三份差异页。主机回归用一字节的末页差异
+确认普通读取和 `O_DIRECT` 一致时也能保留证据，并验证参考散列错误会使报告
+失败。WanOS v0.6.18 上的健康 `ffprobe` 样本三路均匹配正式包散列，报告
+权限为 0600。本次验证取证工具，历史异常仍由
+[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) 跟踪。
