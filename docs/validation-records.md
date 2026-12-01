@@ -3412,3 +3412,51 @@ RGB565 与 RGB24 双向转换。MMAP 和导入 DMA-BUF 共 24/24 幅逐像素
 缩至 160×120 各 3/3，后者使用恒定 Y/UV 对照。恢复默认 NEON 后
 帧池归零，五项 HTTP 检查通过。真实 DMA 停滞恢复继续由
 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) 跟踪。
+
+## 12-01 实机 DMA-BUF 栅栏
+
+S805 / Linux 5.15.79-meson，解码与编码使用 v0.6.15 发布模块。独立
+GE2D 和解码缩放使用未剥离的逐帧控制候选，SHA-256 为
+`058a2156f9ac047f875cd897375d652df40377ac4c87a7730469e1ac43776106`。
+临时加载同内核源码的 DRM vGEM，给实际导入的 DMA-BUF 色度面加读写
+栅栏，测后卸载。
+
+- 独立 GE2D 的源读栅栏保持等待时可完成复制。源写栅栏和目标读栅栏
+  各等到 150 ms 后解除才交付。两种超时分别在 1071 和 1024 ms
+  归还两侧 ERROR，CAPTURE 两平面的有效长度为零。解除栅栏后同一组
+  缓冲可复用。正常交付的六幅 NV12M 均逐像素一致。
+- 解码器将 H.264 和 HEVC 从 640×368 缩至 320×184，直接写入一个
+  导入的双平面 CAPTURE 缓冲。目标读栅栏解除后各交付 12/12，完整帧
+  散列和 PTS 匹配无栅栏基线。超时分别为 1037 和 1068 ms，PTS 33333
+  µs 的一幅各以 ERROR、零有效长度返回。其余 11/12 和基线一致，
+  两组 LAST、EOS 通过。无栅栏基线与原版 FFmpeg 软解缩放参考的最低
+  Y/U/V PSNR 分别为 34.79/63.25/63.21 和 34.98/62.07/62.60 dB。
+- 编码器从导入的 640×368 NV12M 直读。源写栅栏解除后 8/8，码流与
+  基线逐字节一致。超时用例在 1006 ms 归还两侧 ERROR，CAPTURE 长度
+  为零。下一幅为 IDR，共 7/8 通过原版 FFmpeg 独立软解和 PTS 检查，
+  最低 Y/U/V PSNR 为 38.70/48.25/40.32 dB。三组编码输入均无复制。
+
+测后恢复默认 NEON，帧池归零，五项 HTTP 检查通过。真实 DMA 引擎
+停滞和持续负载验收仍由
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)、
+[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) 和
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32) 跟踪。
+
+## 12-01 GE2D 命令完成中断
+
+S805 / Linux 5.15.79-meson 的临时对照使用同一模块分别运行轮询和
+GIC SPI 150 上升沿中断。包括探测自检在内，两组各执行 60 条命令。
+中断组收到 60 次，完成等待中的 STATUS0 读取由 2540 次降至 60 次，
+累计等待从 285.71 ms 降至 228.50 ms。本轮只测量 GE2D 命令等待。
+
+最终候选的 GE2D 模块 SHA-256 为
+`6a5cf90da2430c3aa419aee91ea71d5048017d15089da2d1568adc8538a230fc`。
+在 v0.6.15 基线分别使用旧 overlay 和带 IRQ 的 overlay，RGB 翻转
+24/24、NV12M 复制 3/3 和 DMA-BUF 1080p→720p 移动色度纹理 12/12
+均通过像素和 PTS 检查。从探测结束开始计数，54 条用户态测试命令收到
+54 次中断。试验后恢复默认 NEON，帧池归零，五项 HTTP 通过。
+
+驱动每次收到中断后仍检查忙位和未完成的写响应。主机回归覆盖提前中断、
+命令已排空但中断未到、截止时仍有写响应三个场景。完整应用收益和真实 DMA
+停滞恢复分别见 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)
+和 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。

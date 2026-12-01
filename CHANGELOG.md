@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.17 — 2026-12-01
+
+- Wait for GE2D completion interrupts on overlays that declare the IRQ, with
+  polling for older overlays and a final check that destination writes drained.
+
 ## v0.6.16 — 2026-12-01
 
 - Use one snapshot of the V4L2 image controls for all GE2D passes of a frame.

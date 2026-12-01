@@ -11,6 +11,8 @@ class Ge2dCommandTests(unittest.TestCase):
     def test_canvas_endian_command_and_fault_cleanup(self):
         source = (ROOT / "ge2d/meson8b-ge2d.c").read_text()
         macros = source[source.index("#define GEN_CTRL0"):source.index("struct ge2d_ctx;")]
+        wait = source[source.index("static int ge2d_wait_command("):
+                      source.index("static int ge2d_reset(")]
         stop = source[source.index("static int ge2d_stop_on_error("):
                       source.index("struct ge2d_hw_fmt {")]
         body = source[source.index("struct ge2d_hw_fmt {"):source.index("static int ge2d_selftest(")]
@@ -25,6 +27,8 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t dma_addr_t;
 typedef uint64_t u64;
+typedef int64_t s64;
+typedef int64_t ktime_t;
 #define BIT(n) (1u << (n))
 #define GENMASK(h,l) ((~0u << (l)) & (~0u >> (31-(h))))
 #define U32_MAX UINT32_MAX
@@ -37,7 +41,8 @@ typedef uint64_t u64;
 #include "ge2d-layout.h"
 #include "ge2d-scale.h"
 ''' + macros + r'''
-struct meson8b_ge2d {void *dev,*canvas,*reset;unsigned char *regs;unsigned char src_canvas,dst_canvas,src_uv_canvas,dst_uv_canvas,src_v_canvas,src2_canvas;void *blend_stage_vaddr;dma_addr_t blend_stage_dma;size_t blend_stage_size;bool offline;};
+struct completion {unsigned command;};
+struct meson8b_ge2d {void *dev,*canvas,*reset;unsigned char *regs;unsigned char src_canvas,dst_canvas,src_uv_canvas,dst_uv_canvas,src_v_canvas,src2_canvas;void *blend_stage_vaddr;dma_addr_t blend_stage_dma;size_t blend_stage_size;bool offline,irq_enabled;struct completion command_irq;};
 static unsigned char blend_stage_buf[4096];
 static void *dma_alloc_coherent(void *dev,size_t sz,dma_addr_t *dma,int gfp) {(void)dev;(void)sz;(void)gfp;*dma=0x400000;return blend_stage_buf;}
 static void dma_free_coherent(void *dev,size_t sz,void *v,dma_addr_t dma) {(void)dev;(void)sz;(void)v;(void)dma;}
@@ -50,6 +55,17 @@ static unsigned poll_error_at;
 static unsigned asserted;
 static u32 status_samples[16];
 static unsigned status_count, status_reads;
+static unsigned irq_waits, poll_limit;
+static bool irq_received;
+static ktime_t time_us, irq_wait_us;
+static ktime_t ktime_get(void) {return time_us;}
+static s64 ktime_us_delta(ktime_t later,ktime_t earlier) {return later-earlier;}
+static unsigned usecs_to_jiffies(unsigned us) {return us;}
+static void reinit_completion(struct completion *irq) {irq->command=starts+1;}
+static unsigned wait_for_completion_timeout(struct completion *irq,unsigned timeout) {
+ assert(irq->command==starts&&timeout==COMMAND_TIMEOUT_US);
+ irq_waits++;time_us+=irq_wait_us;return irq_received;
+}
 static int reset_control_assert(void *r) {(void)r;asserted++;return 0;}
 static int ge2d_reset(struct meson8b_ge2d *c) {(void)c;resets++;return reset_error;}
 static void ge2d_write(struct meson8b_ge2d *c,u32 r,u32 v) {
@@ -59,22 +75,28 @@ static void ge2d_write(struct meson8b_ge2d *c,u32 r,u32 v) {
 static int meson_canvas_config(void *c,unsigned i,dma_addr_t a,u32 s,u32 h,int w,int b,int e) {
  (void)c;(void)i;(void)a;assert((s>=8 && s<=8192 && !(s&7)) && h&&h<=1088 && !w && !b && !e);canvas_calls++;return canvas_error;
 }
-static u32 readl(void *r) {(void)r;return 0;}
+static u32 readl(void *r) {
+ if (r!=(unsigned char *)registers+STATUS0)
+  return 0;
+ unsigned index=status_reads++;
+ return status_count?status_samples[index<status_count?index:status_count-1]:0;
+}
 #define readl_poll_timeout(r,status,cond,interval,limit) ({ \
-	(void)(r);assert((interval)==50 && (limit)==100000); \
+	assert((interval)==50 && (limit)>0 && (limit)<=COMMAND_TIMEOUT_US); \
+ poll_limit=(limit); \
  int result=-ETIMEDOUT; \
  if(poll_error_at && starts==poll_error_at) result=-ETIMEDOUT; \
  else if(poll_error) result=poll_error; \
  else for(unsigned attempt=0;attempt<16;attempt++){ \
-  (status)=status_count?status_samples[status_reads<status_count?status_reads:status_count-1]:0; \
-  status_reads++;if(cond){result=0;break;} \
+  (status)=readl(r);if(cond){result=0;break;} \
  } \
  result; \
 })
 #define dev_err(...) ((void)0)
+#define dev_warn(...) ((void)0)
 static void dma_wmb(void) {barriers++;}
 static void dma_rmb(void) {barriers++;}
-''' + stop + body + r'''
+''' + wait + stop + body + r'''
 int main(void) {
  struct meson8b_ge2d c={.regs=(unsigned char *)registers,.src_canvas=3,.dst_canvas=4,.src_uv_canvas=5,.dst_uv_canvas=6,.src_v_canvas=7,.src2_canvas=8};
  assert(!ge2d_copy(&c,0x100000,0x200000,512,32,false));
@@ -316,6 +338,24 @@ int main(void) {
   assert((uvpass.read_y&0x3fff)==input.height/2);
   assert((uvpass.hsc&(BIT(14)|BIT(13)))==((uvph?BIT(14):0)|(uvpv?BIT(13):0)));
  }
+ /* The IRQ wakes the waiter, but outstanding destination writes still block completion. */
+ c.irq_enabled=true;irq_received=true;irq_wait_us=20000;
+ status_count=2;status_reads=0;status_samples[0]=BIT(17);status_samples[1]=0;
+ assert(!ge2d_copy(&c,0x100000,0x200000,512,32,true));
+ assert(c.irq_enabled&&irq_waits==1&&poll_limit==80000&&status_reads==2);
+ assert(registers[GEN_CTRL1/4]&COMMAND_DONE_IRQ);
+ /* A lost IRQ on a completed command switches later work back to polling. */
+ irq_received=false;irq_wait_us=100000;status_count=0;status_reads=0;
+ assert(!ge2d_copy(&c,0x100000,0x200000,512,32,true));
+ assert(!c.irq_enabled&&irq_waits==2&&status_reads==1);
+ assert(!ge2d_copy(&c,0x100000,0x200000,512,32,true));
+ assert(irq_waits==2&&poll_limit==COMMAND_TIMEOUT_US);
+ assert(!(registers[GEN_CTRL1/4]&COMMAND_DONE_IRQ));
+ /* At the IRQ deadline a pending destination write still resets the engine. */
+ c.irq_enabled=true;status_count=1;status_reads=0;status_samples[0]=BIT(17);
+ assert(ge2d_copy(&c,0x100000,0x200000,512,32,true)==-ETIMEDOUT);
+ assert(c.offline&&!c.irq_enabled&&irq_waits==3&&status_reads==1);
+ c.offline=false;status_count=0;
  /* The second scale pass failing leaves DMA reset; no following work can run. */
  poll_error_at=starts+2;unsigned before_failure=starts;
  assert(ge2d_blit(&c,&input,&output,&crop)==-ETIMEDOUT&&starts==before_failure+2&&c.offline);

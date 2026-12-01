@@ -20366,17 +20366,20 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/meson8b-ge2d.c
-@@ -0,0 +1,1663 @@
+@@ -0,0 +1,1711 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* S805 canvas GE2D; register protocol from Hardkernel Linux 5aed95d35d25.
 + * A byte-plane self-test proves endian conversion before exposing the device.
 + */
 +#include <linux/clk.h>
++#include <linux/completion.h>
 +#include <linux/dma-buf.h>
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-resv.h>
++#include <linux/interrupt.h>
 +#include <linux/iopoll.h>
 +#include <linux/jiffies.h>
++#include <linux/ktime.h>
 +#include <linux/module.h>
 +#include <linux/of.h>
 +#include <linux/of_platform.h>
@@ -20439,6 +20442,8 @@
 +#define ANTIFLICK 0xe0
 +#define GEN_CTRL3 0x120
 +#define SOFT_RESET BIT(31)
++#define COMMAND_DONE_IRQ BIT(25)
++#define COMMAND_TIMEOUT_US 100000
 +/* Include buffered/pipeline commands and outstanding destination writes. */
 +#define BUSY_MASK (BIT(0) | BIT(1) | BIT(2) | BIT(4) | GENMASK(28, 17))
 +#define V4L2_CID_MESON8B_GE2D_BLEND (V4L2_CID_USER_BASE + 0x10)
@@ -20457,11 +20462,13 @@
 +	struct v4l2_m2m_dev *m2m;
 +	struct mutex lock; /* V4L2 ioctl and vb2 queue serialization. */
 +	struct mutex hardware_lock; /* Serialize userspace and in-kernel commands. */
++	struct completion command_irq;
 +	struct work_struct work;
 +	struct ge2d_ctx *active;
 +	void *blend_stage_vaddr;
 +	dma_addr_t blend_stage_dma;
 +	size_t blend_stage_size;
++	bool irq_enabled;
 +	bool offline;
 +	bool ready;
 +};
@@ -20478,6 +20485,35 @@
 +static void ge2d_write(struct meson8b_ge2d *core, u32 reg, u32 value)
 +{
 +	writel(value, core->regs + reg);
++}
++
++static irqreturn_t ge2d_irq(int irq, void *data)
++{
++	struct meson8b_ge2d *core = data;
++
++	complete(&core->command_irq);
++	return IRQ_HANDLED;
++}
++
++static int ge2d_wait_command(struct meson8b_ge2d *core)
++{
++	s64 remaining = COMMAND_TIMEOUT_US;
++	u32 status;
++
++	if (core->irq_enabled) {
++		ktime_t start = ktime_get();
++
++		if (!wait_for_completion_timeout(&core->command_irq, usecs_to_jiffies(remaining))) {
++			core->irq_enabled = false;
++			dev_warn(core->dev, "command interrupt timed out, switching to polling\n");
++		}
++		remaining -= ktime_us_delta(ktime_get(), start);
++		if (remaining <= 0)
++			return readl(core->regs + STATUS0) & BUSY_MASK ? -ETIMEDOUT : 0;
++	}
++	/* An interrupt can precede the last destination write response. */
++	return readl_poll_timeout(core->regs + STATUS0, status,
++				  !(status & BUSY_MASK), 50, remaining);
 +}
 +
 +static int ge2d_reset(struct meson8b_ge2d *core)
@@ -20678,7 +20714,7 @@
 +	u32 out_width = dst->width, out_height = dst->height;
 +	u32 scale_w, scale_h;
 +	u32 x = crop->left + width - 1, y = crop->top + height - 1;
-+	u32 status, hstep, vstep, misc, phase, advance = 0;
++	u32 hstep, vstep, misc, phase, advance = 0;
 +	u32 src_cmap, dst_cmap, cb_canvas = 0, cr_canvas = 0, dst2_canvas = 0;
 +	u32 src2_canvas = 0, src2_ctrl = 0, src2_fill = 0;
 +	u32 x_start_ex, x_end_ex, y_start_ex, y_end_ex;
@@ -20802,7 +20838,8 @@
 +	}
 +	ge2d_write(core, GEN_CTRL0, (s->sep_en ? BIT(0) : 0) |
 +		   (s->y_yc_ratio ? BIT(10) : 0) | (s->x_yc_ratio ? BIT(11) : 0));
-+	ge2d_write(core, GEN_CTRL1, (3 << 22) | (0x3f << 16) | crop->global_alpha);
++	ge2d_write(core, GEN_CTRL1, (3 << 22) | (0x3f << 16) | crop->global_alpha |
++		   (core->irq_enabled ? COMMAND_DONE_IRQ : 0));
 +	ge2d_write(core, GEN_CTRL2, (dst->little_endian ? BIT(23) : 0) |
 +		   (dst_cmap << 19) | ((d->dst2_en ? 0u : (u32)d->hw_fmt) << 16) |
 +		   src2_ctrl | (src->little_endian ? BIT(7) : 0) | (src_cmap << 3) | s->hw_fmt);
@@ -20876,14 +20913,15 @@
 +		    (prev ? 1u << 23 : 0) : 0));
 +	ge2d_write(core, HSC_ADV, advance);
 +	ge2d_write_alu(core, src_fmt, crop);
++	if (core->irq_enabled)
++		reinit_completion(&core->command_irq);
 +	dma_wmb();
 +	ge2d_write(core, CMD_CTRL, 1u | src2_fill | (swap ? BIT(7) : 0) |
 +		   (x_rev ? BIT(6) : 0) | (y_rev ? BIT(5) : 0) |
 +		   (crop->blend == MESON8B_GE2D_BLEND_OVER ?
 +		    ((x_rev ? BIT(4) : 0) | (y_rev ? BIT(3) : 0)) : 0));
 +	readl(core->regs + CMD_CTRL);
-+	ret = readl_poll_timeout(core->regs + STATUS0, status,
-+				 !(status & BUSY_MASK), 50, 100000);
++	ret = ge2d_wait_command(core);
 +	/* Hold the engine in reset before vb2 can recycle DMA buffers. */
 +	if (ret)
 +		return ge2d_stop_on_error(core, ret);
@@ -21881,7 +21919,7 @@
 +static int ge2d_probe(struct platform_device *pdev)
 +{
 +	struct meson8b_ge2d *core;
-+	int ret;
++	int irq, ret;
 +
 +	if (!meson8b_runtime_ready())
 +		return -EPROBE_DEFER;
@@ -21893,6 +21931,16 @@
 +	core->regs = devm_platform_ioremap_resource(pdev, 0);
 +	if (IS_ERR(core->regs))
 +		return PTR_ERR(core->regs);
++	irq = platform_get_irq_optional(pdev, 0);
++	if (irq < 0 && irq != -ENXIO)
++		return irq;
++	if (irq > 0) {
++		init_completion(&core->command_irq);
++		ret = devm_request_irq(core->dev, irq, ge2d_irq, 0, dev_name(core->dev), core);
++		if (ret)
++			return ret;
++		core->irq_enabled = true;
++	}
 +	core->clk = devm_clk_get(core->dev, NULL);
 +	if (IS_ERR(core->clk))
 +		return PTR_ERR(core->clk);

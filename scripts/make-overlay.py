@@ -43,6 +43,7 @@ def render(tree, ge2d=False):
             ge2d: blitter@c1106280 {{
                 compatible = "amlogic,meson8b-ge2d";
                 reg = <0xc1106280 0x12c>;
+                interrupts = <0 150 1>;
                 clocks = <{clkc} 49>;
                 resets = <{reset} 70>;
                 amlogic,canvas = <{canvas}>;
