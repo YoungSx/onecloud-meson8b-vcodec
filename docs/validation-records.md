@@ -3544,3 +3544,19 @@ v0.6.19 发布模块与候选逐字节一致。热部署后再用正式模块验
 失败。WanOS v0.6.18 上的健康 `ffprobe` 样本三路均匹配正式包散列，报告
 权限为 0600。本次验证取证工具，历史异常仍由
 [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) 跟踪。
+
+## 12-01 解码器 DMA-BUF 平面重叠检查
+
+解码器在写入填充区、提交 GE2D 或进入 CPU 回退前，检查 NV12M 目标
+两平面的完整输出范围。主机回归覆盖同一个 DMA-BUF 对象、两个 DMA
+地址范围仅在填充区重叠，以及原尺寸与缩小路径。
+
+WanOS / Linux 5.15.79-meson 以 v0.6.19 为基线，候选解码模块的
+SHA-256 为 `697a098dbcaa332c598a29b30582394e780ff741bc95a23e4567144ca3b522fb`。
+640×368 H.264 解码分别输出 640×368 和 320×184。重复导入同一
+DMA-BUF 的两组均返回 ERROR、两平面有效长度为零、测试缓冲内容未变，
+GE2D 直写计数无增量。随后用独立缓冲重开，原尺寸和缩小各交付 12/12，
+全缓冲散列和 PTS 与在役模块一致，GE2D 各直写 12 次，LAST/EOS 通过。
+恢复默认 NEON 后帧池归零，五项 HTTP 检查通过。
+见 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)
+和 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。

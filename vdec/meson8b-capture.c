@@ -349,7 +349,6 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 		.left = geo->crop_left, .top = geo->crop_top,
 		.width = geo->width, .height = geo->height,
 	};
-	dma_addr_t dma_addr[2] = { };
 	bool padded[2] = { };
 	void *dst[2] = { };
 	unsigned int i;
@@ -357,6 +356,26 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 
 	if (vb->num_planes != 2)
 		return -EINVAL;
+	for (i = 0; i < 2; i++) {
+		u32 rows = i ? output.height / 2 : output.height;
+		u32 payload = luma / (i ? 2 : 1);
+
+		if (vb->planes[i].data_offset ||
+		    vb2_plane_size(vb, i) < payload || payload < output.stride * rows)
+			return -EINVAL;
+		if (direct)
+			output.address[i] = vb2_dma_contig_plane_dma_addr(vb, i);
+	}
+	if (direct) {
+		u64 y_end = (u64)output.address[0] + luma;
+		u64 uv_end = (u64)output.address[1] + luma / 2;
+
+		/* Padding and CPU fallback also write into these plane ranges. */
+		if ((vb->planes[0].dbuf && vb->planes[0].dbuf == vb->planes[1].dbuf) ||
+		    y_end > (u64)U32_MAX + 1 || uv_end > (u64)U32_MAX + 1 ||
+		    (output.address[0] < uv_end && output.address[1] < y_end))
+			return -EINVAL;
+	}
 	ret = amvdec_capture_wait(vb);
 	if (ret)
 		return ret;
@@ -367,14 +386,6 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 	    shadow->size < shadow->luma + stride * height / 2 ||
 	    (u64)shadow->paddr + shadow->size > (u64)U32_MAX + 1)
 		return -EINVAL;
-	for (i = 0; i < 2; i++) {
-		u32 rows = i ? output.height / 2 : output.height;
-		u32 payload = luma / (i ? 2 : 1);
-
-		if (vb->planes[i].data_offset ||
-		    vb2_plane_size(vb, i) < payload || payload < output.stride * rows)
-			return -EINVAL;
-	}
 	/* Delivery holds delivery_lock, so one DMA destination serves every MMAP. */
 	if (!direct && stage->luma != luma) {
 		if (stage->vaddr) {
@@ -400,13 +411,10 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 		bool pad = output.width < output.stride || payload > output.stride * rows;
 
 		if (direct) {
-			dma_addr_t dma = vb2_dma_contig_plane_dma_addr(vb, i);
-
 			padded[i] = pad;
-			dma_addr[i] = dma;
 			/* A dequeued MMAP buffer can be written via mmap or EXPBUF. */
 			if (pad && (!imported ||
-				    !amvdec_pad_is_cleared(sess, vb, i, dma, payload,
+				    !amvdec_pad_is_cleared(sess, vb, i, output.address[i], payload,
 							  &output))) {
 				if (vb->planes[i].dbuf) {
 					ret = dma_buf_begin_cpu_access(vb->planes[i].dbuf,
@@ -429,7 +437,6 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 				if (ret)
 					return ret;
 			}
-			output.address[i] = dma;
 		} else {
 			dst[i] = vb2_plane_vaddr(vb, i);
 			if (!dst[i])
@@ -445,7 +452,7 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 		goto fallback;
 	}
 	if (imported)
-		amvdec_mark_pad_cleared(sess, vb, dma_addr, luma, &output, padded);
+		amvdec_mark_pad_cleared(sess, vb, output.address, luma, &output, padded);
 	core->ge2d_frames++;
 	if (direct) {
 		core->ge2d_direct_frames++;

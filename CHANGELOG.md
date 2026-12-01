@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.20 — 2026-12-01
+
+- Reject overlapping decoder NV12M capture planes before GE2D padding or a
+  software fallback can write to the buffer.
+
 ## v0.6.19 — 2026-12-01
 
 - Keep the HEVC session geometry stable when delivering reordered pictures

@@ -166,6 +166,20 @@ int main(void){
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EOPNOTSUPP&&cpu_calls==old_calls);
  c.ge2d_dev=&api;conversion_error=0;b.memory=V4L2_MEMORY_DMABUF;staged=false;
  b.planes[0].dbuf=&dbuf[0];b.planes[1].dbuf=&dbuf[1];
+ /* One exporter object or an overlapping padding span cannot back both planes. */
+ int alias_gpu=gpu_calls,alias_begin=begin_calls;
+ unsigned alias_waits=resv_waits,alias_maps=vmaps;
+ for (int scaled=0;scaled<2;scaled++) {
+  meson_capture_configure(&s.capture,34,16,18,8,scaled);
+  b.planes[1].dbuf=&dbuf[0];
+  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EINVAL);
+  b.planes[1].dbuf=&dbuf[1];
+  b.planes[1].dma=0x200000+768;
+  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EINVAL);
+  b.planes[1].dma=0x300000;
+ }
+ assert(resv_waits==alias_waits&&gpu_calls==alias_gpu&&cpu_calls==old_calls);
+ assert(begin_calls==alias_begin&&vmaps==alias_maps);
  int old_begin_reuse=begin_calls,old_end_reuse=end_calls;unsigned old_vmaps_reuse=vmaps;
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==old_calls);
  assert(begin_calls==old_begin_reuse+2&&end_calls==old_end_reuse+2&&vmaps==old_vmaps_reuse+2);
