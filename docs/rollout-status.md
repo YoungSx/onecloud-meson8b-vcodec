@@ -1,6 +1,25 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役：v0.6.19**（`a0f8df85a27ba4d936712cef4024210aae1d9be3`）。
+**当前在役：v0.6.21**（`20f35e1cd0ddaab7ea3cc2a50b4445e60878b946`）。
+12-01 07:21 UTC 确认热部署，运行包 SHA-256 为
+`30aa2fd669281b1b17fa6055b96391f13966c1460b80063baffb12b3486243d7`。
+在役模块 build ID 与发布包一致。原版 FFmpeg 7.0.2 H.264 硬解和硬转码
+各 50/50，MMAP H.264 12/12 和 JPEG 4/4 的软解帧散列匹配参考。
+正式模块临时启用 GE2D，复验旧 CAPTURE 缓冲返回 `EINVAL`，同一会话
+重新分配后交付 24/24。画面散列、PTS 和 LAST/EOS 均通过。恢复默认
+NEON 后帧池归零，五项 HTTP 检查通过，v0.6.20 回退包已校验。
+见 [源切换后重试 CAPTURE](validation-records.md#12-01-源切换后重试-capture)。
+
+**此前在役：v0.6.20**（`6ff559df0bf8768d2bb4d0bd10eef94960f95cbe`）。
+12-01 07:06 UTC 确认热部署，运行包 SHA-256 为
+`d6b8867653dc2ac9402f84b5eae54db91c0339857fa7401e936e71437eec46e0`。
+在役模块 build ID 与发布包一致。原版 FFmpeg 7.0.2 H.264 硬解和硬转码
+各 50/50，MMAP H.264 12/12 和 JPEG 4/4 的软解帧散列匹配参考。
+正式模块临时启用 GE2D，原尺寸和缩小各通过一组重叠平面拒绝及 12/12 帧
+正常交付。恢复默认 NEON 后帧池归零，五项 HTTP 检查通过，v0.6.19
+回退包已校验。见 [DMA-BUF 平面检查](validation-records.md#12-01-解码器-dma-buf-平面重叠检查)。
+
+**此前在役：v0.6.19**（`a0f8df85a27ba4d936712cef4024210aae1d9be3`）。
 12-01 06:12 UTC 确认热部署，运行包 SHA-256 为
 `c9bc688eb9cfa0100edc83c55d0df8a7fca09b33659fb8133448c703598893a5`。
 在役模块 build ID 与发布包一致。原版 FFmpeg 7.0.2 H.264 硬解和硬转码
