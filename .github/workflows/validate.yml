@@ -14,7 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install host dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential shellcheck device-tree-compiler
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential shellcheck device-tree-compiler
       - name: Tests, sanitizers and documentation
         env:
           # Unauthenticated raw fetches from a shared runner IP hit HTTP 429.
@@ -38,8 +40,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install cross-build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-11-arm-linux-gnueabihf g++-11-arm-linux-gnueabihf \
+          sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+          sudo apt-get -o Acquire::Retries=3 install -y gcc-11-arm-linux-gnueabihf g++-11-arm-linux-gnueabihf \
             gcc-11-plugin-dev-arm-linux-gnueabihf build-essential flex bison bc \
             libssl-dev libelf-dev device-tree-compiler kmod curl xz-utils bzip2 pkg-config
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
