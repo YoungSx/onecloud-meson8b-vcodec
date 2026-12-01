@@ -217,8 +217,12 @@ static inline void venc_rc_update(struct venc_rc *rc, u32 bytes, s32 qp, bool id
 			rc->idr_run++;
 		/* a cut on an IDR scales the P estimate by the same factor */
 		if (rc->i_complexity && complexity > 3 * rc->i_complexity && rc->p_complexity) {
-			rc->p_complexity = div64_u64(rc->p_complexity * complexity,
-						     rc->i_complexity);
+			u64 predicted = div64_u64(rc->p_complexity * complexity,
+						  rc->i_complexity);
+			u64 ceiling = rc->p_complexity > complexity ? rc->p_complexity : complexity;
+
+			/* Repeated IDRs can leave the P estimate without fresh samples. */
+			rc->p_complexity = predicted < ceiling ? predicted : ceiling;
 			cut = true;
 		}
 		rc->i_complexity = venc_rc_average(rc->i_complexity, complexity);

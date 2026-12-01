@@ -121,6 +121,17 @@ int main(void)
 		venc_rc_update(&rc, bytes, qp, true);
 	}
 	assert(rc.idr_run == 2 && rc.qp > 26);
+	/* Repeated IDR cuts without P pictures must not amplify stale P history. */
+	configure(&rc, 500000);
+	venc_rc_update(&rc, 500000, 32, false);
+	u64 cut_complexity = venc_rc_scale(500000 * 8, 40 - VENC_RC_REFERENCE_QP);
+	for (int cycle = 0; cycle < 5; cycle++) {
+		for (int picture = 0; picture < 80; picture++)
+			venc_rc_update(&rc, 128, 10, true);
+		venc_rc_update(&rc, 500000, 40, true);
+		assert(rc.p_complexity == cut_complexity);
+	}
+	assert(venc_rc_picture_qp(&rc, false) == VENC_RC_QP_CEILING);
 	/* an unreachable target stops at the ceiling or a lower QP maximum */
 	configure(&rc, 20000);
 	run = simulate(&rc, 120, 12, steady, 0);

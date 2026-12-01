@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.18 — 2026-12-01
+
+- Bound H.264 rate-control estimates when repeated IDR scene changes leave
+  the encoder without fresh P-picture complexity samples.
+
 ## v0.6.17 — 2026-12-01
 
 - Wait for GE2D completion interrupts on overlays that declare the IRQ, with
