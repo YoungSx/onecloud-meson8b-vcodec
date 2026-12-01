@@ -161,6 +161,25 @@ class PipelineMeasurementTests(unittest.TestCase):
             self.assertTrue(result["timed_out"])
             self.assertIsNone(result["returncode"])
 
+    def test_system_cpu_counters_capture_work_outside_child_usage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stat = root / "stat"
+            stat.write_text("cpu 100 2 50 300 10 1 2 0 5 1\ncpu0 100 2 50 300 10 1 2 0 5 1\n")
+            before = measure.cpu_ticks(stat)
+            after = dict(before, user=150, iowait=9)
+            with mock.patch.object(measure, "cpu_ticks", side_effect=[before, after]), \
+                 mock.patch.object(measure.os, "sysconf", return_value=100), \
+                 mock.patch.object(measure.os, "getloadavg", side_effect=[(1, 2, 3), (4, 5, 6)]), \
+                 mock.patch.object(measure.subprocess, "run", return_value=
+                                   subprocess.CompletedProcess([], 0)):
+                result = measure.measure(["docker", "exec", "transcode"], 1, root, root / "run.log")
+            self.assertEqual(before["user"], 100)
+            self.assertNotIn("guest", result["system_cpu_seconds"])
+            self.assertEqual(result["system_cpu_seconds"]["user"], 0.5)
+            self.assertIsNone(result["system_cpu_seconds"]["iowait"])
+            self.assertEqual(result["system_load_average"], {"before": (1, 2, 3), "after": (4, 5, 6)})
+
     def test_reset_counter_cannot_report_false_improvement(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

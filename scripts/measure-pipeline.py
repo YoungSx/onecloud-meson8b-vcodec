@@ -9,6 +9,7 @@ from fractions import Fraction
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import resource
 import subprocess
@@ -21,6 +22,7 @@ COUNTERS = {
                 "ge2d_direct_frames", "capture_copy_ns"),
     "encoder": ("copied_frames", "copy_ns", "direct_frames"),
 }
+CPU_STATES = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
 
 
 def counters(root):
@@ -42,6 +44,15 @@ def memory():
         if name in ("MemAvailable", "CmaFree"):
             values[name] = int(value.split()[0]) * 1024
     return values
+
+
+def cpu_ticks(stat=Path("/proc/stat")):
+    with stat.open() as stream:
+        fields = stream.readline().split()
+    if not fields or fields[0] != "cpu" or len(fields) <= len(CPU_STATES):
+        raise ValueError("missing aggregate CPU counters in /proc/stat")
+    # Guest times are already included in user and nice.
+    return dict(zip(CPU_STATES, map(int, fields[1:1 + len(CPU_STATES)])))
 
 
 def digest(path):
@@ -203,6 +214,8 @@ def measure(command, timeout, debugfs, log):
                 minimum[key] = min(minimum.get(key, value), value)
 
     thread = threading.Thread(target=sample, daemon=True)
+    load_before = os.getloadavg()
+    cpu_before = cpu_ticks()
     thread.start()
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
@@ -217,6 +230,9 @@ def measure(command, timeout, debugfs, log):
         wall = time.monotonic() - started
         stopped.set()
         thread.join()
+    cpu_after = cpu_ticks()
+    load_after = os.getloadavg()
+    clock_ticks = os.sysconf("SC_CLK_TCK")
     after_usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     after = counters(debugfs)
     deltas = {}
@@ -230,6 +246,12 @@ def measure(command, timeout, debugfs, log):
         "wall_seconds": wall,
         "child_cpu_seconds": after_usage.ru_utime + after_usage.ru_stime
                              - usage.ru_utime - usage.ru_stime,
+        # Linux can decrease iowait when tasks move between CPUs.
+        "system_cpu_seconds": {
+            state: (cpu_after[state] - old) / clock_ticks if cpu_after[state] >= old else None
+            for state, old in cpu_before.items()
+        },
+        "system_load_average": {"before": load_before, "after": load_after},
         "minimum_memory_bytes": minimum, "driver_counter_deltas": deltas,
     }
 

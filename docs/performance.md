@@ -23,9 +23,12 @@ python3 scripts/measure-pipeline.py --stage decode \
 ```
 
 JSON 记录真实 argv、命令墙钟时间、子进程 CPU、采样到的最小普通内存/CMA、
-decoder `convert_ns` 和 encoder `copy_ns` 等计数差值。软件验图在计时区间外，
-失败日志与报告保留在指定报告目录。设备计数是全局值，其他会话会污染差值；
-并存业务负载需单独记录。输出容器、磁盘 I/O 也在命令耗时内，不称为纯硬件耗时。
+decoder `convert_ns` 和 encoder `copy_ns` 等计数差值。`system_cpu_seconds`
+是计时区间内所有 CPU 的状态累计秒数，包含内核工作队列、容器任务和并存业务。
+`system_load_average` 记录命令前后的 1、5、15 分钟负载。`child_cpu_seconds`
+仍统计直接子进程及其已回收的子进程，`docker exec` 启动的容器任务由整机统计覆盖。
+内核累计计数回退时，该状态的秒数记为 `null`。软件验图在计时区间外，失败日志
+与报告保留在指定报告目录。驱动计数受其他会话影响，输出容器和磁盘 I/O 也计入耗时。
 音频阶段可用原版 FFmpeg 的 `-benchmark` 单独测量，再用完整命令检查音视频
 时间线。需要验收音视频输出时，增加`--audio-seconds`指定预期音频时长：
 
