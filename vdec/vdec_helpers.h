@@ -134,6 +134,9 @@ void amvdec_pool_queue_picture(struct amvdec_session *sess, u32 slot,
 			       struct amvdec_picture *pic);
 void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
 			      u32 offset, u32 field);
+void amvdec_pool_picture_done_geo(struct amvdec_session *sess, u32 slot,
+				 u32 offset, u32 field,
+				 const struct amvdec_geometry *geo);
 void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
 				    u32 offset, u32 field,
 				    enum amvdec_timestamp_kind kind);

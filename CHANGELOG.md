@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.19 — 2026-12-01
+
+- Keep the HEVC session geometry stable when delivering reordered pictures
+  across a source change. Use each picture's saved crop and dimensions.
+
 ## v0.6.18 — 2026-12-01
 
 - Bound H.264 rate-control estimates when repeated IDR scene changes leave

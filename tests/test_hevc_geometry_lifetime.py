@@ -20,6 +20,53 @@ def run_c(code):
 
 
 class HevcGeometryLifetimeTests(unittest.TestCase):
+    def test_reordered_frame_preserves_current_session_geometry(self):
+        source = (ROOT / "vdec/codec_hevc.c").read_text()
+        end = source.index("/* Hand every picture userspace is still owed")
+        deliver = source[source.rindex("static void codec_hevc_deliver_frame(", 0, end):end]
+        code = r'''
+#include <assert.h>
+#include <stdint.h>
+typedef uint32_t u32;
+#define V4L2_FIELD_NONE 1
+struct amvdec_geometry {u32 width,height,reference_width,reference_height,crop_left,crop_top;};
+struct amvdec_session {u32 width,height,reference_width,reference_height,crop_left,crop_top;};
+struct hevc_frame {u32 slot,offset;struct amvdec_geometry geo;};
+static unsigned delivered;
+
+static void amvdec_pool_picture_done_geo(struct amvdec_session *sess, u32 slot, u32 offset,
+                                        u32 field, const struct amvdec_geometry *geo)
+{
+    assert(sess->width == 638 && sess->height == 360);
+    assert(sess->reference_width == 640 && sess->reference_height == 368);
+    assert(sess->crop_left == 2 && sess->crop_top == 4);
+    assert(slot == 3 && offset == 256 && field == V4L2_FIELD_NONE);
+    assert(geo->width == 316 && geo->height == 236);
+    assert(geo->reference_width == 320 && geo->reference_height == 240);
+    assert(geo->crop_left == 4 && geo->crop_top == 2);
+    delivered++;
+}
+
+static void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot, u32 offset, u32 field)
+{
+    struct amvdec_geometry geo = {sess->width, sess->height, sess->reference_width,
+                                 sess->reference_height, sess->crop_left, sess->crop_top};
+
+    amvdec_pool_picture_done_geo(sess, slot, offset, field, &geo);
+}
+''' + deliver + r'''
+int main(void)
+{
+    struct amvdec_session sess = {638, 360, 640, 368, 2, 4};
+    struct hevc_frame frame = {.slot = 3, .offset = 256, .geo = {316, 236, 320, 240, 4, 2}};
+
+    codec_hevc_deliver_frame(&sess, &frame);
+    assert(delivered == 1 && sess.width == 638 && sess.crop_left == 2);
+    return 0;
+}
+'''
+        run_c(code)
+
     def test_irq_preserves_crop_refs_and_releases_coded_refs(self):
         source = (ROOT / "vdec/codec_hevc.c").read_text()
         irq = source[source.index("static irqreturn_t codec_hevc_threaded_isr("):

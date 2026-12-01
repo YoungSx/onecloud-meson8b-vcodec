@@ -749,38 +749,12 @@ free_hevc:
 	return ret;
 }
 
-/*
- * Hand a reorder-buffer picture to the frame pool. The pool copies it with
- * the session's geometry, which by then may be the next segment's, so put
- * the one the picture was decoded at back in place: a resolution change
- * must not turn an old tail frame into a copy at the new size.
- */
+/* The reorder buffer retains each picture's geometry across source changes. */
 static void codec_hevc_deliver_frame(struct amvdec_session *sess,
 				     struct hevc_frame *frame)
 {
-	struct amvdec_geometry geo;
-
-	geo.width = sess->width;
-	geo.height = sess->height;
-	geo.reference_width = sess->reference_width;
-	geo.reference_height = sess->reference_height;
-	geo.crop_left = sess->crop_left;
-	geo.crop_top = sess->crop_top;
-
-	sess->width = frame->geo.width;
-	sess->height = frame->geo.height;
-	sess->reference_width = frame->geo.reference_width;
-	sess->reference_height = frame->geo.reference_height;
-	sess->crop_left = frame->geo.crop_left;
-	sess->crop_top = frame->geo.crop_top;
-	amvdec_pool_picture_done(sess, frame->slot, frame->offset,
-				 V4L2_FIELD_NONE);
-	sess->width = geo.width;
-	sess->height = geo.height;
-	sess->reference_width = geo.reference_width;
-	sess->reference_height = geo.reference_height;
-	sess->crop_left = geo.crop_left;
-	sess->crop_top = geo.crop_top;
+	amvdec_pool_picture_done_geo(sess, frame->slot, frame->offset,
+				     V4L2_FIELD_NONE, &frame->geo);
 }
 
 /* Hand every picture userspace is still owed to the frame pool. With

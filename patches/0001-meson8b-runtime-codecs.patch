@@ -1026,7 +1026,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_hevc.c
-@@ -0,0 +1,1945 @@
+@@ -0,0 +1,1919 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 Maxime Jourdan <mjourdan@baylibre.com>
@@ -1778,38 +1778,12 @@
 +	return ret;
 +}
 +
-+/*
-+ * Hand a reorder-buffer picture to the frame pool. The pool copies it with
-+ * the session's geometry, which by then may be the next segment's, so put
-+ * the one the picture was decoded at back in place: a resolution change
-+ * must not turn an old tail frame into a copy at the new size.
-+ */
++/* The reorder buffer retains each picture's geometry across source changes. */
 +static void codec_hevc_deliver_frame(struct amvdec_session *sess,
 +				     struct hevc_frame *frame)
 +{
-+	struct amvdec_geometry geo;
-+
-+	geo.width = sess->width;
-+	geo.height = sess->height;
-+	geo.reference_width = sess->reference_width;
-+	geo.reference_height = sess->reference_height;
-+	geo.crop_left = sess->crop_left;
-+	geo.crop_top = sess->crop_top;
-+
-+	sess->width = frame->geo.width;
-+	sess->height = frame->geo.height;
-+	sess->reference_width = frame->geo.reference_width;
-+	sess->reference_height = frame->geo.reference_height;
-+	sess->crop_left = frame->geo.crop_left;
-+	sess->crop_top = frame->geo.crop_top;
-+	amvdec_pool_picture_done(sess, frame->slot, frame->offset,
-+				 V4L2_FIELD_NONE);
-+	sess->width = geo.width;
-+	sess->height = geo.height;
-+	sess->reference_width = geo.reference_width;
-+	sess->reference_height = geo.reference_height;
-+	sess->crop_left = geo.crop_left;
-+	sess->crop_top = geo.crop_top;
++	amvdec_pool_picture_done_geo(sess, frame->slot, frame->offset,
++				     V4L2_FIELD_NONE, &frame->geo);
 +}
 +
 +/* Hand every picture userspace is still owed to the frame pool. With
@@ -14005,7 +13979,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_helpers.c
-@@ -0,0 +1,916 @@
+@@ -0,0 +1,933 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -14425,17 +14399,18 @@
 + * CAPTURE buffer, which with a frame pool can be later.
 + */
 +static void amvdec_mark_picture(struct amvdec_session *sess,
-+				struct amvdec_picture *pic)
++				struct amvdec_picture *pic,
++				const struct amvdec_geometry *geo)
 +{
 +	struct device *dev = sess->core->dev_dec;
 +
 +	/* Delivery may come after a source change; keep what it decoded at. */
-+	pic->geo.width = sess->width;
-+	pic->geo.height = sess->height;
-+	pic->geo.reference_width = sess->reference_width;
-+	pic->geo.reference_height = sess->reference_height;
-+	pic->geo.crop_left = sess->crop_left;
-+	pic->geo.crop_top = sess->crop_top;
++	pic->geo = geo ? *geo : (struct amvdec_geometry) {
++		.width = sess->width, .height = sess->height,
++		.reference_width = sess->reference_width,
++		.reference_height = sess->reference_height,
++		.crop_left = sess->crop_left, .crop_top = sess->crop_top,
++	};
 +
 +	/* Custom drains finish only after the firmware's delayed pictures. */
 +	if (sess->should_stop && !sess->fmt_out->codec_ops->drain &&
@@ -14594,7 +14569,7 @@
 +		return;
 +	}
 +
-+	amvdec_mark_picture(sess, &pic);
++	amvdec_mark_picture(sess, &pic, NULL);
 +	dst_buf_done(sess, vbuf, &pic);
 +	atomic_dec(&sess->esparser_queued_bufs);
 +}
@@ -14629,7 +14604,7 @@
 +			"Buffer %u done but can't match offset (%08X)\n",
 +			vbuf->vb2_buf.index, offset);
 +
-+	amvdec_mark_picture(sess, &pic);
++	amvdec_mark_picture(sess, &pic, NULL);
 +	dst_buf_done(sess, vbuf, &pic);
 +	if (matched)
 +		atomic_dec(&sess->esparser_queued_bufs);
@@ -14643,13 +14618,14 @@
 +	struct amvdec_picture *event;
 +
 +	for (event = pic; event; event = event->next)
-+		amvdec_mark_picture(sess, event);
++		amvdec_mark_picture(sess, event, NULL);
 +	amvdec_pool_push(sess, slot, pic);
 +}
 +
-+void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
-+				    u32 offset, u32 field,
-+				    enum amvdec_timestamp_kind kind)
++static void amvdec_pool_complete_picture(struct amvdec_session *sess, u32 slot,
++					u32 offset, u32 field,
++					enum amvdec_timestamp_kind kind,
++					const struct amvdec_geometry *geo)
 +{
 +	struct amvdec_picture pic = { .field = field };
 +	bool matched = kind != AMVDEC_TS_UNSPECIFIED &&
@@ -14666,7 +14642,7 @@
 +	if (!matched)
 +		matched = amvdec_take_oldest_ts(sess, &pic);
 +
-+	amvdec_mark_picture(sess, &pic);
++	amvdec_mark_picture(sess, &pic, geo);
 +	amvdec_pool_push(sess, slot, &pic);
 +	if (matched)
 +		atomic_dec(&sess->esparser_queued_bufs);
@@ -14675,10 +14651,25 @@
 +	schedule_work(&sess->esparser_queue_work);
 +}
 +
++void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
++				   u32 offset, u32 field,
++				   enum amvdec_timestamp_kind kind)
++{
++	amvdec_pool_complete_picture(sess, slot, offset, field, kind, NULL);
++}
++
++void amvdec_pool_picture_done_geo(struct amvdec_session *sess, u32 slot,
++				 u32 offset, u32 field,
++				 const struct amvdec_geometry *geo)
++{
++	amvdec_pool_complete_picture(sess, slot, offset, field,
++				     AMVDEC_TS_UNSPECIFIED, geo);
++}
++
 +void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
 +			      u32 offset, u32 field)
 +{
-+	amvdec_pool_picture_done_typed(sess, slot, offset, field, AMVDEC_TS_UNSPECIFIED);
++	amvdec_pool_picture_done_geo(sess, slot, offset, field, NULL);
 +}
 +EXPORT_SYMBOL_GPL(amvdec_pool_picture_done);
 +
@@ -14924,7 +14915,7 @@
 +EXPORT_SYMBOL_GPL(amvdec_abort);
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_helpers.h
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,143 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -15061,6 +15052,9 @@
 +			       struct amvdec_picture *pic);
 +void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
 +			      u32 offset, u32 field);
++void amvdec_pool_picture_done_geo(struct amvdec_session *sess, u32 slot,
++				 u32 offset, u32 field,
++				 const struct amvdec_geometry *geo);
 +void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
 +				    u32 offset, u32 field,
 +				    enum amvdec_timestamp_kind kind);

@@ -417,17 +417,18 @@ EXPORT_SYMBOL_GPL(amvdec_remove_ts);
  * CAPTURE buffer, which with a frame pool can be later.
  */
 static void amvdec_mark_picture(struct amvdec_session *sess,
-				struct amvdec_picture *pic)
+				struct amvdec_picture *pic,
+				const struct amvdec_geometry *geo)
 {
 	struct device *dev = sess->core->dev_dec;
 
 	/* Delivery may come after a source change; keep what it decoded at. */
-	pic->geo.width = sess->width;
-	pic->geo.height = sess->height;
-	pic->geo.reference_width = sess->reference_width;
-	pic->geo.reference_height = sess->reference_height;
-	pic->geo.crop_left = sess->crop_left;
-	pic->geo.crop_top = sess->crop_top;
+	pic->geo = geo ? *geo : (struct amvdec_geometry) {
+		.width = sess->width, .height = sess->height,
+		.reference_width = sess->reference_width,
+		.reference_height = sess->reference_height,
+		.crop_left = sess->crop_left, .crop_top = sess->crop_top,
+	};
 
 	/* Custom drains finish only after the firmware's delayed pictures. */
 	if (sess->should_stop && !sess->fmt_out->codec_ops->drain &&
@@ -586,7 +587,7 @@ void amvdec_dst_buf_done(struct amvdec_session *sess,
 		return;
 	}
 
-	amvdec_mark_picture(sess, &pic);
+	amvdec_mark_picture(sess, &pic, NULL);
 	dst_buf_done(sess, vbuf, &pic);
 	atomic_dec(&sess->esparser_queued_bufs);
 }
@@ -621,7 +622,7 @@ void amvdec_dst_buf_done_offset(struct amvdec_session *sess,
 			"Buffer %u done but can't match offset (%08X)\n",
 			vbuf->vb2_buf.index, offset);
 
-	amvdec_mark_picture(sess, &pic);
+	amvdec_mark_picture(sess, &pic, NULL);
 	dst_buf_done(sess, vbuf, &pic);
 	if (matched)
 		atomic_dec(&sess->esparser_queued_bufs);
@@ -635,13 +636,14 @@ void amvdec_pool_queue_picture(struct amvdec_session *sess, u32 slot,
 	struct amvdec_picture *event;
 
 	for (event = pic; event; event = event->next)
-		amvdec_mark_picture(sess, event);
+		amvdec_mark_picture(sess, event, NULL);
 	amvdec_pool_push(sess, slot, pic);
 }
 
-void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
-				    u32 offset, u32 field,
-				    enum amvdec_timestamp_kind kind)
+static void amvdec_pool_complete_picture(struct amvdec_session *sess, u32 slot,
+					u32 offset, u32 field,
+					enum amvdec_timestamp_kind kind,
+					const struct amvdec_geometry *geo)
 {
 	struct amvdec_picture pic = { .field = field };
 	bool matched = kind != AMVDEC_TS_UNSPECIFIED &&
@@ -658,7 +660,7 @@ void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
 	if (!matched)
 		matched = amvdec_take_oldest_ts(sess, &pic);
 
-	amvdec_mark_picture(sess, &pic);
+	amvdec_mark_picture(sess, &pic, geo);
 	amvdec_pool_push(sess, slot, &pic);
 	if (matched)
 		atomic_dec(&sess->esparser_queued_bufs);
@@ -667,10 +669,25 @@ void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
 	schedule_work(&sess->esparser_queue_work);
 }
 
+void amvdec_pool_picture_done_typed(struct amvdec_session *sess, u32 slot,
+				   u32 offset, u32 field,
+				   enum amvdec_timestamp_kind kind)
+{
+	amvdec_pool_complete_picture(sess, slot, offset, field, kind, NULL);
+}
+
+void amvdec_pool_picture_done_geo(struct amvdec_session *sess, u32 slot,
+				 u32 offset, u32 field,
+				 const struct amvdec_geometry *geo)
+{
+	amvdec_pool_complete_picture(sess, slot, offset, field,
+				     AMVDEC_TS_UNSPECIFIED, geo);
+}
+
 void amvdec_pool_picture_done(struct amvdec_session *sess, u32 slot,
 			      u32 offset, u32 field)
 {
-	amvdec_pool_picture_done_typed(sess, slot, offset, field, AMVDEC_TS_UNSPECIFIED);
+	amvdec_pool_picture_done_geo(sess, slot, offset, field, NULL);
 }
 EXPORT_SYMBOL_GPL(amvdec_pool_picture_done);
 

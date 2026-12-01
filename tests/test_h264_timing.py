@@ -30,7 +30,7 @@ def driver_code():
                 "static void dst_buf_done("),
         section("vdec/vdec_helpers.c", "bool amvdec_timestamp_for_offset(",
                 "void amvdec_dst_buf_done_offset("),
-        section("vdec/vdec_helpers.c", "void amvdec_pool_picture_done_typed(",
+        section("vdec/vdec_helpers.c", "static void amvdec_pool_complete_picture(",
                 "/* Return every still-queued capture buffer"),
         section("vdec/vdec_helpers.c", "void amvdec_src_change(",
                 "void amvdec_abort("),
