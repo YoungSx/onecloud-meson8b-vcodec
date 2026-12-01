@@ -41,21 +41,31 @@ struct vb2_buffer {u32 num_planes,type,memory;struct queue *vb2_queue;u32 payloa
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 sequence;int state;};
 struct m2m {struct queue src,dst;};
 struct ge2d_ctx {struct v4l2_fh fh;struct meson8b_ge2d *core;struct v4l2_pix_format_mplane input,output;
- struct meson8b_ge2d_crop crop;u32 sequence;};
+ struct {int *lock;} ctrl_handler;struct meson8b_ge2d_crop crop;u32 sequence;};
 #define vb2_queue queue
 #define VB2_BUF_STATE_DONE 1
 #define VB2_BUF_STATE_ERROR 2
 static struct meson8b_ge2d core;
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 static int blit_error,finished,flushed;static unsigned commands;
-static int locked;
+static int *locked;
+static int control_lock;
+static bool controls_sampled;
 static unsigned msecs_to_jiffies(unsigned ms){assert(ms==1000);return 100;}
 static long __attribute__((unused)) dma_resv_wait_timeout(struct dma_resv *r,bool all,bool intr,unsigned timeout){
  assert(!locked&&intr&&timeout==msecs_to_jiffies(1000));r->waits++;
  return r->writer<=0?r->writer:all?r->readers:r->writer;
 }
-static void mutex_lock(int *l){(void)l;assert(!locked);locked=1;}
-static void mutex_unlock(int *l){(void)l;assert(locked);locked=0;}
+static void mutex_lock(int *l){
+ assert(!locked&&l);locked=l;
+ if (l==&control_lock) {
+  controls_sampled=true;
+ } else {
+  assert(l==&core.hardware_lock&&controls_sampled);
+  controls_sampled=false;
+ }
+}
+static void mutex_unlock(int *l){assert(locked==l);locked=NULL;}
 static void *vb2_get_drv_priv(struct queue *q){return q->ctx;}
 static dma_addr_t vb2_dma_contig_plane_dma_addr(struct vb2_buffer *b,unsigned i){assert(i<b->num_planes);return b->address[i];}
 static void vb2_set_plane_payload(struct vb2_buffer *b,unsigned i,u32 value){assert(i<b->num_planes);b->payload[i]=value;}
@@ -64,7 +74,15 @@ static struct vb2_v4l2_buffer *v4l2_m2m_src_buf_remove(struct m2m *m){return rem
 static struct vb2_v4l2_buffer *v4l2_m2m_dst_buf_remove(struct m2m *m){return remove_buffer(&m->dst);}
 static int ge2d_blit(struct meson8b_ge2d *c,const struct meson8b_ge2d_image *s,
  const struct meson8b_ge2d_image *d,const struct meson8b_ge2d_crop *crop){
- (void)c;assert(s->nv12&&d->nv12&&s->address[1]==0x200000&&d->address[1]==0x400000);
+ assert(locked==&c->hardware_lock);
+ assert(s->nv12&&d->nv12&&s->address[1]==0x200000&&d->address[1]==0x400000);
+ /* Change the live control during the first command. Only the next job sees it. */
+ if (!commands) {
+  c->active->crop.hflip=true;
+  assert(!crop->hflip);
+ } else {
+  assert(crop->hflip);
+ }
  assert(crop->width==512&&crop->height==32);commands++;return blit_error;
 }
 static void v4l2_m2m_buf_copy_metadata(struct vb2_v4l2_buffer *s,struct vb2_v4l2_buffer *d,bool copy){assert(copy);d->vb2_buf.timestamp=s->vb2_buf.timestamp;}
@@ -73,7 +91,7 @@ static void v4l2_m2m_job_finish(void *dev,struct m2m *m){(void)dev;(void)m;asser
 static void flush_work(struct work_struct *w){(void)w;assert(!core.active);flushed++;}
 ''' + helpers + worker + stop + r'''
 int main(void){
- struct m2m m={0};struct ge2d_ctx c={.fh.m2m_ctx=&m,.core=&core,
+ struct m2m m={0};struct ge2d_ctx c={.fh.m2m_ctx=&m,.core=&core,.ctrl_handler.lock=&control_lock,
  .input={.width=512,.height=32,.num_planes=2,.pixelformat=V4L2_PIX_FMT_NV12M,
  .plane_fmt={{.bytesperline=512,.sizeimage=16384},{.bytesperline=512,.sizeimage=8192}}},
  .output={.width=256,.height=16,.num_planes=2,.pixelformat=V4L2_PIX_FMT_NV12M,

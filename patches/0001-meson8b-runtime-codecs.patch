@@ -20366,7 +20366,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/meson8b-ge2d.c
-@@ -0,0 +1,1656 @@
+@@ -0,0 +1,1663 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* S805 canvas GE2D; register protocol from Hardkernel Linux 5aed95d35d25.
 + * A byte-plane self-test proves endian conversion before exposing the device.
@@ -21275,8 +21275,15 @@
 +		if (!ret)
 +			ret = ge2d_wait_buffer(&dst->vb2_buf);
 +		if (!ret) {
++			struct meson8b_ge2d_crop crop;
++
++			/* Keep the same control state across all passes of this job. */
++			mutex_lock(ctx->ctrl_handler.lock);
++			crop = ctx->crop;
++			mutex_unlock(ctx->ctrl_handler.lock);
++
 +			mutex_lock(&core->hardware_lock);
-+			ret = core->ready ? ge2d_blit(core, &input, &output, &ctx->crop) : -ENODEV;
++			ret = core->ready ? ge2d_blit(core, &input, &output, &crop) : -ENODEV;
 +			mutex_unlock(&core->hardware_lock);
 +		}
 +		v4l2_m2m_buf_copy_metadata(src, dst, true);

@@ -7,6 +7,10 @@ changed.
 
 ## Unreleased
 
+## v0.6.16 — 2026-12-01
+
+- Use one snapshot of the V4L2 image controls for all GE2D passes of a frame.
+
 ## v0.6.15 — 2026-12-01
 
 - Reject unsupported GE2D RGB/YUV matrices at STREAMON and resolve default

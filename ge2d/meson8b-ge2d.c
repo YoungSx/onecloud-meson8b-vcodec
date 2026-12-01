@@ -906,8 +906,15 @@ static void ge2d_work(struct work_struct *work)
 		if (!ret)
 			ret = ge2d_wait_buffer(&dst->vb2_buf);
 		if (!ret) {
+			struct meson8b_ge2d_crop crop;
+
+			/* Keep the same control state across all passes of this job. */
+			mutex_lock(ctx->ctrl_handler.lock);
+			crop = ctx->crop;
+			mutex_unlock(ctx->ctrl_handler.lock);
+
 			mutex_lock(&core->hardware_lock);
-			ret = core->ready ? ge2d_blit(core, &input, &output, &ctx->crop) : -ENODEV;
+			ret = core->ready ? ge2d_blit(core, &input, &output, &crop) : -ENODEV;
 			mutex_unlock(&core->hardware_lock);
 		}
 		v4l2_m2m_buf_copy_metadata(src, dst, true);

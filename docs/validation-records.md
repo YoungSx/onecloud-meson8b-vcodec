@@ -3396,3 +3396,19 @@ NEON，帧池归零，五项 HTTP 通过。
 v0.6.15 正式 GE2D 模块与候选逐字节一致。正式包复跑同一矩阵，
 六次拒绝结果及 JPEG 量程、RGB565、NV12M 的验收结果均与候选
 相同。恢复默认 NEON 后帧池归零，五项 HTTP 检查通过。
+
+## 12-01 GE2D 逐帧控制
+
+主机回归在 GE2D 作业中途改变翻转设置，核对当前作业各遍使用同一份
+设置，下一作业读到新值。驱动在等待 DMA 栅栏后获取控制快照，取得硬件
+锁前释放控制锁。STREAMOFF 继续等待运行中的 DMA 完成再释放队列。
+
+在 WanOS（S805 / Linux 5.15.79-meson）以 v0.6.15 为基线，临时加载
+候选 GE2D 模块，SHA-256 为
+`54a796727323f4871808601a995448d99e5251ae1431eecef521fa07910b9d69`。
+STREAMON 后逐帧切换水平和垂直翻转，覆盖四种组合、RGB565 复制及
+RGB565 与 RGB24 双向转换。MMAP 和导入 DMA-BUF 共 24/24 幅逐像素
+匹配，PTS 与两个 STREAMOFF 均通过。NV12M 原尺寸复制和 DMA-BUF
+缩至 160×120 各 3/3，后者使用恒定 Y/UV 对照。恢复默认 NEON 后
+帧池归零，五项 HTTP 检查通过。真实 DMA 停滞恢复继续由
+[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) 跟踪。
