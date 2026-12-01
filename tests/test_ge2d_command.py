@@ -294,6 +294,11 @@ int main(void) {
  crop=(struct meson8b_ge2d_crop){.width=512,.height=32,.rotate=270,.vflip=true,.blend=MESON8B_GE2D_BLEND_OVER,.global_alpha=128};
  assert(!ge2d_blit(&c,&input,&output,&crop));
  assert(starts==starts_before+2&&resets==resets_before+1&&(registers[CMD_CTRL/4]&(BIT(7)|BIT(6)|BIT(5)|BIT(4)|BIT(3)|BIT(0)))==BIT(0));
+ /* A held-in-reset engine cannot allocate a rotation staging buffer. */
+ struct meson8b_ge2d offline={.offline=true};
+ starts_before=starts;
+ assert(ge2d_blit(&offline,&input,&output,&crop)==-EIO);
+ assert(!offline.blend_stage_vaddr&&!offline.blend_stage_size&&starts==starts_before);
  for(unsigned pass=1;pass<=2;pass++){
   unsigned commands=starts, asserted_before=asserted, reset_before=resets;
   poll_error_at=commands+pass;

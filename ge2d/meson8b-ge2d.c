@@ -352,8 +352,6 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 	bool preh, prev, swap, x_rev, y_rev;
 	int ret;
 
-	if (core->offline)
-		return -EIO;
 	if (!s || !d || meson8b_ge2d_format_is_planar3(dst_fmt) ||
 	    dst_fmt == MESON8B_GE2D_FMT_UYVY ||
 	    meson8b_ge2d_grey_mismatch(src_fmt, dst_fmt) ||
@@ -578,6 +576,9 @@ static int ge2d_blit(struct meson8b_ge2d *core,
 	enum meson8b_ge2d_format dst_fmt = meson8b_ge2d_resolved_format(dst);
 	u32 plane;
 	u32 scale_w, scale_h;
+
+	if (core->offline)
+		return -EIO;
 
 	meson8b_ge2d_target_size(crop->rotate, dst->width, dst->height, &scale_w, &scale_h);
 	if (meson8b_ge2d_format_is_420(src_fmt) &&

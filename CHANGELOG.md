@@ -7,6 +7,10 @@ changed.
 
 ## Unreleased
 
+## v0.6.22 — 2026-12-01
+
+- Reject offline GE2D jobs before allocating scratch space for rotated blends.
+
 ## v0.6.21 — 2026-12-01
 
 - Return EINVAL when restarting decoder CAPTURE with undersized buffers
