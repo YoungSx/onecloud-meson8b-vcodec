@@ -11323,7 +11323,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,1884 @@
+@@ -0,0 +1,1888 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -11784,6 +11784,18 @@
 +		goto bufs_done;
 +	}
 +
++	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
++	    sess->streamon_out && sess->status == STATUS_NEEDS_RESUME) {
++		if (!vdec_capture_queue_fits(sess, q)) {
++			ret = -EINVAL;
++			goto bufs_done;
++		}
++		sess->streamon_cap = 1;
++		codec_ops->resume(sess);
++		sess->status = STATUS_RUNNING;
++		return 0;
++	}
++
 +	if (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
 +		sess->streamon_out = 1;
 +	else
@@ -11803,14 +11815,6 @@
 +	    codec_ops->resume) {
 +		codec_ops->resume(sess);
 +		sess->status = STATUS_RUNNING;
-+	}
-+
-+	if (sess->status == STATUS_NEEDS_RESUME &&
-+	    q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
-+	    vdec_capture_queue_fits(sess, q)) {
-+		codec_ops->resume(sess);
-+		sess->status = STATUS_RUNNING;
-+		return 0;
 +	}
 +
 +	if (sess->status == STATUS_RUNNING ||

@@ -458,6 +458,18 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 		goto bufs_done;
 	}
 
+	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+	    sess->streamon_out && sess->status == STATUS_NEEDS_RESUME) {
+		if (!vdec_capture_queue_fits(sess, q)) {
+			ret = -EINVAL;
+			goto bufs_done;
+		}
+		sess->streamon_cap = 1;
+		codec_ops->resume(sess);
+		sess->status = STATUS_RUNNING;
+		return 0;
+	}
+
 	if (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
 		sess->streamon_out = 1;
 	else
@@ -477,14 +489,6 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 	    codec_ops->resume) {
 		codec_ops->resume(sess);
 		sess->status = STATUS_RUNNING;
-	}
-
-	if (sess->status == STATUS_NEEDS_RESUME &&
-	    q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
-	    vdec_capture_queue_fits(sess, q)) {
-		codec_ops->resume(sess);
-		sess->status = STATUS_RUNNING;
-		return 0;
 	}
 
 	if (sess->status == STATUS_RUNNING ||

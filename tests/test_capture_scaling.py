@@ -187,8 +187,8 @@ struct amvdec_session {struct amvdec_core *core;const struct amvdec_format *fmt_
  struct {u32 numerator,denominator;} pixelaspect;struct meson_capture_geometry capture;
  int esparser_queued_bufs,ctrl_min_buf_capture,esparser_queue_work;bool stop_requested;};
 static struct amvdec_session *vb2_get_drv_priv(struct vb2_queue *q){(void)q;extern struct amvdec_session session;return &session;}
-static bool fail_vififo;
-static unsigned src_ready, dst_ready, returned;
+static bool fail_vififo, capture_fits;
+static unsigned src_ready, dst_ready, returned, resumes;
 static struct vb2_v4l2_buffer buf;
 static void *dma_alloc_coherent(void *d,u32 sz,dma_addr_t *p,int g){(void)d;(void)sz;(void)g;static char v; if(fail_vififo)return NULL;*p=0x100000;return &v;}
 static void dma_free_coherent(void *d,u32 sz,void *v,dma_addr_t p){(void)d;(void)sz;(void)v;(void)p;}
@@ -203,12 +203,13 @@ static bool vdec_codec_needs_recycle(struct amvdec_session *s){(void)s;return fa
 static void *kthread_run(void *fn,void *d,const char *n){(void)fn;(void)d;(void)n;return NULL;}
 static int vdec_recycle_thread(void *d){(void)d;return 0;}
 static void schedule_work(int *w){(void)w;}
-static bool vdec_capture_queue_fits(struct amvdec_session *s,struct vb2_queue *q){(void)s;(void)q;return false;}
+static bool vdec_capture_queue_fits(struct amvdec_session *s,struct vb2_queue *q){(void)q;assert(!s->streamon_cap);return capture_fits;}
 static struct vb2_v4l2_buffer *v4l2_m2m_src_buf_remove(void *m){(void)m;if(!src_ready)return NULL;src_ready--;return &buf;}
 static struct vb2_v4l2_buffer *v4l2_m2m_dst_buf_remove(void *m){(void)m;if(!dst_ready)return NULL;dst_ready--;return &buf;}
 static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,int st){assert(b==&buf&&st==VB2_BUF_STATE_QUEUED);returned++;}
 static struct platform plat={.revision=VDEC_REVISION_MESON8B};
-static struct amvdec_codec_ops ops={0};
+static void resume(void *p){struct amvdec_session *s=p;assert(s->streamon_cap&&s->streamon_out);resumes++;}
+static struct amvdec_codec_ops ops={.resume=resume};
 static struct amvdec_format fmt={.flags=V4L2_FMT_FLAG_DYN_RESOLUTION,.codec_ops=&ops};
 static struct amvdec_core core={.platform=&plat};
 struct amvdec_session session;
@@ -234,6 +235,16 @@ int main(void){
  assert(!session.capture.source_width&&!session.capture.source_height&&!session.capture.width&&!session.capture.height);
  struct meson_capture_size resolved=meson_capture_resolve(&session.capture,1920,1080);
  assert(resolved.width==1920&&resolved.height==1080);
+ /* A rejected CAPTURE queue can be resized and retried while OUTPUT keeps streaming. */
+ session.status=STATUS_NEEDS_RESUME;
+ session.streamon_cap=0;
+ assert(vdec_start_streaming_locked(&cap,2)==-EINVAL);
+ assert(!session.streamon_cap&&session.streamon_out&&core.cur_sess==&session);
+ assert(session.status==STATUS_NEEDS_RESUME&&src_ready==1&&!dst_ready&&returned==3&&!resumes);
+ dst_ready=2;
+ capture_fits=true;
+ assert(!vdec_start_streaming_locked(&cap,2));
+ assert(session.status==STATUS_RUNNING&&session.streamon_cap&&resumes==1&&dst_ready==2);
  return 0;
 }
 '''

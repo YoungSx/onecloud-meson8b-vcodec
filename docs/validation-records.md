@@ -3560,3 +3560,18 @@ GE2D 直写计数无增量。随后用独立缓冲重开，原尺寸和缩小各
 恢复默认 NEON 后帧池归零，五项 HTTP 检查通过。
 见 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)
 和 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
+
+## 12-01 源切换后重试 CAPTURE
+
+源切换等待重新协商时，CAPTURE 的 `STREAMON` 先检查缓冲容量。
+容量不足返回 `EINVAL`，归还本队列缓冲，保留 OUTPUT 和等待恢复状态。
+主机回归确认释放旧缓冲后可用正确容量在同一会话重试。
+
+WanOS / Linux 5.15.79-meson 以 v0.6.19 为基线，候选解码模块
+SHA-256 为 `2034f00768031f5d6fc243c1462b00dcc75db6d61ca7b1b7187921349b52c4d2`。
+含 B 帧的 H.264 从 320×240 切至 640×368。启用 GE2D，用一个连续
+CAPTURE 缓冲并延迟归还 3 ms。基线正常重新分配缓冲。候选尝试用旧
+缓冲启动，收到 `EINVAL` 后在同一文件描述符重新分配。两组均 24/24，
+帧散列和 PTS 一致，GE2D 各直写 24 次，旧段 LAST 与最终 LAST/EOS
+通过。恢复默认 NEON 后帧池归零，五项 HTTP 检查通过。
+见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。

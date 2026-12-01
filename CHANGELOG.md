@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.21 — 2026-12-01
+
+- Return EINVAL when restarting decoder CAPTURE with undersized buffers
+  after a source change. Keep OUTPUT running for a correctly sized retry.
+
 ## v0.6.20 — 2026-12-01
 
 - Reject overlapping decoder NV12M capture planes before GE2D padding or a
