@@ -115,6 +115,9 @@ WanOS v0.6.18 上的 1080p Baseline 历史样片，原版 7.0.2 使用单线程
 出队 LAST，分别只写出 144 和 125 幅。复验此样片时保留 20 个 CAPTURE
 并核对完整帧数和散列。见 [H.264 追踪](h264-regression.md#仍需实机完成的-5-条件)。
 
+同一 8 缓冲配置的实机对照中，`--bugfixes` 构建前后两次均通过
+300/300 帧散列，中间的原版对照输出正确的 140 帧前缀。
+
 For checksum diagnostics, bound filter and rawvideo output threads using
 standard options. The input codec and hardware frame pool are unchanged.
 This addresses a reproduced output-retention case; rare historical short
