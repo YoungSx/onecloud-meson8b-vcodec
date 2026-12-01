@@ -3392,3 +3392,7 @@ BT.2020 恒定亮度各验证两个方向，共六次正确拒绝。JPEG 默认�
 18/18，NV12M 复制和 DMA-BUF 缩放各 3/3。结束后恢复默认
 NEON，帧池归零，五项 HTTP 通过。
 见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
+
+v0.6.15 正式 GE2D 模块与候选逐字节一致。正式包复跑同一矩阵，
+六次拒绝结果及 JPEG 量程、RGB565、NV12M 的验收结果均与候选
+相同。恢复默认 NEON 后帧池归零，五项 HTTP 检查通过。
