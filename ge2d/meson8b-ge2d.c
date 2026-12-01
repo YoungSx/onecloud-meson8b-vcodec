@@ -803,12 +803,16 @@ static const struct ge2d_v4l2_fmt *ge2d_find_v4l2_fmt(u32 fourcc)
 	return NULL;
 }
 
+static u32 ge2d_ycbcr_encoding(const struct v4l2_pix_format_mplane *format)
+{
+	return format->ycbcr_enc ? :
+		V4L2_MAP_YCBCR_ENC_DEFAULT(format->colorspace);
+}
+
 static enum meson8b_ge2d_colorspace
 ge2d_image_colorspace(const struct v4l2_pix_format_mplane *format)
 {
-	bool bt709 = format->ycbcr_enc == V4L2_YCBCR_ENC_709 ||
-		     (format->ycbcr_enc == V4L2_YCBCR_ENC_DEFAULT &&
-		      format->colorspace == V4L2_COLORSPACE_REC709);
+	bool bt709 = ge2d_ycbcr_encoding(format) == V4L2_YCBCR_ENC_709;
 	u32 quantization = format->quantization;
 	bool full;
 
@@ -1271,6 +1275,25 @@ static int ge2d_set_selection(struct file *file, void *priv, struct v4l2_selecti
 	return 0;
 }
 
+static int ge2d_streamon(struct file *file, void *priv, enum v4l2_buf_type type)
+{
+	struct ge2d_ctx *ctx = container_of(priv, struct ge2d_ctx, fh);
+	const struct ge2d_v4l2_fmt *in = ge2d_find_v4l2_fmt(ctx->input.pixelformat);
+	const struct ge2d_v4l2_fmt *out = ge2d_find_v4l2_fmt(ctx->output.pixelformat);
+	bool src_yuv = meson8b_ge2d_format_is_yuv(in->fmt);
+	bool dst_yuv = meson8b_ge2d_format_is_yuv(out->fmt);
+
+	if (src_yuv != dst_yuv) {
+		const struct v4l2_pix_format_mplane *yuv = src_yuv ?
+			&ctx->input : &ctx->output;
+		u32 encoding = ge2d_ycbcr_encoding(yuv);
+
+		if (encoding != V4L2_YCBCR_ENC_601 && encoding != V4L2_YCBCR_ENC_709)
+			return -EOPNOTSUPP;
+	}
+	return v4l2_m2m_ioctl_streamon(file, priv, type);
+}
+
 static const struct v4l2_ioctl_ops ge2d_ioctl_ops = {
 	.vidioc_querycap = ge2d_querycap,
 	.vidioc_enum_fmt_vid_cap = ge2d_enum_fmt,
@@ -1290,7 +1313,7 @@ static const struct v4l2_ioctl_ops ge2d_ioctl_ops = {
 	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
 	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
 	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
-	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
+	.vidioc_streamon = ge2d_streamon,
 	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
 };
 

@@ -3379,3 +3379,16 @@ NEON 后帧池归零，五项 HTTP 检查通过。测试范围为单路重复样
 持续负载和完整应用链仍分别由
 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) 和
 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) 跟踪。
+
+## 12-01 GE2D 矩阵协商
+
+GE2D 按 V4L2 的默认 YCbCr 编码选择 BT.601 或 BT.709 矩阵。
+未实现的 RGB/YUV 矩阵转换在 STREAMON 返回 EOPNOTSUPP。
+同类 YUV 复制和缩放保留颜色元数据。
+
+以 v0.6.14 为基线的 WanOS 实测中，BT.2020、SMPTE 240M 和
+BT.2020 恒定亮度各验证两个方向，共六次正确拒绝。JPEG 默认、
+全量程和有限量程各 3/3，最大 RGB 误差为 0、0、1。RGB565
+18/18，NV12M 复制和 DMA-BUF 缩放各 3/3。结束后恢复默认
+NEON，帧池归零，五项 HTTP 通过。
+见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。

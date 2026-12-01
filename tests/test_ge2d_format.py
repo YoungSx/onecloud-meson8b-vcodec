@@ -40,6 +40,11 @@ struct ge2d_ctx {struct v4l2_fh fh;struct v4l2_ctrl_handler ctrl_handler;struct 
 struct vb2_buffer {u32 type,num_planes;struct vb2_queue *vb2_queue;
  struct {u32 data_offset,size,payload;dma_addr_t address;} planes[3];};
 struct file {int unused;};
+static int streamon_calls;
+static int v4l2_m2m_ioctl_streamon(struct file *file, void *priv, enum v4l2_buf_type type)
+{
+ (void)file;(void)priv;(void)type;streamon_calls++;return 0;
+}
 static void *vb2_get_drv_priv(struct vb2_queue *q){return q->ctx;}
 static u32 vb2_plane_size(struct vb2_buffer *b,unsigned i){assert(i<b->num_planes);return b->planes[i].size;}
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,unsigned i){assert(i<b->num_planes);return b->planes[i].payload;}
@@ -114,6 +119,27 @@ int main(void){
  f.fmt.pix_mp.plane_fmt[0].bytesperline=0;
  assert(!ge2d_set_fmt(NULL,&c.fh,&f)&&c.output.num_planes==1&&c.output.plane_fmt[0].bytesperline==1920);
  assert(c.output.plane_fmt[0].sizeimage==1920*360);
+ const enum v4l2_buf_type capture_type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+ const enum v4l2_buf_type output_type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+ c.input.colorspace=V4L2_COLORSPACE_BT2020;
+ c.input.ycbcr_enc=V4L2_YCBCR_ENC_DEFAULT;
+ assert(ge2d_streamon(NULL,&c.fh,output_type)==-EOPNOTSUPP&&!streamon_calls);
+ c.input.colorspace=V4L2_COLORSPACE_SMPTE240M;
+ assert(ge2d_streamon(NULL,&c.fh,capture_type)==-EOPNOTSUPP&&!streamon_calls);
+ c.input.colorspace=V4L2_COLORSPACE_DCI_P3;
+ c.input.quantization=V4L2_QUANTIZATION_DEFAULT;
+ assert(ge2d_image_colorspace(&c.input)==MESON8B_GE2D_CS_BT709_LIM);
+ assert(!ge2d_streamon(NULL,&c.fh,capture_type)&&streamon_calls==1);
+ c.input.ycbcr_enc=V4L2_YCBCR_ENC_BT2020_CONST_LUM;
+ assert(ge2d_streamon(NULL,&c.fh,capture_type)==-EOPNOTSUPP&&streamon_calls==1);
+ struct v4l2_pix_format_mplane rgb=c.output;
+ c.output=c.input;c.input=rgb;
+ assert(ge2d_streamon(NULL,&c.fh,output_type)==-EOPNOTSUPP&&streamon_calls==1);
+ c.output.ycbcr_enc=V4L2_YCBCR_ENC_601;
+ assert(!ge2d_streamon(NULL,&c.fh,output_type)&&streamon_calls==2);
+ c.output.colorspace=V4L2_COLORSPACE_BT2020;c.output.ycbcr_enc=V4L2_YCBCR_ENC_DEFAULT;
+ c.input=c.output;
+ assert(!ge2d_streamon(NULL,&c.fh,output_type)&&streamon_calls==3);
  f.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;f.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_YUV420M;
  f.fmt.pix_mp.width=854;f.fmt.pix_mp.height=480;f.fmt.pix_mp.plane_fmt[0].bytesperline=0;
  assert(!ge2d_set_fmt(NULL,&c.fh,&f)&&c.input.num_planes==3);

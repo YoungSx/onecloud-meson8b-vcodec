@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.15 — 2026-12-01
+
+- Reject unsupported GE2D RGB/YUV matrices at STREAMON and resolve default
+  YCbCr encoding using the V4L2 colorspace mapping.
+
 ## v0.6.14 — 2026-11-30
 
 - Add an opt-in H.264 tracepoint for firmware picture slots, stream offsets,
