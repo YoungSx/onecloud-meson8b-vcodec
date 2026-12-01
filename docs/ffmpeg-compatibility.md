@@ -109,6 +109,12 @@ function. Silicon error tests remain in the dated evidence. Each build records
 见[对照记录](validation-records.md#官方-ffmpeg-与性能)。这不增加
 任何私有功能，也不意味着所有历史短输出都已归因。
 
+WanOS v0.6.18 上的 1080p Baseline 历史样片，原版 7.0.2 使用单线程
+`framemd5`、4 个 OUTPUT 和 20 个 CAPTURE 时通过 300/300。CAPTURE
+改为 8 个后，两轮均在用户态持有全部 CAPTURE 缓冲时提前结束，没有
+出队 LAST，分别只写出 144 和 125 幅。复验此样片时保留 20 个 CAPTURE
+并核对完整帧数和散列。见 [H.264 追踪](h264-regression.md#仍需实机完成的-5-条件)。
+
 For checksum diagnostics, bound filter and rawvideo output threads using
 standard options. The input codec and hardware frame pool are unchanged.
 This addresses a reproduced output-retention case; rare historical short
