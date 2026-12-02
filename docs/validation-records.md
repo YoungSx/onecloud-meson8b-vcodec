@@ -4112,3 +4112,67 @@ v0.6.23 正式发行运行包（源码 `2e33a4fb8712bd87c0785d5511417e32ba697e9a
 Annex L 跨排空继续解码（640×480 第 5 帧切点 `10/10` 与 320×240 含 B 帧
 第 3 包切点 `10/10`，NV12 散列、PTS 与两次 LAST/EOS）均通过。服务重启
 后帧池归零，七个容器、五项 HTTP 200 与 v0.6.22 回退包均已校验。
+
+## 12-02 多工作线程 NEON 转换试验
+
+OneCloud S805 / Linux 5.15.79-meson 使用 300 帧 `1080p` H.264 样片评估将
+`vdec` 的 `swap64` NEON 输出转换经 `system_unbound_wq` 拆分为 `1..4` 个
+工作线程的收益（测试后该实验改动已回退，保持单线程 NEON）：
+
+- 解码至空（300 帧）：`w=1` 耗时 `6.9412 s`（`1.4407×`，`convert=2.5355 s`、
+  `8.452 ms/frame`），`w=2` 为 `7.1791 s`（`convert=2.5733 s`），`w=3` 为
+  `7.0766 s`（`convert=2.6187 s`），`w=4` 为 `7.0472 s`（`1.419×`，
+  `convert=2.3817 s`、`7.939 ms/frame`）；每轮 `pool_bytes=0`。
+- 解码逐帧 MD5（300 帧）：`w=1..4` 全部 `300/300` 帧散列匹配参考；总耗时与转换耗时
+  分别为 `w=1` `9.1508 s / 3.1724 s`、`w=2` `10.4399 s / 2.9300 s`、
+  `w=3` `9.8474 s / 2.6623 s`、`w=4` `10.0349 s / 2.8489 s`。
+- 1080p 硬转码（300 帧）：`w=1` 为 `12.2722 s`（`0.8149×`，
+  `vdec_convert=3.1072 s`、`venc_copy=1.4796 s`），`w=2` 为 `11.2349 s`
+  （`0.8901×`，`vdec_convert=3.1556 s`），`w=3` 为 `11.3023 s`（`0.8848×`，
+  `vdec_convert=3.9919 s`），`w=4` 为 `10.9111 s`（`0.9165×`，
+  `vdec_convert=3.8694 s`、`venc_copy=1.3016 s`）。
+
+S805 单核 NEON 与缓存维护已接近内存带宽上限，并发转码下多线程唤醒与竞争反而
+拉高 `vdec_convert_s`（`3.1072 s` 升至 `3.8694 s`），因此未合并。原始日志保留在
+工作区外归档。见 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)。
+
+## GE2D blend_stage 释放、混叠控制及 1080p EXPBUF 并发故障
+
+基于 `b66323f` 修改 [GE2D 驱动](../ge2d/meson8b-ge2d.c)：为设备跟踪打开计数
+`users`，在最后一次文件描述符关闭时加锁释放 `blend_stage` CMA 缓冲，而不再
+驻留至卸载模块；并在队列忙且目标非 RGB 格式时，通过 `EINVAL` 拒绝将
+`V4L2_CID_MESON8B_GE2D_BLEND` 切离复制模式。新增主机回归覆盖上述两项边界，
+严格代码检查、导出内核补丁与 ARM 内核及模块全量构建均通过，候选模块
+`meson8b-ge2d.ko` SHA-256 为
+`6be3b35096e0e369ea498fad9d224be2231ad4d058f178e2c296df056f10b4da`。
+
+OneCloud S805 / Linux 5.15.79-meson 临时加载上述候选模块（在役默认 NEON 不变），
+在后续重并发阶段前已完成部分实机验证：
+
+- GE2D 生命周期与控制（[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)）：
+  探针测得 `CmaFree` 变化为 `before=1560 kB`、`after_blit=84 kB`、
+  `after_reqbufs0=12624 kB`、`after_close=17184 kB`（末次关闭释放
+  `4560 kB`）；队列忙且目标为 YUV 时 `S_CTRL` 设常量混叠返回 `EINVAL`。
+  七项 `ge2d-copy` 校验全部通过，覆盖 `1920×1088` 原尺寸、
+  `1920×1080→1280×720` MMAP NV12 与 `GE2D_DMABUF=1` NV12M（含条纹图案）、
+  `384×96` 非对齐 UV 步长、`128×96→64×96` 90°+水平翻转 DMA-BUF `NV21M`
+  及 `384×192` `YUV420M→NV12M`。
+- 解码直接 GE2D 验证（在役 v0.6.23 `meson-vdec.ko` 临时启用
+  `capture_ge2d=1 capture_contiguous=1`，[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)）：
+  `1080p→720p` 60/60 帧（`1.6437 s`）、`1080p→480×272` 1/4 下限 60/60 帧
+  （`1.5384 s`）、`COMPOSE 1280×720` 60/60 帧（`1.6935 s`）与 HEVC 动态尺寸切换
+  24/24 帧（`0.3661 s`，`resolutions=2`）全部完成，四组均满足
+  `ge2d_direct == ge2d_frames`、`pool_bytes == 0`、`CmaFree >= 33988 kB`。
+- `1080p→720p` 300 帧 `EXPBUF` 并发编码阶段触发用户态异常（[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34)、
+  [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)）：
+  `meson-venc` 刚加载 `meson8b_avc_enc.bin` 与 `vdec`（`capture_ge2d=1`、
+  `capture_contiguous=1`）及 `ge2d` 同时运行时（64 MiB CMA，无内核 Oops/OOM/块设备 I/O
+  报错，`oom_kill=0`），测试板上的两个 Go 守护进程同时崩溃：`dockerd` 出现
+  `SIGSEGV`（`0xe5dc3c64`），随后 3 次重启均在 `regexp.MustCompile` 读取到偏移后的
+  `.rodata` 字符串（`9]+).*gid=([0-9]+)moby.bui`）失败并进入重启限制；`tailscaled`
+  退出后前两次重启也因 `runtime.(*moduledata).funcName` 越界失败，第三次于约
+  50 秒后恢复。事后恢复 `docker`、五个持久容器与五项 HTTP 200，在役回退到 v0.6.23
+  默认 NEON（`capture_ge2d=N`、`pool_bytes=0`、`boot_id` 未变），对两处二进制连读
+  两次均得到健康包一致的 SHA-256；内核与驱动 DMA/canvas 检查未见 `venc` MFDIN 或
+  `ge2d` 已知越界，超时复位注入测试未执行，本次并发崩溃（DMA、CMA 页迁移、存储或供电）
+  的根因仍未定论，按 `#34` 保留现场与完整日志归档于工作区外。
