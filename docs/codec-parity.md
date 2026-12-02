@@ -82,6 +82,23 @@ Linux 5.15.79 缺少 `DIV3` FOURCC，官方 FFmpeg 缺少 MSMPEG4 M2M
 映射。生产继续使用标准 MPEG-4 Part 2 接口和修正版 `_5` 固件。
 见 [DivX 固件对照](validation-records.md#11-30-divx-固件对照)。
 
+### DivX 3.11 主机封装
+
+实机试验的 `_311` 输入有 10 字节会话头。起始码 `00 00 01 20`
+后跟 3 字节大端宽高 `(width << 12) | height` 与 3 字节填充。
+每幅的 16 字节前缀为 `00 00 01 b6`、`DIVX3.11` 与 4 字节大端负载长度。
+用工作机原版 ffprobe 读取压缩包和编码顺序的 PTS 后可重建：
+
+```sh
+python3 scripts/divx3-frame.py sample.avi build/reports/divx/sample
+```
+
+生成的 `sample.es` 与 `sample.pts` 用于试验输入。5.15.79 无对应
+压缩 FOURCC，官方 FFmpeg 无 MSMPEG4 M2M 包装器。驱动接入仍需实现
+前缀空间及 VIFIFO 余量核算，并验收错误恢复与两条合成流的画质。
+[封装脚本](../scripts/divx3-frame.py) ·
+[#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29)
+
 ## HEVC 参考状态
 
 当前源码按有符号POC判断低延迟：当前0/参考-1为过去引用，当前-1/参考0
