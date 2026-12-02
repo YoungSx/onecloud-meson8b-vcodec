@@ -18,6 +18,9 @@
  * FRAME_PTS=FILE records one returned presentation timestamp per picture.
  * INPUT_PTS=FILE supplies one nonnegative presentation timestamp in microseconds
  * per input access unit, in coded order (needed to order H.264 EOS B pictures).
+ * EXPECT_CAPTURE_ERRORS=N accepts exactly N failed CAPTURE conversions, which
+ * the decoder returns as ERROR buffers with an empty payload and the picture's
+ * timestamp; requires INPUT_PTS. Every other ERROR still aborts the run.
  * TRACE_V4L2=1 logs the decoder's queue and event timeline to stderr, and
  * requires a successful V4L2_EVENT_EOS dequeue after the final LAST.
  * ENCODE_DEVICE=PATH ENCODE_STREAM=FILE encodes each shared NV12M picture
@@ -84,10 +87,18 @@ static FILE *ptsf;
  * runs can be compared picture by picture without storing the pictures */
 static FILE *hashf;
 static unsigned long pictures;
+/* failed CAPTURE conversions the run expects; 0 keeps every ERROR fatal */
+static unsigned int capture_errors_expected;
+static unsigned int capture_errors;
+/* an accepted ERROR still owes a decode to prove the session recovered */
+static bool error_pending;
+/* Submitted INPUT_PTS entries, consumed once by CAPTURE pictures. */
+static size_t input_pts_count;
 static unsigned long streamoff_after;
 static int streamoff_capture_first;
 static unsigned out_fourcc = V4L2_PIX_FMT_H264;
 static uint64_t *input_pts;
+static bool *input_pts_paired;
 static const char *encode_device;
 static FILE *encode_stream;
 static int encode_fd = -1;
@@ -416,6 +427,21 @@ static int parse_capture_delay(const char *text)
 	return 0;
 }
 
+static int parse_capture_errors(const char *text)
+{
+	char *end;
+	unsigned long count;
+
+	if (*text < '0' || *text > '9')
+		return -1;
+	errno = 0;
+	count = strtoul(text, &end, 10);
+	if (errno || *end || count > 1000000)
+		return -1;
+	capture_errors_expected = count;
+	return 0;
+}
+
 static unsigned int capture_memory(void)
 {
 	return capture_drm >= 0 ? V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP;
@@ -541,6 +567,46 @@ static void packet_timestamp(struct v4l2_buffer *buffer, const unsigned char *pa
 		buffer->flags |= V4L2_BUF_FLAG_KEYFRAME;
 }
 
+static bool consume_capture_pts(const struct v4l2_buffer *b)
+{
+	uint64_t pts;
+
+	if (b->timestamp.tv_sec >= 0 && b->timestamp.tv_sec <= INT32_MAX &&
+	    b->timestamp.tv_usec >= 0 && b->timestamp.tv_usec < 1000000) {
+		pts = (uint64_t)b->timestamp.tv_sec * 1000000 + b->timestamp.tv_usec;
+		for (size_t i = 0; i < input_pts_count; i++) {
+			if (!input_pts_paired[i] && input_pts[i] == pts) {
+				input_pts_paired[i] = true;
+				return true;
+			}
+		}
+	}
+	fprintf(stderr, "CAPTURE timestamp has no matching pending input: %lld.%06lld\n",
+		(long long)b->timestamp.tv_sec, (long long)b->timestamp.tv_usec);
+	return false;
+}
+
+static bool accept_capture_error(const struct v4l2_buffer *b)
+{
+	if (capture_errors >= capture_errors_expected) {
+		fprintf(stderr, "unexpected CAPTURE error buffer: index=%u seq=%u\n",
+			b->index, b->sequence);
+		return false;
+	}
+	for (unsigned int j = 0; j < b->length; j++) {
+		if (b->m.planes[j].bytesused) {
+			fprintf(stderr, "error buffer carried payload in plane %u\n", j);
+			return false;
+		}
+	}
+	if (!consume_capture_pts(b))
+		return false;
+	capture_errors++;
+	if (!(b->flags & V4L2_BUF_FLAG_LAST))
+		error_pending = true;
+	return true;
+}
+
 static int dump_frame(struct v4l2_buffer *b, bool *requeue_vdec)
 {
 	unsigned long long hash = 0xcbf29ce484222325ULL;
@@ -567,8 +633,12 @@ static int dump_frame(struct v4l2_buffer *b, bool *requeue_vdec)
 			b->timestamp.tv_usec);
 	if (hashf && bytes)
 		fprintf(hashf, "%lu %zu %016llx\n", pictures, bytes, hash);
-	if (bytes)
+	if (bytes) {
+		if (capture_errors_expected && !consume_capture_pts(b))
+			exit(1);
 		pictures++;
+		error_pending = false;
+	}
 	if (bytes)
 		req = encode_frame(b);
 	if (requeue_vdec)
@@ -882,10 +952,12 @@ static void drain_capture(enum v4l2_buf_type type)
 		}
 		trace_ioctl(VIDIOC_DQBUF, &b);
 		if (b.flags & V4L2_BUF_FLAG_ERROR) {
-			fprintf(stderr, "decoder returned a corrupt picture during source change\n");
-			exit(1);
+			if (!accept_capture_error(&b))
+				exit(1);
+			requeue = true;
+		} else {
+			dump_frame(&b, &requeue);
 		}
-		dump_frame(&b, &requeue);
 		if (b.flags & V4L2_BUF_FLAG_LAST)
 			return;
 		if (requeue) {
@@ -1078,6 +1150,13 @@ int main(int argc, char **argv)
 		n = getenv("STOP_DELAY_MS");
 		if (n)
 			stop_delay_ms = strtoul(n, NULL, 10);
+		n = getenv("EXPECT_CAPTURE_ERRORS");
+		if (n) {
+			if (parse_capture_errors(n)) {
+				fprintf(stderr, "EXPECT_CAPTURE_ERRORS must be 0..1000000\n");
+				return 2;
+			}
+		}
 	}
 	{
 		const char *p = getenv("FRAME_DUMP");
@@ -1231,6 +1310,17 @@ int main(int argc, char **argv)
 		}
 		fclose(timestamps);
 	}
+	if (capture_errors_expected) {
+		if (!input_pts || streamoff_after || capture_errors_expected > nchunks) {
+			fprintf(stderr, "EXPECT_CAPTURE_ERRORS requires INPUT_PTS and a complete run\n");
+			return 2;
+		}
+		input_pts_paired = calloc(nchunks, sizeof(*input_pts_paired));
+		if (!input_pts_paired) {
+			perror("allocate CAPTURE timestamp tracking");
+			return 1;
+		}
+	}
 	if (argc < 6)
 		setup_output(1920, 1080);
 	dynamic = out_fourcc == V4L2_PIX_FMT_H264 || out_fourcc == V4L2_PIX_FMT_HEVC;
@@ -1238,7 +1328,7 @@ int main(int argc, char **argv)
 	if (!dynamic)
 		setup_capture();
 	xioctl(VIDIOC_SUBSCRIBE_EVENT, &sub, "SUBSCRIBE_EVENT");
-	if (trace_v4l2) {
+	if (trace_v4l2 || capture_errors_expected) {
 		sub.type = V4L2_EVENT_EOS;
 		xioctl(VIDIOC_SUBSCRIBE_EVENT, &sub, "SUBSCRIBE_EVENT(EOS)");
 	}
@@ -1269,6 +1359,7 @@ int main(int argc, char **argv)
 		xioctl(VIDIOC_QBUF, &b, "QBUF(OUTPUT)");
 		out_queued++;
 		chunk_idx = 1;
+		input_pts_count = chunk_idx;
 		espos = chunks[0];
 	}
 
@@ -1300,7 +1391,8 @@ int main(int argc, char **argv)
 					       fmt.fmt.pix_mp.height);
 					resolutions++;
 					reinit_capture();
-				} else if (trace_v4l2 && ev.type == V4L2_EVENT_EOS) {
+				} else if ((trace_v4l2 || capture_errors_expected) &&
+					   ev.type == V4L2_EVENT_EOS) {
 					fprintf(stderr, "EOS event dequeued before final LAST\n");
 					return 1;
 				}
@@ -1334,6 +1426,7 @@ int main(int argc, char **argv)
 					out_queued++;
 					espos += chunk;
 					chunk_idx++;
+					input_pts_count = chunk_idx;
 				}
 			} else if (errno != EAGAIN) {
 				perror("DQBUF(OUTPUT)");
@@ -1351,27 +1444,41 @@ int main(int argc, char **argv)
 
 				trace_ioctl(VIDIOC_DQBUF, &b);
 				if (b.flags & V4L2_BUF_FLAG_ERROR) {
-					fprintf(stderr, "decoder returned a corrupt picture\n");
-					return 1;
+					if (!accept_capture_error(&b))
+						return 1;
+				} else {
+					dump_frame(&b, &requeue);
 				}
-				dump_frame(&b, &requeue);
 				if (stop_early(pictures))
 					return 0;
 				if (b.flags & V4L2_BUF_FLAG_LAST) {
-					if (trace_v4l2) {
+					if (trace_v4l2 || capture_errors_expected) {
 						xioctl(VIDIOC_DQEVENT, &ev, "DQEVENT(final EOS)");
 						if (ev.type != V4L2_EVENT_EOS) {
 							fprintf(stderr, "expected EOS after final LAST, got event %u\n", ev.type);
 							return 1;
 						}
 					}
+					if (capture_errors != capture_errors_expected) {
+						fprintf(stderr, "expected %u error buffers, saw %u\n",
+							capture_errors_expected, capture_errors);
+						return 1;
+					}
+					if (error_pending) {
+						fprintf(stderr, "stream ended without a picture after an error\n");
+						return 1;
+					}
 					encode_stop(true);
 					if (encode_stream && fclose(encode_stream)) {
 						perror("encoded stream close");
 						return 1;
 					}
-					printf("EOS frames=%lu resolutions=%lu\n",
-					       pictures, resolutions);
+					if (capture_errors_expected)
+						printf("EOS frames=%lu errors=%u resolutions=%lu\n",
+						       pictures, capture_errors, resolutions);
+					else
+						printf("EOS frames=%lu resolutions=%lu\n",
+						       pictures, resolutions);
 					return 0;
 				}
 				if (requeue) {

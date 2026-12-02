@@ -7,6 +7,10 @@ changed.
 
 ## Unreleased
 
+- Add an opt-in `EXPECT_CAPTURE_ERRORS` check to the direct V4L2 decode client:
+  it pairs each zero-payload ERROR buffer with one input timestamp and still
+  requires real pictures, `LAST` and `EOS`; unset runs keep failing fast.
+
 ## v0.6.25 — 2026-12-02
 
 - Support BGRA32 and BGRX32 input and output on the optional GE2D V4L2 device.

@@ -4273,3 +4273,11 @@ FFmpeg 6.1.1 严格软解通过。
 试验后复核 v0.6.25 编码模块 build ID、默认 NEON、解码池归零、原容器和
 五项本机 HTTP 通过。原件仅在本地归档。
 见 [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)。
+
+## 12-02 正式客户端的转换失败验收入口
+
+`res-switch-test` 的 `EXPECT_CAPTURE_ERRORS=N` 用于复验 CAPTURE 转换失败。
+主机模拟覆盖零载荷、与已提交输入 PTS 一一配对、源切换和终止边界、
+非边界错误后的正常图像交付，以及最终 `LAST` 后的 `V4L2_EVENT_EOS`。
+实机故障注入后的像素及恢复时序仍待用此客户端复验。
+见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。

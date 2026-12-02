@@ -289,10 +289,10 @@ int test_poll(struct pollfd *fds,nfds_t n,int timeout) {
 }
 int test_ioctl(int unused,unsigned long request,...) {
  (void)unused;va_list ap;va_start(ap,request);void *arg=va_arg(ap,void *);va_end(ap);
- if((unsigned int)request==(unsigned int)VIDIOC_DECODER_CMD){assert(!out_queued&&pictures==1);stopped++;return 0;}
+ if((unsigned int)request==(unsigned int)VIDIOC_DECODER_CMD){assert(!out_queued&&pictures==(capture_errors_expected?0:1));stopped++;return 0;}
  if((unsigned int)request==(unsigned int)VIDIOC_DQEVENT){
   struct v4l2_event *event=arg;
-  assert(trace_v4l2&&last_dequeued);
+  assert((trace_v4l2||capture_errors_expected)&&last_dequeued);
   event->type=fault==3?V4L2_EVENT_SOURCE_CHANGE:V4L2_EVENT_EOS;
   events++;
   return 0;
@@ -302,7 +302,14 @@ int test_ioctl(int unused,unsigned long request,...) {
  if(b->type==V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE){assert((unsigned int)request==(unsigned int)VIDIOC_DQBUF&&!stopped);if(fault==2)b->flags=V4L2_BUF_FLAG_ERROR;return 0;}
  if((unsigned int)request==(unsigned int)VIDIOC_QBUF)return 0;
  b->index=0;b->m.planes[0].bytesused=stopped?0:4;b->m.planes[1].bytesused=stopped?0:2;
+ b->timestamp.tv_usec=stopped?200000:100000;
  if(stopped){b->flags=V4L2_BUF_FLAG_LAST;last_dequeued=1;}
+ if(stopped && capture_errors_expected && fault!=4)
+  b->m.planes[0].bytesused=4,b->m.planes[1].bytesused=2;
+ if(capture_errors_expected && (!stopped || fault==4)){
+  b->flags|=V4L2_BUF_FLAG_ERROR;
+  b->m.planes[0].bytesused=b->m.planes[1].bytesused=0;
+ }
  return 0;
 }
 static int run_capture_loop(void) {
@@ -341,7 +348,164 @@ int main(void) {
   assert(run_capture_loop()==(fault==3));
   assert(events==1 && last_dequeued && pictures==1);
  }
+ static uint64_t submitted[]={100000,200000};
+ static bool paired[2];
+ trace_v4l2=false;
+ input_pts=submitted;input_pts_paired=paired;input_pts_count=2;
+ for(fault=3;fault<=5;fault++){
+  polls=stopped=events=last_dequeued=0;pictures=capture_errors=0;out_queued=1;
+  capture_errors_expected=fault==4?2:1;
+  error_pending=false;
+  memset(paired,0,sizeof(paired));
+  assert(run_capture_loop()==(fault!=5));
+  assert(events==1 && last_dequeued && error_pending==(fault==4));
+  assert(capture_errors==capture_errors_expected);
+ }
  return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'test.c').write_text(code)
+            subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                            '-I', str(ROOT / 'tests'), str(root / 'test.c'),
+                            '-o', str(root / 'test')], check=True)
+            subprocess.run([str(root / 'test')], check=True)
+
+    def test_error_buffers_are_opted_in_and_timestamp_matched(self):
+        code = r'''
+#define ioctl mock_ioctl
+#define poll mock_poll
+#define main diagnostic_main
+#include "res-switch-test.c"
+#undef main
+#include <assert.h>
+#include <stdarg.h>
+#include <sys/wait.h>
+static int scenario, dequeues;
+int mock_poll(struct pollfd *fds, nfds_t count, int timeout)
+{
+    (void)fds;
+    assert(count == 1 && timeout == 5000);
+    return 1;
+}
+int mock_ioctl(int file, unsigned long request, ...)
+{
+    va_list args;
+    void *arg;
+    struct v4l2_buffer *b;
+
+    assert(file == fd && (request == VIDIOC_DQBUF || request == VIDIOC_QBUF));
+    va_start(args, request);
+    arg = va_arg(args, void *);
+    va_end(args);
+    if (request == VIDIOC_QBUF)
+        return 0;
+    b = arg;
+    b->index = 0;
+    b->length = 2;
+    b->sequence = dequeues;
+    b->timestamp.tv_usec = dequeues ? 200000 : 100000;
+    b->m.planes[0].bytesused = dequeues ? 0 : 4;
+    b->m.planes[1].bytesused = dequeues ? 0 : 2;
+    if (dequeues++) {
+        /* scenario 4 ends the stream on an empty flush boundary */
+        if (scenario != 4)
+            b->m.planes[0].bytesused = 4, b->m.planes[1].bytesused = 2;
+        b->flags = V4L2_BUF_FLAG_LAST;
+        return 0;
+    }
+    b->flags = V4L2_BUF_FLAG_ERROR;
+    b->m.planes[0].bytesused = b->m.planes[1].bytesused = 0;
+    if (scenario == 1)
+        b->flags |= V4L2_BUF_FLAG_LAST;
+    else if (scenario == 2)
+        b->m.planes[1].bytesused = 2;
+    else if (scenario == 3)
+        b->timestamp.tv_usec += 1;
+    return 0;
+}
+static int drain_in_child(void)
+{
+    pid_t child = fork();
+    int status;
+
+    assert(child >= 0);
+    if (!child) {
+        drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+        _exit(0);
+    }
+    assert(waitpid(child, &status, 0) == child);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+static void reset(int expected, int code)
+{
+    dequeues = 0;
+    scenario = code;
+    pictures = capture_errors = 0;
+    error_pending = false;
+    capture_errors_expected = expected;
+    input_pts_count = 3;
+    input_pts[0] = 100000;
+    input_pts[1] = 200000;
+    input_pts[2] = 300000;
+    memset(input_pts_paired, 0, 3 * sizeof(*input_pts_paired));
+}
+int main(void)
+{
+    static uint64_t pts[3];
+    static bool paired[3];
+    struct v4l2_plane planes[2] = {0};
+    struct v4l2_buffer b = { .length = 2, .m.planes = planes };
+    const char *bad[] = { "", "-1", "+1", " 1", "1x", "1000001",
+                          "999999999999999999999999999" };
+
+    input_pts = pts;
+    input_pts_paired = paired;
+    ncap = 1;
+    capbufs[0].nplanes = 2;
+    capbufs[0].planes[0].dma_fd = capbufs[0].planes[1].dma_fd = -1;
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        assert(parse_capture_errors(bad[i]) == -1);
+    assert(!parse_capture_errors("0") && !capture_errors_expected);
+    assert(!parse_capture_errors("1") && capture_errors_expected == 1);
+    reset(2, 0);
+    b.timestamp.tv_usec = 100000;
+    assert(accept_capture_error(&b) && capture_errors == 1 &&
+           error_pending && input_pts_paired[0] && !input_pts_paired[1]);
+    assert(!accept_capture_error(&b));              /* duplicate timestamp */
+    reset(0, 0);
+    b.timestamp.tv_usec = 100000;
+    assert(!accept_capture_error(&b));              /* no opt-in */
+    reset(2, 0);
+    assert(dump_frame(&(struct v4l2_buffer){
+        .length = 2, .m.planes = (struct v4l2_plane[2]){{.bytesused = 4}, {0}},
+        .timestamp.tv_usec = 100000,
+    }, NULL));
+    assert(!accept_capture_error(&b));              /* already delivered normally */
+    input_pts_count = 2;
+    b.timestamp.tv_usec = 300000;
+    assert(!accept_capture_error(&b));              /* input still unqueued */
+    input_pts_count = 3;
+    b.timestamp.tv_usec = 300000;
+    assert(accept_capture_error(&b) && input_pts_paired[2]);
+    b.timestamp.tv_usec = 400000;
+    assert(!accept_capture_error(&b));              /* unmatched input */
+    reset(1, 0);
+    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    assert(capture_errors == 1 && pictures == 1 && !error_pending);
+    reset(1, 1);                                    /* failed boundary keeps LAST */
+    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    assert(capture_errors == 1 && pictures == 0 && !error_pending);
+    reset(1, 4);                                    /* empty LAST owes no picture */
+    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    assert(capture_errors == 1 && pictures == 0 && error_pending);
+    for (scenario = 2; scenario <= 3; scenario++) { /* payload, wrong PTS */
+        reset(1, scenario);
+        assert(drain_in_child() == 1);
+    }
+    return 0;
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
