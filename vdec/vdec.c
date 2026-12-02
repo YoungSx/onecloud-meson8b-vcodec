@@ -949,7 +949,7 @@ vdec_try_fmt_common(struct amvdec_session *sess, u32 size,
 			pfmt[1].sizeimage = output_size / 4;
 			pfmt[1].bytesperline = ALIGN(pixmp->width, 32) / 2;
 
-			pfmt[2].sizeimage = output_size / 2;
+			pfmt[2].sizeimage = output_size / 4;
 			pfmt[2].bytesperline = ALIGN(pixmp->width, 32) / 2;
 			pixmp->num_planes = 3;
 		}

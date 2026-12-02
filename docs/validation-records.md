@@ -4302,3 +4302,15 @@ FFmpeg 6.1.1 严格软解通过。
 试验后恢复 v0.6.25，启动标识、容器和 LAN 探测结果与试验前一致，
 解码帧池归零。本轮验证协商拒绝与原尺寸复制，真实硬件停滞恢复继续由
 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) 跟踪。
+
+## JPEG YUV420M CAPTURE 平面容量
+
+OneCloud S805 / Linux 5.15.79-meson 以在役 v0.6.25 对照临时解码模块
+（SHA-256 `dd007ef0b2eda0c23aed660a13c3c0207bd2380719b6056f2846b773664c1f2c`）。
+输入为 640×480 baseline JPEG，SHA-256 为
+`b7539d7a1d51116ba778f259f25974abb603ce187388e3d280ba4a5bdb607217`。
+V4L2 `G_FMT` 的 V 平面容量从 163840 修正为 81920 字节，与 U 平面及
+实际出队载荷一致。两版各交付 1/1，完整平面字节、输入 PTS 与 LAST/EOS
+均一致。相对原版 FFmpeg 6.1.1，Y/U/V PSNR 为 28.67/27.25/27.00 dB。
+试验结束恢复 v0.6.25，解码池归零，启动标识、容器和 LAN 探测结果一致。
+原件仅在本地归档。见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。

@@ -10,6 +10,7 @@ changed.
 - Add an opt-in `EXPECT_CAPTURE_ERRORS` check to the direct V4L2 decode client:
   it pairs each zero-payload ERROR buffer with one input timestamp and still
   requires real pictures, `LAST` and `EOS`; unset runs keep failing fast.
+- Report equal U and V plane capacities for planar YUV420 decoder capture.
 
 ## v0.6.25 — 2026-12-02
 

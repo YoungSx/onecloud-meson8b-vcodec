@@ -111,6 +111,16 @@ int main(int argc,char **argv){
  assert(vdec_try_fmt_common(&s,2,&format)==&formats[0]);
  assert(format.fmt.pix_mp.width==128&&format.fmt.pix_mp.height==96&&format.fmt.pix_mp.num_planes==2);
  assert(format.fmt.pix_mp.plane_fmt[0].bytesperline==128);
+ assert(format.fmt.pix_mp.plane_fmt[1].sizeimage==128*96/2);
+ const struct amvdec_format jpeg={V4L2_PIX_FMT_JPEG,4096,4096,{V4L2_PIX_FMT_YUV420M,0}};
+ struct amvdec_session jpeg_session=s;
+ jpeg_session.fmt_out=&jpeg;
+ jpeg_session.pixfmt_cap=V4L2_PIX_FMT_YUV420M;
+ struct file jpeg_file={&jpeg_session.fh};
+ assert(!vdec_g_fmt(&jpeg_file,NULL,&format)&&format.fmt.pix_mp.num_planes==3);
+ assert(format.fmt.pix_mp.plane_fmt[0].sizeimage==128*96);
+ assert(format.fmt.pix_mp.plane_fmt[1].sizeimage==128*96/4);
+ assert(format.fmt.pix_mp.plane_fmt[2].sizeimage==128*96/4);
  format.type=1;format.fmt.pix_mp.pixelformat=2;format.fmt.pix_mp.width=1;format.fmt.pix_mp.height=1;
  assert(vdec_try_fmt_common(&s,2,&format)==&formats[1]);
  assert(format.fmt.pix_mp.width==256&&format.fmt.pix_mp.height==144);
