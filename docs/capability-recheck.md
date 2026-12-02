@@ -122,8 +122,22 @@ Baseline 控件；只修改 SPS profile 标签不构成这些工具的实现。
 长期参考帧需要[HEVC 长期 RPS/POC 语义](https://www.itu.int/rec/T-REC-H.265)
 和同芯片微码输出证据。当前 `CUR_RPS` 主要按相对 POC 构建列表，SPS
 检查器也没有完成长期参考字段；本轮未找到能证明芯片绝对不能做的依据。
-后续源码核对确认厂商LongTerm_Curr/Col/Ref仍为0/TODO；短期POC和
-低延迟标志修复不能替代长期协议，见[参考状态](codec-parity.md#hevc-参考状态)。
+固定 S805 厂商路径把 `LongTerm_Curr`、`LongTerm_Col` 和
+`LongTerm_Ref` 置零，`CUR_RPS[16]` 按短期相对 POC 消费。现有
+RPM 接口没有明确的长期引用身份和周期字段，也缺少微码消费 LT 位的证据。
+[固定厂商实现](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/vh265.c#L3177)
+
+在工作机用原版 FFmpeg 6.1.1 的 `trace_headers` 复核 FATE 样片
+`LTRPSPS_A_Qualcomm_1.bit`（SHA-256
+`8f8e50fa408b7e96e76e6936b380fc34c208271efb8c283b15a42cb1f8c78ae7`）。
+500 个访问单元中检出 184 次 SPS 表索引引用及 171 次 slice 内联引用，
+355 项的 `delta_poc_msb_present_flag` 均为零。POC 低位回绕后仍引用
+SPS 表中的 LSB 0，要求由 DPB 区分完整 POC。SPS 表为空时，slice 仍可
+携带内联长期参考，因此表长度不能作为完整的支持边界检查。现有驱动
+保留短期路径。下一步需要同芯片可观测的微码协议，再实现长期引用的槽位
+保留、回收和输出验收。
+[实机表对照](validation-records.md#11-30-hevc-sps-长期参考表对照) ·
+[#21](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/21)
 
 严格 CBR 需区分“不提供”与“不可能”：当前 VBR、单帧 QP 和超预算失败不能
 保证任何内容都满足目标；低目标的 QP32 饱和有实测依据。后代驱动的宏块
