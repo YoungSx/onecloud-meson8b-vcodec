@@ -65,6 +65,24 @@ python3 scripts/measure-pipeline.py --stage av-hls \
 保留 `content_passed=true`、实际速度与 `performance_passed=false`，整体仍失败。
 软件验图与参考解码均在计时外，必须在工作机执行，不能把其CPU计入硬件链。
 
+要将执行和验图分别放在测试设备与工作机上，测试设备使用原命令并加
+`--measure-only`。生成的 JSON 标记为 `pending_verification`，包含原始计时、
+验收参数和输出文件的 SHA-256。传回该报告、输出以及完整分段清单后，在工作机
+使用相同的阶段、帧数、媒体时长及验收选项，加 `--verify-measurement` 指向
+原报告，并指定新的 `--report` 路径。工作机在核对输出 SHA-256 后验图，
+按设备记录的墙钟时间判定速度门槛。
+
+例如测试设备运行原有命令并使用 `--report measured.json --measure-only`，
+工作机可按以下方式验证相应的 60 秒结果：
+
+```sh
+python3 scripts/measure-pipeline.py --stage av-hls \
+  --verify-measurement build/reports/av-hls/measured.json \
+  --report build/reports/av-hls/verified.json --output build/reports/av-hls/index.m3u8 \
+  --frames 1800 --media-seconds 60 --audio-seconds 60 \
+  --video-reference reference.mp4 --minimum-plane-psnr 30 --minimum-speed 1.3
+```
+
 ## GE2D 第一个验收边界
 
 [GE2D 驱动](../ge2d/meson8b-ge2d.c)独立使用标准 V4L2 M2M GREY、连续 NV12

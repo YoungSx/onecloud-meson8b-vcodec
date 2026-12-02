@@ -2,7 +2,8 @@
 """Measure one exact pipeline command and independently decode its output.
 
 Use separate invocations for video stages and the complete application command,
-optionally checking its audio timeline. No shell or service changes are performed.
+optionally checking its audio timeline. Measurement and verification can run
+on separate machines. No shell or service changes are performed.
 """
 import argparse
 from fractions import Fraction
@@ -261,6 +262,11 @@ def main():
     parser.add_argument("--stage", required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--measure-only", action="store_true",
+                      help="write a pending report without software decoding")
+    mode.add_argument("--verify-measurement", type=Path,
+                      help="verify a pending report and its transferred output without running the pipeline")
     parser.add_argument("--frames", type=int, required=True)
     parser.add_argument("--media-seconds", type=float, required=True)
     parser.add_argument("--reference", type=Path)
@@ -281,10 +287,10 @@ def main():
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
-    if (not command or args.frames < 1 or
+    if ((bool(command) == bool(args.verify_measurement)) or args.frames < 1 or
             any(not math.isfinite(value) or value <= 0
                 for value in (args.media_seconds, args.timeout))):
-        parser.error("a command, positive frame count, duration and timeout are required")
+        parser.error("supply either a command or a pending measurement and positive frame count, duration and timeout")
     if (not math.isfinite(args.timeline_tolerance) or args.timeline_tolerance < 0 or
             (args.audio_seconds is not None and
              (not math.isfinite(args.audio_seconds) or args.audio_seconds <= 0))):
@@ -293,37 +299,62 @@ def main():
             (args.minimum_speed is not None and
              (not math.isfinite(args.minimum_speed) or args.minimum_speed <= 0))):
         parser.error("PSNR must be nonnegative and speed must be positive")
-    if args.output.exists():
+    if args.verify_measurement and args.verify_measurement.resolve() == args.report.resolve():
+        parser.error("verification must use a separate report path")
+    if not args.verify_measurement and args.output.exists():
         parser.error("output must be a new file, to exclude a stale successful result")
     args.report.parent.mkdir(parents=True, exist_ok=True)
     report = {"stage": args.stage, "status": "failed", "audio_timeline_checked": False,
               "video_quality_checked": False, "content_passed": False}
+    requirements = {"stage": args.stage, "frames": args.frames, "media_seconds": args.media_seconds,
+                    "reference": args.reference is not None, "video_reference": args.video_reference is not None,
+                    "audio_seconds": args.audio_seconds, "timeline_tolerance": args.timeline_tolerance,
+                    "minimum_plane_psnr": args.minimum_plane_psnr, "minimum_speed": args.minimum_speed}
     try:
-        report.update(measure(command, args.timeout, args.debugfs,
-                              args.report.with_suffix(".log")))
+        if args.verify_measurement:
+            measured = json.loads(args.verify_measurement.read_text())
+            if (not isinstance(measured, dict) or measured.get("status") != "pending_verification" or
+                    measured.get("returncode") != 0 or measured.get("requirements") != requirements or
+                    not isinstance(measured.get("wall_seconds"), (float, int)) or
+                    not math.isfinite(measured["wall_seconds"]) or measured["wall_seconds"] <= 0):
+                raise ValueError("pending measurement does not match verification requirements")
+            if measured.get("output_sha256") != digest(args.output):
+                raise ValueError("output SHA-256 differs from pending measurement")
+            report.update(measured, status="failed", content_passed=False,
+                          audio_timeline_checked=False, video_quality_checked=False)
+        else:
+            report.update(measure(command, args.timeout, args.debugfs,
+                                  args.report.with_suffix(".log")))
         if report["returncode"] != 0:
             raise ValueError("pipeline command failed or timed out")
-        report.update(verify(args.output, args.ffmpeg, args.frames, args.reference,
-                             args.timeout))
-        if args.audio_seconds is not None:
-            report.update(verify_av(args.output, args.ffprobe, args.audio_seconds,
-                                    args.timeline_tolerance, args.timeout))
-        if args.video_reference is not None:
-            report.update(verify_quality(args.output, args.video_reference, args.ffmpeg,
-                                         args.frames, args.minimum_plane_psnr, args.timeout))
-        report["content_passed"] = True
-        report["speed"] = args.media_seconds / report["wall_seconds"]
-        if args.minimum_speed is not None:
-            report["required_speed"] = args.minimum_speed
-            report["performance_passed"] = report["speed"] >= args.minimum_speed
-            if not report["performance_passed"]:
-                raise ValueError(f"speed {report['speed']:.3f} is below {args.minimum_speed}")
-        report["status"] = "passed"
+        if args.measure_only:
+            report.update(status="pending_verification", output_sha256=digest(args.output),
+                          requirements=requirements)
+        else:
+            verify_report(args, report)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         report["error"] = str(error)
     args.report.write_text(json.dumps(report, indent=2) + "\n")
     print(f"{args.stage}: {report['status']}")
-    return report["status"] != "passed"
+    return report["status"] == "failed"
+
+
+def verify_report(args, report):
+    report.update(verify(args.output, args.ffmpeg, args.frames, args.reference, args.timeout))
+    if args.audio_seconds is not None:
+        report.update(verify_av(args.output, args.ffprobe, args.audio_seconds,
+                                args.timeline_tolerance, args.timeout))
+    if args.video_reference is not None:
+        report.update(verify_quality(args.output, args.video_reference, args.ffmpeg,
+                                     args.frames, args.minimum_plane_psnr, args.timeout))
+    report["content_passed"] = True
+    report["speed"] = args.media_seconds / report["wall_seconds"]
+    if args.minimum_speed is not None:
+        report["required_speed"] = args.minimum_speed
+        report["performance_passed"] = report["speed"] >= args.minimum_speed
+        if not report["performance_passed"]:
+            raise ValueError(f"speed {report['speed']:.3f} is below {args.minimum_speed}")
+    report["status"] = "passed"
 
 
 if __name__ == "__main__":

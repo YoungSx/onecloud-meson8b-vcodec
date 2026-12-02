@@ -61,6 +61,47 @@ class PipelineMeasurementTests(unittest.TestCase):
             self.assertEqual(result["status"], "failed")
             self.assertEqual(result["speed"], 1)
 
+    def test_separate_verification_checks_output_and_preserves_timing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pending = Path(directory) / "pending.json"
+            verified = Path(directory) / "verified.json"
+            output = Path(directory) / "output"
+            args = ["measure", "--stage", "full", "--output", str(output),
+                    "--frames", "2", "--media-seconds", "2", "--minimum-speed", "1.3"]
+
+            def run(*options):
+                with mock.patch.object(sys, "argv", args + list(options)):
+                    return measure.main()
+
+            def produce(*_):
+                output.write_bytes(b"recorded output")
+                return {"returncode": 0, "wall_seconds": 1.2}
+
+            with mock.patch.object(measure, "measure", side_effect=produce) as timed, \
+                 mock.patch.object(measure, "verify", return_value={"frames": 2}) as decode:
+                self.assertFalse(run("--report", str(pending), "--measure-only", "--", "command"))
+                pending_bytes = pending.read_bytes()
+                self.assertEqual(json.loads(pending_bytes)["status"], "pending_verification")
+                self.assertFalse(json.loads(pending_bytes)["content_passed"])
+                decode.assert_not_called()
+
+                verify_args = ["--report", str(verified), "--verify-measurement", str(pending)]
+                self.assertTrue(run(*verify_args, "--frames", "1"))
+                decode.assert_not_called()
+                self.assertFalse(run(*verify_args))
+                result = json.loads(verified.read_text())
+                self.assertEqual(result["wall_seconds"], 1.2)
+                self.assertTrue(result["content_passed"])
+                self.assertTrue(result["performance_passed"])
+                self.assertEqual(result["status"], "passed")
+
+                output.write_bytes(b"changed output")
+                self.assertTrue(run(*verify_args))
+                self.assertIn("SHA-256 differs", json.loads(verified.read_text())["error"])
+                self.assertEqual(pending.read_bytes(), pending_bytes)
+                timed.assert_called_once()
+                decode.assert_called_once()
+
     @staticmethod
     def timeline():
         return {"streams": [
