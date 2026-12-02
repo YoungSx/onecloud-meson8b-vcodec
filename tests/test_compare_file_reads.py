@@ -100,7 +100,11 @@ class CompareFileReadsTests(unittest.TestCase):
             source = Path(directory) / 'source'
             source.write_bytes(b'a' * 4096)
             with mock.patch.object(COMPARE.os, 'preadv', return_value=4095):
-                self.assertEqual(COMPARE.compare(source)['status'], 'failed')
+                short = COMPARE.compare(source)
+            self.assertEqual(short['status'], 'failed')
+            self.assertEqual(short['read_failure'], {
+                'source': 'direct', 'offset': 0, 'expected_bytes': 4096, 'actual_bytes': 4095,
+            })
             with mock.patch.object(COMPARE.os, 'preadv', side_effect=OSError('unsupported')):
                 result = COMPARE.compare(source)
                 self.assertEqual(result['status'], 'failed')
@@ -116,6 +120,29 @@ class CompareFileReadsTests(unittest.TestCase):
                 result = COMPARE.compare(source)
             self.assertEqual(result['status'], 'failed')
             self.assertIn('input changed', result['error'])
+
+    def test_io_error_keeps_earlier_difference_and_identifies_failed_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source'
+            source.write_bytes(b'a' * 8192)
+
+            def direct(fd, destinations, offset):
+                if offset:
+                    raise OSError(errno.EIO, os.strerror(errno.EIO))
+                destinations[0][:4096] = b'b' + b'a' * 4095
+                return 4096
+
+            with mock.patch.object(COMPARE, 'CHUNK', 4096), \
+                    mock.patch.object(COMPARE.os, 'preadv', side_effect=direct):
+                result = COMPARE.compare(source)
+            self.assertEqual(result['status'], 'failed')
+            self.assertEqual(result['error_errno'], errno.EIO)
+            self.assertEqual(result['read_failure'], {
+                'source': 'direct', 'offset': 4096, 'expected_bytes': 4096,
+            })
+            page, = result['different_pages']
+            self.assertEqual(page['offset'], 0)
+            self.assertEqual(base64.b64decode(page['direct_base64']), b'b' + b'a' * 4095)
 
     def test_evidence_limit_preserves_failure_and_prevents_unbounded_growth(self):
         with tempfile.TemporaryDirectory() as directory:

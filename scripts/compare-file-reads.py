@@ -28,6 +28,13 @@ def identity(stat):
             ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')}
 
 
+def read_failure(result, source, offset, expected, actual=None):
+    failure = {'source': source, 'offset': offset, 'expected_bytes': expected}
+    if actual is not None:
+        failure['actual_bytes'] = actual
+    result['read_failure'] = failure
+
+
 def compare(path, expected=None, reference=None):
     result = {'path': str(path), 'status': 'failed', 'different_pages': [],
               'different_bytes': 0, 'different_page_count': 0}
@@ -61,18 +68,31 @@ def compare(path, expected=None, reference=None):
                     wanted = min(CHUNK, before['st_size'] - offset)
                     # The destination, offset and requested length stay aligned,
                     # including the final read whose result may end at EOF.
-                    cached = os.pread(buffered.fileno(), wanted, offset)
-                    count = os.preadv(direct, [storage], offset)
-                    if count != wanted or len(cached) != wanted:
-                        raise ValueError('short or changing input read at ' + str(offset))
-                    disk = storage[:count]
+                    source = 'buffered'
+                    try:
+                        cached = os.pread(buffered.fileno(), wanted, offset)
+                        actual = len(cached)
+                        if actual == wanted:
+                            source = 'direct'
+                            actual = os.preadv(direct, [storage], offset)
+                        if actual != wanted:
+                            read_failure(result, source, offset, wanted, actual)
+                            raise ValueError(f'short or changing {source} read at {offset}')
+                        if trusted is not None:
+                            source = 'reference'
+                            reference_data = trusted.read(wanted)
+                            if len(reference_data) != wanted:
+                                read_failure(result, source, offset, wanted, len(reference_data))
+                                raise ValueError(f'short or changing {source} read at {offset}')
+                        else:
+                            reference_data = None
+                    except OSError:
+                        read_failure(result, source, offset, wanted)
+                        raise
+                    disk = storage[:wanted]
                     buffered_hash.update(cached)
                     direct_hash.update(disk)
-                    reference_data = None
-                    if trusted is not None:
-                        reference_data = trusted.read(wanted)
-                        if len(reference_data) != wanted:
-                            raise ValueError('short or changing reference read at ' + str(offset))
+                    if reference_data is not None:
                         reference_hash.update(reference_data)
                     if cached == disk and (reference_data is None or cached == reference_data):
                         continue
