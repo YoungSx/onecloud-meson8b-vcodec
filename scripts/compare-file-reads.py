@@ -28,7 +28,7 @@ def identity(stat):
 
 def compare(path, expected=None, reference=None):
     result = {'path': str(path), 'status': 'failed', 'different_pages': [],
-              'different_bytes': 0}
+              'different_bytes': 0, 'different_page_count': 0}
     flags = os.O_RDONLY | os.O_CLOEXEC
     if reference is not None and not reference.is_file():
         raise ValueError('reference must be a regular file')
@@ -79,10 +79,11 @@ def compare(path, expected=None, reference=None):
                         ref = reference_data[start:start + ALIGNMENT] if reference_data is not None else None
                         if a == b and (ref is None or a == ref):
                             continue
-                        if len(result['different_pages']) >= MAX_DIFFERENT_PAGES:
-                            raise ValueError('page evidence limit reached; partial bytes retained')
                         different = sum(x != y for x, y in zip(a, b))
                         result['different_bytes'] += different
+                        result['different_page_count'] += 1
+                        if len(result['different_pages']) >= MAX_DIFFERENT_PAGES:
+                            continue
                         page = {
                             'offset': offset + start, 'bytes': len(a),
                             'different_bytes': different,

@@ -129,8 +129,11 @@ class CompareFileReadsTests(unittest.TestCase):
             with mock.patch.object(COMPARE, 'MAX_DIFFERENT_PAGES', 1), \
                     mock.patch.object(COMPARE.os, 'preadv', side_effect=direct):
                 result = COMPARE.compare(source)
-            self.assertEqual(result['status'], 'failed')
-            self.assertIn('limit', result['error'])
+            self.assertEqual(result['status'], 'mismatch')
+            self.assertEqual(result['different_bytes'], 8192)
+            self.assertEqual(result['different_page_count'], 2)
+            self.assertEqual(result['buffered_sha256'], hashlib.sha256(b'a' * 8192).hexdigest())
+            self.assertEqual(result['direct_sha256'], hashlib.sha256(b'b' * 8192).hexdigest())
             self.assertEqual(len(result['different_pages']), 1)
 
     def test_cli_private_exclusive_reports_and_open_failure(self):

@@ -93,3 +93,5 @@ python3 scripts/compare-file-reads.py /path/to/affected-file \
 `different_bytes` 统计两种设备读取之间的差异。报告中的参考散列和差异页
 另行标出与参考文件的比较结果。参考文件发生变化或与给定散列不符时，报告
 标为失败并保留已经采到的差异页。文件字节只保存在独占创建的私有报告中。
+`different_page_count` 包含设备读取之间或与参考文件不同的所有页。
+报告最多保存前 256 个差异页的原始字节，整文件散列和差异计数仍会完成。
