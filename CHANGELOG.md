@@ -7,9 +7,11 @@ changed.
 
 ## Unreleased
 
-## v0.6.24 — 2026-12-02
+## v0.6.25 — 2026-12-02
 
 - Support BGRA32 and BGRX32 input and output on the optional GE2D V4L2 device.
+- Preserve whether the source has pixel alpha when rotating and blending in
+  two passes.
 - Release GE2D blend staging memory on last close and reject blend mode changes
   while buffers are allocated for YUV capture.
 - Complete whole-file hashes beyond the retained page sample limit and add

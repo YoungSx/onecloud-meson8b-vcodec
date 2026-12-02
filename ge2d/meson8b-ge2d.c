@@ -635,7 +635,8 @@ static int ge2d_blit(struct meson8b_ge2d *core,
 				.height = dst->height,
 				.stride = ALIGN(dst->width * 4u, 32),
 				.little_endian = true,
-				.format = MESON8B_GE2D_FMT_ARGB32,
+				.format = meson8b_ge2d_format_has_alpha(src_fmt) ?
+					  MESON8B_GE2D_FMT_ARGB32 : MESON8B_GE2D_FMT_XRGB32,
 				.colorspace = dst->colorspace,
 			};
 			need = PAGE_ALIGN((size_t)stage.stride * stage.height);

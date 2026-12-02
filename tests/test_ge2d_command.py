@@ -338,6 +338,15 @@ int main(void) {
  crop=(struct meson8b_ge2d_crop){.width=512,.height=32,.rotate=270,.vflip=true,.blend=MESON8B_GE2D_BLEND_OVER,.global_alpha=128};
  assert(!ge2d_blit(&c,&input,&output,&crop));
  assert(starts==starts_before+2&&resets==resets_before+1&&(registers[CMD_CTRL/4]&(BIT(7)|BIT(6)|BIT(5)|BIT(4)|BIT(3)|BIT(0)))==BIT(0));
+ crop.global_alpha=255;
+ input.format=MESON8B_GE2D_FMT_BGRA32;
+ assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(registers[ALU_CTRL/4]==((6u<<16)|(7u<<12)|(1u<<4)|3u));
+ input.format=MESON8B_GE2D_FMT_BGRX32;
+ assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(registers[ALU_CTRL/4]==((12u<<16)|(13u<<12)|(6u<<4)|7u));
+ input.format=MESON8B_GE2D_FMT_ARGB32;
+ crop.global_alpha=128;
  /* A held-in-reset engine cannot allocate a rotation staging buffer. */
  struct meson8b_ge2d offline={.offline=true};
  starts_before=starts;

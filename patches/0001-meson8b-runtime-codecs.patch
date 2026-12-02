@@ -20410,7 +20410,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/meson8b-ge2d.c
-@@ -0,0 +1,1757 @@
+@@ -0,0 +1,1758 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* S805 canvas GE2D; register protocol from Hardkernel Linux 5aed95d35d25.
 + * A byte-plane self-test proves endian conversion before exposing the device.
@@ -21048,7 +21048,8 @@
 +				.height = dst->height,
 +				.stride = ALIGN(dst->width * 4u, 32),
 +				.little_endian = true,
-+				.format = MESON8B_GE2D_FMT_ARGB32,
++				.format = meson8b_ge2d_format_has_alpha(src_fmt) ?
++					  MESON8B_GE2D_FMT_ARGB32 : MESON8B_GE2D_FMT_XRGB32,
 +				.colorspace = dst->colorspace,
 +			};
 +			need = PAGE_ALIGN((size_t)stage.stride * stage.height);
