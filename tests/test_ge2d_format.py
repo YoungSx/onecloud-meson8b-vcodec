@@ -129,6 +129,9 @@ int main(void){
  c.input.colorspace=V4L2_COLORSPACE_DCI_P3;
  c.input.quantization=V4L2_QUANTIZATION_DEFAULT;
  assert(ge2d_image_colorspace(&c.input)==MESON8B_GE2D_CS_BT709_LIM);
+ c.output.quantization=V4L2_QUANTIZATION_LIM_RANGE;
+ assert(ge2d_streamon(NULL,&c.fh,capture_type)==-EOPNOTSUPP&&!streamon_calls);
+ c.output.quantization=V4L2_QUANTIZATION_FULL_RANGE;
  assert(!ge2d_streamon(NULL,&c.fh,capture_type)&&streamon_calls==1);
  c.input.ycbcr_enc=V4L2_YCBCR_ENC_BT2020_CONST_LUM;
  assert(ge2d_streamon(NULL,&c.fh,capture_type)==-EOPNOTSUPP&&streamon_calls==1);
@@ -136,10 +139,16 @@ int main(void){
  c.output=c.input;c.input=rgb;
  assert(ge2d_streamon(NULL,&c.fh,output_type)==-EOPNOTSUPP&&streamon_calls==1);
  c.output.ycbcr_enc=V4L2_YCBCR_ENC_601;
+ c.input.quantization=V4L2_QUANTIZATION_LIM_RANGE;
+ assert(ge2d_streamon(NULL,&c.fh,output_type)==-EOPNOTSUPP&&streamon_calls==1);
+ c.input.quantization=V4L2_QUANTIZATION_DEFAULT;
  assert(!ge2d_streamon(NULL,&c.fh,output_type)&&streamon_calls==2);
  c.output.colorspace=V4L2_COLORSPACE_BT2020;c.output.ycbcr_enc=V4L2_YCBCR_ENC_DEFAULT;
  c.input=c.output;
  assert(!ge2d_streamon(NULL,&c.fh,output_type)&&streamon_calls==3);
+ c.input=rgb;c.output=rgb;
+ c.input.quantization=c.output.quantization=V4L2_QUANTIZATION_LIM_RANGE;
+ assert(!ge2d_streamon(NULL,&c.fh,output_type)&&streamon_calls==4);
  f.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;f.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_YUV420M;
  f.fmt.pix_mp.width=854;f.fmt.pix_mp.height=480;f.fmt.pix_mp.plane_fmt[0].bytesperline=0;
  assert(!ge2d_set_fmt(NULL,&c.fh,&f)&&c.input.num_planes==3);

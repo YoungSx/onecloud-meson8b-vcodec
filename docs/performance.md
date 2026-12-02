@@ -158,6 +158,9 @@ prescale 配置。`VIDIOC_S_SELECTION` 支持 OUTPUT crop，NV12 坐标/尺寸�
 量程与 transfer 信息，不进行色彩矩阵转换。输入/输出各平面验证容量、32位
 DMA范围、对齐及重叠；错误输出清零两个平面的 payload。
 
+RGB 与 YUV 互转的矩阵只支持全量程 RGB。明确指定有限量程 RGB 时，
+`VIDIOC_STREAMON` 返回 `EOPNOTSUPP`。RGB 同类复制仍保留输入的量程。
+
 独立GE2D M2M在每次处理导入缓冲前等待已有的DMA-BUF fence：读OUTPUT只等
 exclusive写者，写CAPTURE等shared读者与exclusive写者，每平面最多1 s且可
 中断。等待在硬件锁外，超时/中断归还两端ERROR、输出零payload，不启动

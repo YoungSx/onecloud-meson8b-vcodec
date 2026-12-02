@@ -1365,9 +1365,15 @@ static int ge2d_streamon(struct file *file, void *priv, enum v4l2_buf_type type)
 	if (src_yuv != dst_yuv) {
 		const struct v4l2_pix_format_mplane *yuv = src_yuv ?
 			&ctx->input : &ctx->output;
+		const struct v4l2_pix_format_mplane *rgb = src_yuv ?
+			&ctx->output : &ctx->input;
 		u32 encoding = ge2d_ycbcr_encoding(yuv);
 
 		if (encoding != V4L2_YCBCR_ENC_601 && encoding != V4L2_YCBCR_ENC_709)
+			return -EOPNOTSUPP;
+		/* The conversion matrices have a full-range RGB side. */
+		if (rgb->quantization != V4L2_QUANTIZATION_DEFAULT &&
+		    rgb->quantization != V4L2_QUANTIZATION_FULL_RANGE)
 			return -EOPNOTSUPP;
 	}
 	return v4l2_m2m_ioctl_streamon(file, priv, type);

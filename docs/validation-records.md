@@ -4289,3 +4289,16 @@ FFmpeg 6.1.1 严格软解通过。
 非边界错误后的正常图像交付，以及最终 `LAST` 后的 `V4L2_EVENT_EOS`。
 实机故障注入后的像素及恢复时序仍待用此客户端复验。
 见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
+
+## 12-02 GE2D 跨 RGB 和 YUV 的量程协商
+
+在 OneCloud S805 / Linux 5.15.79-meson 以 v0.6.25 对照临时 GE2D 模块
+（SHA-256 `90a708ed5ab7d176acd26810c10fb364e4d4639b857af5696f1d4848ed0d791f`）。
+128×96 的 BGRA32 与 NV12M 双向 V4L2 协商中，基线接受有限量程 RGB，
+候选在两种队列的 STREAMON 均返回 `EOPNOTSUPP`。全量程与默认 RGB
+转换请求以及有限量程 BGRA32 同格式请求均能启动队列。另实测
+320×240 NV12M 复制的 3/3 幅可见像素与时间戳一致。
+
+试验后恢复 v0.6.25，启动标识、容器和 LAN 探测结果与试验前一致，
+解码帧池归零。本轮验证协商拒绝与原尺寸复制，真实硬件停滞恢复继续由
+[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) 跟踪。
