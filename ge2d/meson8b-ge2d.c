@@ -103,6 +103,7 @@ struct meson8b_ge2d {
 	void *blend_stage_vaddr;
 	dma_addr_t blend_stage_dma;
 	size_t blend_stage_size;
+	unsigned int users;
 	bool irq_enabled;
 	bool offline;
 	bool ready;
@@ -571,6 +572,17 @@ static int ge2d_blit_one(struct meson8b_ge2d *core,
 	return ge2d_blit_one_cmd(core, src, dst, crop, true, GE2D_PASS_ALL);
 }
 
+static void ge2d_free_blend_stage(struct meson8b_ge2d *core)
+{
+	if (!core->blend_stage_vaddr)
+		return;
+	dma_free_coherent(core->dev, core->blend_stage_size,
+			  core->blend_stage_vaddr, core->blend_stage_dma);
+	core->blend_stage_vaddr = NULL;
+	core->blend_stage_dma = 0;
+	core->blend_stage_size = 0;
+}
+
 /* Keep native chroma sampling when converting or scaling 4:2:0. */
 static int ge2d_blit(struct meson8b_ge2d *core,
 		     const struct meson8b_ge2d_image *src,
@@ -626,13 +638,7 @@ static int ge2d_blit(struct meson8b_ge2d *core,
 			};
 			need = PAGE_ALIGN((size_t)stage.stride * stage.height);
 			if (core->blend_stage_size < need) {
-				if (core->blend_stage_vaddr) {
-					dma_free_coherent(core->dev, core->blend_stage_size,
-							  core->blend_stage_vaddr,
-							  core->blend_stage_dma);
-					core->blend_stage_vaddr = NULL;
-					core->blend_stage_size = 0;
-				}
+				ge2d_free_blend_stage(core);
 				core->blend_stage_vaddr =
 					dma_alloc_coherent(core->dev, need,
 							   &core->blend_stage_dma,
@@ -1410,6 +1416,15 @@ static int ge2d_s_ctrl(struct v4l2_ctrl *ctrl)
 		ctx->crop.bg_color = ctrl->val;
 		return 0;
 	case V4L2_CID_MESON8B_GE2D_BLEND:
+		if (vb2_is_busy(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx)) ||
+		    vb2_is_busy(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx))) {
+			const struct ge2d_v4l2_fmt *out =
+				ge2d_find_v4l2_fmt(ctx->output.pixelformat);
+
+			if (ctrl->val != MESON8B_GE2D_BLEND_COPY &&
+			    (!out || !meson8b_ge2d_format_is_rgb(out->fmt)))
+				return -EINVAL;
+		}
 		ctx->crop.blend = ctrl->val;
 		return 0;
 	default:
@@ -1486,6 +1501,7 @@ static int ge2d_open(struct file *file)
 	}
 	file->private_data = &ctx->fh;
 	v4l2_fh_add(&ctx->fh);
+	core->users++;
 	mutex_unlock(&core->lock);
 	return 0;
 }
@@ -1498,6 +1514,11 @@ static int ge2d_release(struct file *file)
 	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
 	v4l2_fh_del(&ctx->fh);
 	v4l2_fh_exit(&ctx->fh);
+	if (!--ctx->core->users) {
+		mutex_lock(&ctx->core->hardware_lock);
+		ge2d_free_blend_stage(ctx->core);
+		mutex_unlock(&ctx->core->hardware_lock);
+	}
 	mutex_unlock(&ctx->core->lock);
 	v4l2_ctrl_handler_free(&ctx->ctrl_handler);
 	kfree(ctx);
@@ -1704,9 +1725,7 @@ static int ge2d_remove(struct platform_device *pdev)
 	v4l2_device_unregister(&core->v4l2);
 	reset_control_assert(core->reset);
 	clk_disable_unprepare(core->clk);
-	if (core->blend_stage_vaddr)
-		dma_free_coherent(core->dev, core->blend_stage_size,
-				  core->blend_stage_vaddr, core->blend_stage_dma);
+	ge2d_free_blend_stage(core);
 	meson_canvas_free(core->canvas, core->src2_canvas);
 	meson_canvas_free(core->canvas, core->src_v_canvas);
 	meson_canvas_free(core->canvas, core->dst_uv_canvas);
