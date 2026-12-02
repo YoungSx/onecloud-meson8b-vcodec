@@ -2,8 +2,9 @@
 
 本轮从合并后的 `bd47ef8` 建立工作机回归；`vdec/`、`venc/`、`runtime/`
 与部署源码 `3c7d785` 字节一致。没有修改或部署驱动。
-[历史 299/300](validation-records.md#历史少帧与持续负载)的根因仍未确定，
-[#5](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/5)继续开放。
+[历史 299/300](validation-records.md#历史少帧与持续负载)没有失败轮次的完整时序，
+根因仍未确定。[#5](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/5)
+的回归验收包含下述原样片复测及 v0.6.25 完成交付跟踪。
 
 ## 工作机重放
 
@@ -59,11 +60,11 @@ LAST/EOS、元数据及source-change序号重置；`dcbc890`修复这些标记�
 | 分辨率切换后旧 recycle 槽号释放新表 | `fd4f2bb` 暂停回收、清 pending 及邮箱，再启用新表 | 现有 `test_h264_generation.py` 执行实际 resume；新整链仅覆盖 source-change LAST/排队几何。新旧表切换的真实固件内容仍需实机 |
 | #23 的 HEVC stop、HCODEC DMA 与 SPS/PPS 长度错误 | 合并后 `16c0d9b`；部署源码为原分支 `3c7d785` | 三项定向测试及有界硬件验收已完成；它们不修改 H.264 解码路径，不作为 #5 修复证明 |
 
-## 仍需实机完成的 #5 条件
+## 实机复验与历史证据
 
 历史记录只有软件 300/硬件 299 的输出长度，未在失败现场对齐硬件完成、
 交付、出队与 EOS，也没有确定少的是哪一幅。当前主机结果只能锁定已知
-软件机制的覆盖，不能关闭历史调查。
+软件机制的覆盖。后续原样片复测和分辨率切换矩阵用于验证当前路径。
 
 [直接 V4L2 客户端](../tests/res-switch-test.c)的 `TRACE_V4L2=1`
 用 `CLOCK_MONOTONIC` 记录 QBUF、DQBUF、DQEVENT、STOP 与 STREAMOFF，
@@ -139,3 +140,23 @@ LAST，300/300 帧散列匹配。跟踪无丢失，测试后帧池归零，五�
 工具、在役原版、可选工具的顺序对照。两次可选工具均通过 300/300
 帧散列。原版提示 CAPTURE 缓冲耗尽并以 0 退出，只输出前 140 幅，
 已输出帧的散列一致。试验后帧池归零，五项 HTTP 检查通过。
+
+### v0.6.25 完成交付跟踪
+
+在役 v0.6.25（`1c61fb4`）和 Linux 5.15.79-meson 默认 NEON 路径复验
+三参考帧、有 B 帧的 320×240→640×368 切换。单 CAPTURE 缓冲延迟
+归还 3 ms，交付 24/24。两种 STREAMOFF 顺序各在第 5 幅取消，
+重开各交付 12/12。58 幅可见 Y/U/V 与原版 FFmpeg 6.1.1 逐字节一致，
+时间戳与输入的显示顺序一致。重复矩阵的 CAPTURE 输出和 PTS 一致。
+
+用 `vb2:vb2_buf_done` 按 CAPTURE 类型采集完成事件，按 PTS 将固件槽、
+帧池交付、vb2 完成和出队逐幅关联。两种取消均无 EOS，尺寸切换收到旧段
+空 LAST，完整三组均在末幅 LAST 出队后收到一次 EOS。跟踪无丢失，
+试验后帧池归零，模块身份、启动标识、容器与 LAN 探测结果一致。
+
+解码模块 SHA-256 为
+`eafd44fc92c76ce29a661fcd086353f212e74958dda71f5a3ee052769dc68096`。
+切换样片为 `cc812a70d2317e522df616af867aba1ca8cb33fc0fb109709c1dadda770751f6`，
+取消与重开样片为 `ef2bd32df4d789971020090d75d10d1afe7c211163ba6b6c7feb9ddada586173`。
+原样片已有 300/300 的完整对照，历史 299/300 均未复现，与现有 IRQ/EOS
+修复的因果关系仍未建立。

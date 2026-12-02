@@ -13,7 +13,7 @@
 | 1. 共享转码与故障恢复 | 四参考帧 GStreamer 1080p→720p 链路已通过 480 帧实机验收。v0.6.19 至 v0.6.21 已复验 HEVC 重排帧几何、DMA-BUF 重叠平面拒绝及源尺寸切换后同会话更换 CAPTURE 缓冲。继续验证持续负载下的 CMA、真实硬件停滞恢复和标准应用全链。 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)、[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)、[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) |
 | 2. 原版应用全链与交付 | 配套 ARMv7 镜像已自动发布并部署。HLS 音视频时序、浏览器回归及实机取消与重开通过。继续用官方 FFmpeg 和 OpenList 原命令验证标准缩放，推进 1080p 视频＋AAC/HLS 的 1.3× 实时目标。 | [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)、[#12](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/12)（已完成）、[#13](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/13)（已完成） |
 | 3. 已支持格式与码控 | VC-1 Advanced 隔行与原始样片、MPEG-4 尾帧和 B 帧视频包标记已验收部署。推进早期 WMV3 预测帧损坏及低码率可达性。 | [#9](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/9)（已完成）、[#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10)（已完成）、[#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11)（已完成）、[#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)、[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
-| 4. 可靠性与版本恢复 | 继续并行采集 LAN/Tailnet 失联和瞬时读异常的独立证据，复核 H.264 299/300 与 IRQ/EOS 的因果。具备现场救援条件后演练冷启动、异常重启及 v0.4.0 整包降级。 | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4)、[#5](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/5)、[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)、[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
+| 4. 可靠性与版本恢复 | 继续并行采集 LAN/Tailnet 失联和瞬时读异常的独立证据。具备现场救援条件后演练冷启动、异常重启及 v0.4.0 整包降级。 | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4)、[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)、[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
 | 5. 原厂对照与解码移植 | 建立同机同输入的原厂基线。核对 AVS JiZhun、RV8/9、MVC、DivX 3.11 的同芯片固件协议与标准接口，逐项验证可用格式和失败恢复。 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33)、[#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18)、[#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)、[#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28)、[#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) |
 | 6. 高级编解码协议 | 确认 H.264 B 帧、CABAC、Main/High 编码，HEVC 长期参考帧，以及 HCODEC 逐 slice 交付的可行范围。可用路径须有同芯片协议、标准接口和实机回归。 | [#20](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/20)、[#21](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/21)、[#22](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/22) |
 
@@ -77,7 +77,6 @@ ARM构建先行；此前临时测试后的原生产服务已手动恢复，syste
 | --- | --- | --- |
 | P0 | 第二次LAN/Tailnet同时失联的独立现场、机制与修复；不套用第一轮共享时钟解释（最新 WMV3 单缓冲复验后取消阶段未回传，SSH 不可达，用户重启后生产恢复已核对；drain 停机/忙超时与命令生命周期候选已通过主机及 WMV3/VC1 双顺序取消、重开和并发取消；历史整机失联因果仍待取证） | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4) |
 | P0 | containerd/FFmpeg/SFTP运行时异常及瞬时哈希差异取证；补充 `/usr/bin/python3.8` 页 516 缓存与 `iflag=direct` 2119 B 瞬时差异（`drop_caches` 清缓存后校验恢复） | [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
-| P0 | 历史H.264 299/300与IRQ/LAST/EOS的因果关系；已有主机重放和300/300短测，仍按原选择暂停主动复现 | [#5](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/5) |
 | P1 | 当前包冷启动、异常重启及实际v0.4.0整包降级；热升级和备份不能替代 | [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6) |
 
 素材、软件参考、真实函数回归、故障注入、sanitizers和交叉构建在工作机
@@ -125,6 +124,7 @@ S805 HEVC编码、Main10及高级H.264编码没有可靠同芯片可用路径时
 
 | 完成项 | 依据与边界 | Issue |
 | --- | --- | --- |
+| H.264 IRQ/EOS 回归 | 真实函数重放、历史样片 300/300 对照及 v0.6.25 的 58 幅逐帧跟踪验收通过。历史 299/300 未复现，根因仍未知。 | [#5](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/5) |
 | VC-1 Advanced 尾图、显示语义和隔行 | v0.6.7 生产包在原始尺寸交付 7/15 幅唯一图像及 15/30 个显示事件，确认像素、PTS 和 LAST/EOS。v0.6.6 已通过 720×480 隔行与 1080i 的 43 帧候选验收及 1080i 部署复验。 | [#9](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/9)（completed） |
 | 单HCODEC多H.264上下文逐帧调度 | owner/参考/canvas隔离及主机错误恢复回归，两路720p/1080p各12幅内容通过；不承诺八路实时 | [#19](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/19)（completed） |
 | HEVC stop、编码微码DMA及头计数三项P0错误 | 已合并、真实函数故障回归及原ARM/有界部署验收通过；不关闭历史#4/#5因果关系 | [#23](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/23)（completed） |
