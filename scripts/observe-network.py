@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded passive outage evidence; never reconfigure or restart the target."""
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -26,10 +27,13 @@ def gateway(proc, interface):
     raise ValueError("no default gateway on " + interface)
 
 
-def ping(address):
+def ping(address, interface=None):
+    args = ["ping", "-n", "-c", "1", "-W", "1"]
+    if interface is not None:
+        args.extend(("-I", interface))
     try:
         result = subprocess.run(
-            ["ping", "-n", "-c", "1", "-W", "1", address],
+            [*args, address],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
         )
         return {"returncode": result.returncode}
@@ -104,6 +108,13 @@ def positive(value):
     return number
 
 
+def endpoint(value):
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected a numeric IP address") from error
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--interface", default="eth0")
@@ -113,11 +124,19 @@ def main():
                         help="private file in an existing persistent directory; two 4 MiB logs")
     parser.add_argument("--storage", type=Path,
                         help="also record free space/inodes on this mount (default: log directory)")
+    parser.add_argument("--lan-peer", type=endpoint,
+                        help="probe a target's LAN address through --interface")
+    parser.add_argument("--tailnet-peer", type=endpoint,
+                        help="probe the same target's Tailnet address through tailscale0")
     args = parser.parse_args()
     if args.interface not in os.listdir("/sys/class/net"):
         parser.error("unknown interface")
     if args.log.is_symlink() or not args.log.parent.is_dir():
         parser.error("log requires a regular path in an existing directory")
+    if (args.lan_peer is None) != (args.tailnet_peer is None):
+        parser.error("--lan-peer and --tailnet-peer must be provided together")
+    if args.lan_peer is not None and args.lan_peer == args.tailnet_peer:
+        parser.error("probe addresses must be different")
     stop = False
 
     def stopping(signum, frame):
@@ -129,7 +148,13 @@ def main():
     deadline = time.monotonic() + args.seconds
     while not stop and time.monotonic() < deadline:
         started = time.monotonic()
-        append(args.log, snapshot(args.interface, storage=args.storage or args.log.parent))
+        record = snapshot(args.interface, storage=args.storage or args.log.parent)
+        if args.lan_peer is not None:
+            record["remote"] = {
+                "lan": ping(args.lan_peer, args.interface),
+                "tailnet": ping(args.tailnet_peer, "tailscale0"),
+            }
+        append(args.log, record)
         next_sample = min(started + args.interval, deadline)
         while not stop and time.monotonic() < next_sample:
             time.sleep(min(0.25, max(0, next_sample - time.monotonic())))

@@ -61,6 +61,13 @@ sudo systemd-run --unit=vcodec-network-observer --collect \
 `sudo systemctl stop vcodec-network-observer.service`。
 磁盘写满/写失败会使采集退出，应检查unit状态和文件更新时间。
 
+在同时接入目标 LAN 和 Tailnet 的另一台 Linux 主机上，可用同一工具
+保存独立记录。用 `--interface` 指定观察机的 LAN 网口，将目标两侧的
+数字地址分别传给 `--lan-peer` 和 `--tailnet-peer`。后者经
+`tailscale0` 探测。两种探测结果分别记录在 `remote.lan` 和
+`remote.tailnet`，以 UTC 时间与目标机日志对齐。部署观测前应先核对
+两条路径在设备健康时均可回复 ICMP。
+
 此工具不修改时钟、链路或路由，不访问watchdog，不尝试自动恢复网络。
 网关ping失败只表示这条探测路径失败；结合另一台LAN设备的ARP/ping/端口
 记录以及本机计数增量判断。累计IRQ仍增长、uptime连续而外部LAN失败支持

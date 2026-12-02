@@ -85,6 +85,15 @@ class ObserverTests(unittest.TestCase):
                     self.assertEqual(OBSERVER.ping("192.0.2.1"),
                                      {"error": type(error).__name__})
 
+    def test_peer_ping_uses_the_selected_interface(self):
+        with patch.object(subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertEqual(OBSERVER.ping("192.0.2.2", "eth1"), {"returncode": 0})
+        self.assertEqual(run.call_args.args[0],
+                         ["ping", "-n", "-c", "1", "-W", "1", "-I", "eth1", "192.0.2.2"])
+        with self.assertRaises(OBSERVER.argparse.ArgumentTypeError):
+            OBSERVER.endpoint("wanos")
+
     def test_sigterm_stops_a_long_sampling_interval(self):
         import signal
         import time
