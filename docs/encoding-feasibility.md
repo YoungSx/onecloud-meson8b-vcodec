@@ -54,18 +54,30 @@ WAVE 固件。软件 x265 或外部机器/设备的 HEVC encoder 是另一种实
 兼容DMA-BUF直读、SPS裁剪/VUI。对应限制与验收统一见[能力说明](validation.md)，
 不再保留“尚未实现”的旧可行性表。
 
-仍可研究：低码率饱和行为、减少拷贝、较低尺寸吞吐、逐片提前交付以及
+仍可研究：低码率饱和行为、减少拷贝、较低尺寸吞吐以及
 共享单引擎的多编码会话。厂商多实例调度已有源码，当前开发驱动已加入
 逐帧调度与上下文恢复，11-24已通过两路320×240各30帧完整软解与YUV检查；
 11-25两路720p/两路1080p各12幅内容通过，1080p采样最低CMA约5.1 MiB。
 这些短测不保证任意多路或实时总吞吐，范围见[验证记录](validation-records.md#11-25-重启后格式修正与-ge2d-验收)。
-H.264 B/CABAC/Main/High 的可用编码路径尚未发现；11-28 再次核对固定 `encoder.c` 与 `encoder_mc.c`：
-`B_Slice` 与 `HENC_B_PICTURE` 仅出现在 `encoder.h` 枚举中，`encoder.c` 从未引用，
-`MESON8B` `select_ucode` 只选择 `mix_dump_mc` / `mix_dump_mc_dblk`（CAVLC Baseline I/P），
-`mix_sw_mc_hdec*` 需主机逐宏块上传且平台 `HAS_VDEC2=0`；同样 `encoder.c` 仅发整帧完成 IRQ
-并在帧末读一次 `VLC_TOTAL_BYTES`，无 slice-ready 中断/偏移寄存器（#20/#22 继续保持开放研究边界）。
-这些需要固件/寄存器依据、逐帧内容、时延与服务并存实测；多分片NAL已经存在
-不等于硬件能在整帧前交付。GE2D也需要Meson8b实际转换验证后才能集成。
+
+## HCODEC 高级工具与交付边界
+
+固定 Hardkernel `5aed95d` 的 `encoder.h` 声明 `B_Slice` 和
+`HENC_B_PICTURE`，`encoder.c` 未使用这些常量，也未提供 CABAC、8×8
+变换或 profile 选择。MESON8B 的 FULL 模式只选 `mix_dump_mc` 或
+`mix_dump_mc_dblk`，后者是当前默认微码。固定 libencoder `bfee62da`
+的 M8 路径只选择 I/P slice。已核对的 S805 路径继续只提供 Baseline I/P。
+新的高级工具实现需要同芯片可执行的编码命令和可独立解码的码流。
+[#20](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/20) ·
+[固定厂商驱动](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/encoder.c) ·
+[固定编码库](https://github.com/khadas/libencoder/blob/bfee62dad4f7ebb6d1705df8522da871dcad861e/amvenc_264/bjunion_enc/AML_HWEncoder.cpp#L99)
+
+固定驱动在整幅完成后读取 `VLC_TOTAL_BYTES`。`STREAM_WR_PTR` 和宏块
+进度寄存器的读取位于 MESON8 的 `USE_VDEC2` 路径，MESON8B 配置为
+`HAS_VDEC2=0`。网心云 V2.5.1 内核的 HCODEC IRQ 同样只在状态 7–10
+调度编码完成。已核对的路径没有已封口 slice 的提前交付协议。
+[#22](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/22) ·
+[原厂内核记录](validation-records.md#网心云-v251-恢复包内核)
 
 720p 多 slice 实测中，VLC 写指针和图像位置在帧内推进，12 个 slice
 的每幅图只收到一次图像完成中断。标准 CAPTURE 以完整 access unit

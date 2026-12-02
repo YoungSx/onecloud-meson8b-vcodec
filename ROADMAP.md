@@ -15,7 +15,7 @@
 | 3. 已支持格式与码控 | VC-1 Advanced 隔行与原始样片、MPEG-4 尾帧和 B 帧视频包标记已验收部署。推进早期 WMV3 预测帧损坏及低码率可达性。 | [#9](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/9)（已完成）、[#10](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/10)（已完成）、[#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11)（已完成）、[#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)、[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
 | 4. 可靠性与版本恢复 | 继续并行采集 LAN/Tailnet 失联和瞬时读异常的独立证据。具备现场救援条件后演练冷启动、异常重启及 v0.4.0 整包降级。 | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4)、[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)、[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
 | 5. 原厂对照与解码移植 | 建立同机同输入的原厂基线。核对 AVS JiZhun、RV8/9、MVC、DivX 3.11 的同芯片固件协议与标准接口，逐项验证可用格式和失败恢复。 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33)、[#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18)、[#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)、[#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28)、[#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) |
-| 6. 高级编解码协议 | 确认 H.264 B 帧、CABAC、Main/High 编码，HEVC 长期参考帧，以及 HCODEC 逐 slice 交付的可行范围。可用路径须有同芯片协议、标准接口和实机回归。 | [#20](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/20)、[#21](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/21)、[#22](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/22) |
+| 6. 高级编解码协议 | 核对 HEVC 长期参考帧的微码和 POC 生命周期。可用路径须有同芯片协议、标准接口和实机回归。 | [#21](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/21) |
 
 可独立交付的增量按开发、主机和实机验收、提交推送、发版、部署、业务复查的
 顺序执行。研究与取证结果按原 issue 的验收条件更新。设备侧暂缺的条件记入对应
@@ -112,13 +112,16 @@ decoder缩放接口接入完整标准链的内容与收益尚未验收。
 | RealVideo 8/9 接入与 RV10 边界（主线已有 `RV30`/`RV40`，待核实 RM 解析器输入和 RV8 LMEM 尺寸表） | [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27) |
 | H.264 MVC双视图/参考及标准接口（核对 `vh264mvc.c` 需 `CPC_P=0xc00` 与双视图 DPB，FFmpeg 7.0.2 无 `h264_mvc` 包装） | [#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28) |
 | MPEG-4旧变体/DivX3.11的不同微码与输入接口（`5.15.79` UAPI 缺 `DIV3`，FFmpeg 7.0.2 无对应 M2M 解码器） | [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) |
-| H.264 B/CABAC/Main/High编码可执行协议研究（固定 `encoder.c` 未用 `B_Slice` 且 `HAS_VDEC2=0`，无可用路径） | [#20](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/20) |
 | HEVC长期参考RPS/POC与微码协议研究（`vh265.c` 仍将 `LongTerm_*`/`HEVC_MPRED_LT_REF` 硬编码为 0） | [#21](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/21) |
-| 逐slice提前交付的稳定发布边界及标准语义（`encoder.c` 仅整帧完成 IRQ 并读取 `VLC_TOTAL_BYTES`，无 slice-ready 偏移） | [#22](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/22) |
 
 S805 HEVC编码、Main10及高级H.264编码没有可靠同芯片可用路径时，不增加
 虚假枚举。研究结论与尚未移植的已知厂商路径分别处理；细节见
 [厂商能力追平](docs/codec-parity.md)和[编码依据](docs/encoding-feasibility.md)。
+
+高级 H.264 编码工具和逐 slice 提前交付已完成现有 S805 路径的研究。
+实现待同芯片可执行命令或已封口 slice 协议证据。
+[#20](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/20) ·
+[#22](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/22)
 
 ## 已完成并关闭的批次
 
