@@ -93,6 +93,12 @@ LAST 后读到 EOS。同一历史样片另用原版 FFmpeg 7.0.2 核对 300/300
 默认关闭，可与同一 tracefs 实例里的解码 IRQ、`vb2_v4l2_buf_done`
 和 V4L2 出队一起采集。
 
+`meson_vdec:pool_capture` 记录帧池尝试取得 CAPTURE 缓冲时的节点
+minor、槽号、待交付槽数和图像 PTS。`capture_index=-1` 表示已有图像
+等待交付且队列无可用缓冲，相同图像后续取得缓冲时记录实际索引。
+用同一 tracefs 实例的 monotonic 时钟配对这些事件，再对照用户态
+QBUF、DQBUF 和 LAST/EOS。见[实机对照](validation-records.md#12-01-capture-缓冲等待跟踪)。
+
 11-30 临时模块 SHA-256 为
 `52b889f9cd6beba38c7a0fdde614ae03760b072dc421a5f2fcefba6f8064962e`。
 复跑上述五组，尺寸切换记录 24 条固件事件，取消及重开四组各 12 条。

@@ -19,6 +19,8 @@ WanOS，无备用板/串口。新增硬件路径先完成工作机实现和边�
 4. 单HCODEC多上下文调度已完成并关闭[#19](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/19)，
    任意并发和实时总吞吐不由两路短测保证。
 5. 建立同输入、质量、内存条件的原厂内容/性能基线，见[#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33)。
+   网心云 V2.5.1 恢复包的 boot 分区已核验，编译配置和微码对照见
+   [恢复包内核记录](validation-records.md#网心云-v251-恢复包内核)。
 
 完整issue与当前状态索引见[路线图](../ROADMAP.md)。tiles和H.263的基础内容
 通过不代表其原issue全部组合验收已完成，当前分别保留[#15](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/15)、
@@ -227,10 +229,11 @@ JiZhun。当前不开放该格式，完整追平目标仍未完成。
 
 主线 Linux 已通过 [`ec9aa62a1e4d`](https://github.com/torvalds/linux/commit/ec9aa62a1e4d151e9f14b7bda0b13438a901f904)
 定义 `RV30` 和 `RV40`，可作为 5.15.79 的 UAPI 回移植依据。S805
-厂商实现使用 RM 专用解析器，RV8 另外经 LMEM 加载尺寸表。后续须验证
-标准解复用帧到 S805 固件输入的转换。原版 FFmpeg 已严格软解
-[FATE](https://fate-suite.ffmpeg.org/real/) 的 `rv30.rm` 和
-`spygames-2MB.rmvb` 各前 24 帧。
+厂商实现使用 RM 专用解析器，RV8 另外经 LMEM 加载尺寸表。工作机已将
+两条 FATE 样片的 FFmpeg 解复用包重建为 RM 分包，再用原版 FFmpeg
+验证包字节、解码帧散列和时间戳。下一步须验证 S805 解析器接收重建
+分包后的 FIFO 内容、RV8 尺寸切换和参考槽回收。
+见[分包与微码对照](validation-records.md#realvideo-rm-分包往返与微码对照)。
 
 MVC 的厂商固件按视图分别申请参考区和显示槽，通过显示 POC 配对，
 以基础视图的字节偏移查找 PTS，回收命令分别携带视图号和槽号。

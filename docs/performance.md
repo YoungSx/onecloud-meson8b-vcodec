@@ -111,6 +111,29 @@ U/V 常量，不能代替有纹理视频的滤波质量验证。`GE2D_DMABUF=1` 
 不运行任务的 GE2D 句柄导出连续缓冲，导入测试队列；CPU 访问使用标准
 DMA-BUF 同步，不假设其他导出器支持连续物理地址。
 
+多平面格式可独立协商 UV 步长，省略时沿用按 Y 步长推导的默认值。
+客户端可对 NV12M 指定源与目标 UV 步长，校验实际协商值及可见像素。
+
+```sh
+GE2D_SRC_UV_STRIDE=448 GE2D_DST_UV_STRIDE=512 \
+  ./ge2d-copy /dev/video2 384 96 6 384 96 NV12M
+```
+
+客户端也接受 YUV420M 或 YVU420M 输入，以 NV12M 作为目标。
+`GE2D_SRC_UV_STRIDE` 和 `GE2D_SRC_PLANE2_STRIDE` 分别指定源的
+第二、第三平面步长。1:1 转换与裁剪在原生色度网格上交织 Cb/Cr。
+NV12、NV21 及其多平面格式可用 `GE2D_DST_FORMAT` 指定目标色序和布局。
+1:1 色序转换和裁剪在原生色度网格上交换 Cb/Cr。
+
+客户端可用 `GE2D_ROTATE`、`GE2D_HFLIP` 和 `GE2D_VFLIP` 验证
+等尺寸变换。旋转 90° 或 270° 时，目标宽高按变换后的方向填写。
+
+```sh
+GE2D_DMABUF=1 GE2D_ROTATE=90 GE2D_HFLIP=1 GE2D_DST_FORMAT=NV21M \
+  GE2D_SRC_UV_STRIDE=160 GE2D_DST_UV_STRIDE=192 \
+  ./ge2d-copy /dev/video2 128 96 3 64 96 NV12M 2 4 96 64
+```
+
 输出可独立协商为裁剪区域的 1–1/4，使用厂商 bilinear 表与有界 phase/
 prescale 配置。`VIDIOC_S_SELECTION` 支持 OUTPUT crop，NV12 坐标/尺寸必须
 为偶数；排队后拒绝格式或 crop 修改。两种 NV12 内存布局可互转，保留色彩、
@@ -229,14 +252,12 @@ COMPOSE只缩小可见区域，不能降低已协商的大缓冲容量。分配�
 `ge2d_frames - ge2d_direct_frames` 才是经共享中转面的成功图片。
 `capture_copy_ns` 只累计共享中转面的CPU同步/复制耗时，不包含CPU解码字节序
 回退或编码器上传，也不能与其他引擎计时相加推导总墙钟。测量入口可读取
-这两个可选计数；旧模块缺少计数仍能测量。导入DMA-BUF的padding缓存随缓冲
-清理失效，覆盖REQBUFS重分配、重新绑定和prepare失败。
+这两个可选计数；旧模块缺少计数仍能测量。
 
-连续MMAP的用户映射或EXPBUF导出可以写入已出队缓冲。GE2D直接写入前逐幅
-清零该缓冲的行尾与对齐尾部，仍直接写入采集平面；这部分CPU写入包含在
-`convert_ns`，不计入中转复制。导入DMA-BUF维持原有padding缓存策略，
-适用于消费方只读采集数据的管道。主机回归覆盖连续MMAP同一缓冲重复排队
-时两平面行尾和对齐尾部均被重新清零；实机写入和吞吐仍待测。
+连续 MMAP 和导入 DMA-BUF 的所有者均可写入已出队缓冲。GE2D 直接写入前
+按当前几何逐幅清零行尾与对齐尾部，跳过无填充平面的 CPU 映射和同步。
+填充清零包含在 `convert_ns`。共享中转面由驱动独占，可在相同几何下复用
+原有填充。主机回归覆盖同一缓冲被写入、重新排队后的行尾和尾部清零。
 
 这轮仅完成主机回归与交叉构建，未安装或启动新候选。先前连续模式候选的
 设备记录虽有H.264/HEVC各60次交付和编码direct60/copied0，但未完成像素回传，
@@ -308,7 +329,7 @@ COMPOSE 是缓冲内的可见区域：G_FMT 的宽高、stride、sizeimage 与 p
 容量保持，GE2D 按原 stride 写入缩小图像，其余区域清零。COMPOSE_DEFAULT/
 BOUNDS/PADDED 返回缓冲范围，G_SELECTION(COMPOSE) 返回当前可见区域。
 重新 S_FMT 重置 COMPOSE，源尺寸变化后旧设置不继承；采样宽高比使用实际
-COMPOSE 大小。MMAP 中转和导入 DMA-BUF 的 padding 缓存都核对 stride。
+COMPOSE 大小。填充清零按 CAPTURE 的 stride 与 COMPOSE 的可见区域计算。
 
 ```sh
 # 大缓冲内写入720p；默认源是已解析的1080p，需显式GE2D。
@@ -493,7 +514,9 @@ encoder copied/copy_ns=0。正式NEON继续使用原模块，可选GE2D修复单
 
 ## 11-28 稳态 DMA-BUF 零 CPU 清理与 GE2D 单次复位
 
-针对已定位的两个稳态瓶颈补充实现与有界实机 A/B 对照（[候选提交日志](validation-records.md#11-28-稳态-dma-buf-清理与-hevc-tiles-组合验证)）：
+历史候选对两个稳态瓶颈进行了有界实机 A/B 对照
+（[候选记录](validation-records.md#11-28-稳态-dma-buf-清理与-hevc-tiles-组合验证)）。
+本节的 DMA-BUF 填充缓存已改为逐幅清零。
 
 - **#14 / #32 稳态导入 DMA-BUF 零 CPU padding 访问**：`amvdec_frame_pool.pad_cleared[32][2]`
   在首次 `convert()` 成功完成后按 `(vb->index, plane, dbuf, dma, size, width, height)` 记录

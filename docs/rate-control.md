@@ -50,13 +50,15 @@ with `BITRATE`. Both zero preserves the existing behavior. Enabling requires
 both positive and peak at least the target. Limits are 100 Mbps and 32768 KiB.
 JPEG does not use this budget.
 
-每个新硬件会话从满缓冲开始，按协商帧周期补充额度，保留整数除法余数；
+峰值预算首次启用时从满缓冲开始，按协商帧周期补充额度，保留整数除法余数。
+流内编码硬件重新初始化后继续使用本次 V4L2 流的剩余额度和余数。
 完成 AU 的全部字节（含 SPS/PPS）从额度扣除。单幅 AU 不能超过缓冲容量，
 连续帧的码量受缓冲加媒体时间峰值预算约束。收紧缓冲会夹紧剩余额度，
 增大缓冲或改峰值不会重新赠送一次突发。STREAMOFF/ON 才开启新会话预算。
 
-A new hardware session starts with full credits. Each negotiated frame period
-refills them, retaining fractional division carry. Every completed access unit,
+Enabling the peak budget starts it with full credits. Each negotiated frame
+period refills them, retaining fractional division carry. Hardware recovery
+within a V4L2 stream preserves the remaining credits and carry. Every completed access unit,
 including SPS/PPS, spends credits. One access unit cannot exceed the capacity;
 contiguous pictures are bounded by capacity plus the media-time peak allowance.
 Shrinking clamps existing credits. Enlarging or retargeting does not grant a
@@ -67,16 +69,17 @@ S805 实机 `-p motion -r 30/1`（`NV12`）对照已观测到该饱和边界：`
 `60/60`（`current_bps=1232701`、`qp=32`、`saturated=57/60`），提至 `1600k` 时收敛为
 `1496926` bps（`qp=26`、`saturated=0`），`1920×1080 @ 1000k` 则饱和在 `11414056` bps
 （`qp=32`、`saturated=28/30`），三组均完成独立软解。
-超预算 AU 不发布：其 payload 清零、两个队列置错，后续已排队帧不再调用
-硬件。客户端须报告失败，或在首片发布前选择更小尺寸；不能把部分输出
-继续当作成功。此处是 VBR 码量约束，没有严格 CBR、HRD signaling 或填充字节，
+超预算 AU 的 payload 清零，两个队列进入错误状态，后续已排队帧跳过硬件。
+进行中的 drain 被取消，后续 START 和 STOP 返回 `EIO`，不产生 LAST 或 EOS。
+客户端须报告失败。此处是 VBR 码量约束，没有严格 CBR、HRD signaling 或填充字节，
 也不会按网络发送时间限速。
 同时核对固定 `encoder.c`：S805 并无主机可控 `CBR` 微码路径（`ME_F_SKIP_SAD`/`WEIGHT` 已与 `me_mode != 3` 一致）。
 
 Prediction may raise QP within the verified range. Hardware cannot reach every
-target for every scene. An oversized access unit is not published: its payload
-is cleared, both queues fail, and later queued pictures skip hardware. Clients
-must report failure or select smaller geometry before publication. This is a
+target for every scene. Exceeding the budget clears the access unit payload,
+fails both queues, and cancels any pending drain. Later queued pictures skip
+hardware. START and STOP return `EIO` until stream reset, with no LAST or EOS
+for the failed drain. Clients must report the failure. This is a
 VBR output envelope. It does not implement strict CBR, HRD signaling, filler bytes or
 network-time pacing.
 

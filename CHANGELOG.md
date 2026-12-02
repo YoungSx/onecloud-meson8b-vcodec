@@ -7,6 +7,18 @@ changed.
 
 ## Unreleased
 
+## v0.6.23 — 2026-12-02
+
+- Preserve WMV3 reference pictures across decoder STOP/START and keep B-frame
+  timestamps paired with the pictures the firmware delivers.
+- Return GE2D buffers on failed STREAMON so applications can retry, and correct
+  native chroma sampling for planar conversion, UV swaps and semiplanar rotation.
+- Honor separate UV strides, clear padding for requeued decoder DMA-BUFs, and
+  discard stale CAPTURE scaling when a new source resumes.
+- Fail an H.264 encoder drain when the peak bitrate budget is exceeded and
+  preserve that budget across hardware recovery within the stream.
+- Trace decoder CAPTURE buffer availability alongside picture delivery.
+
 ## v0.6.22 — 2026-12-01
 
 - Reject offline GE2D jobs before allocating scratch space for rotated blends.

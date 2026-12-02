@@ -3393,6 +3393,34 @@ BT.2020 恒定亮度各验证两个方向，共六次正确拒绝。JPEG 默认�
 NEON，帧池归零，五项 HTTP 通过。
 见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
 
+## 网心云 V2.5.1 恢复包内核
+
+从官网下载链接分段取得 USB 镜像的 boot 项及其校验记录。按分区表
+截取 11,567,803 字节，SHA-1 `6e003e909dba6fc9411d5998d8007583294626eb`
+与镜像内 `VERIFY boot` 一致，SHA-256 为
+`fbe64ea0838d7d11be3fd704407b1f6b33f00aed76b62f12cd0bd55d9e546542`。
+Android boot 摘要和 U-Boot 内核 CRC 均通过，内嵌设备树与镜像单独的
+DTB 项逐字节一致。整包的官方 MD5 和迅雷消费版的同机运行基准仍待取得。
+[官方下载说明](https://help.onethingcloud.com/7cb4/ca20/acbc)
+
+内核标为 Linux 3.10.33 XL-V2.5.1，设备树标识为 `m8b_m201_1G`。
+内核配置将 H.264 MVC、RealVideo、AVS、HEVC、VC-1 和 GE2D 编译入内核。
+通用 CMA 编译默认值为 8 MiB，设备树另为 `codec_mm` 声明 65 MiB
+预留区域。启动后各子系统的实际内存占用仍需同机核对。
+
+符号定位确认了 RV8、RV9、AVS 和四段 MVC 微码。与固定 Hardkernel
+版本逐字比较，MVC 的 MMCO 段在有效字范围内完全一致，其余三个 MVC
+段以及 RV8、RV9 和 AVS 微码均存在字差异。当前项目所取的 HEVC、
+VC-1、MJPEG、JPEG 解码和 JPEG 编码微码在内核内各找到一份完整的
+有效字匹配。恢复包的 RealVideo 初始化调用 RM parser，分别为格式
+8 和 9 加载微码。HCODEC IRQ 只为状态 7–10 调度完成处理，仍缺少
+可用于提前发布 slice 的独立完成事件证据。原件仅在本地归档。
+见 [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33)、
+[#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)、
+[#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28)、
+[#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18) 和
+[#22](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/22)。
+
 v0.6.15 正式 GE2D 模块与候选逐字节一致。正式包复跑同一矩阵，
 六次拒绝结果及 JPEG 量程、RGB565、NV12M 的验收结果均与候选
 相同。恢复默认 NEON 后帧池归零，五项 HTTP 检查通过。
@@ -3671,3 +3699,403 @@ Simple/Main 档次检查拒绝，不交付图像，符合当前能力边界。�
 矢量预测两项规则。固定厂商寄存器表与当前微码对照尚未定位到控制
 这两项行为的接口。以上是工作机对照，原件仅在本地归档。
 见 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)。
+
+## 12-01 并行转换与编码预拷贝候选
+
+OneCloud S805 / Linux 5.15.79-meson 临时加载基于 `a2d5a84` 的工作区候选。
+解码器在大尺寸、无裁剪的 MMAP 帧上按页边界并行转换。H.264 编码器在
+当前图像命令运行时将下一幅已排队的 MMAP 图像拷入另一张暂存面，在结束
+当前 M2M 任务前等待拷贝完成。备用面分配失败时回退到单张暂存面。
+
+候选解码模块 SHA-256 为
+`099a72f5658265c5b96ad68e1c5d60bf85868d3de38ba0c1219b23bc73e75c25`，
+编码模块为 `7a02035f92ef7f060ec2e5103967d495ae2b7072a86cce0f9bc260015d2395b9`。
+OpenList 的原版 FFmpeg 8.1.3 使用 1080p H.264/AAC 固定样片的前 10 秒。
+工作机独立软解候选全部 5 个 HLS 分段，得到 300/300 帧。最低逐帧
+Y/U/V PSNR 为 35.73/43.01/36.92 dB，音视频起尾偏差为 21.33/5.33 ms。
+
+在役 v0.6.22 和候选墙钟分别为 20.38/19.41 秒，候选约 0.515×。
+两轮起始一分钟负载分别为 2.34/6.17，最低 CmaFree 均为 0 KiB。
+候选仍出现 CAPTURE 缓冲耗尽提示。单轮对照不足以确认稳定提速，
+完整 60 秒应用链与 1.3× 门槛仍待验收。测后恢复 v0.6.22 默认 NEON，
+帧池归零，五项 HTTP 探测通过。原件仅在本地归档。
+见 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)。
+
+## 12-01 CAPTURE 缓冲等待跟踪
+
+OneCloud S805 / Linux 5.15.79-meson 临时加载基于 `a2d5a84` 的工作区候选，
+解码模块 SHA-256 为 `810dc8ee15a499c9f9186e8dfec9a8458762d4dfc12d96d58769c5d0875e1fbc`。
+固定 `1920×1088` H.264 样片 SHA-256 为
+`f653b585622d8daecbfb73b6ac0dd5227c27071671c50f3b7f449edb675c9c56`。
+直接 V4L2 客户端用 8 个 CAPTURE 缓冲和一个延迟归还 20 ms 的
+CAPTURE 缓冲各解码 36/36 帧。两组逐帧散列均匹配工作机原版
+FFmpeg 软解参考，PTS 和 LAST/EOS 完整。
+
+按同一图的首次等待和随后取得缓冲配对，8 缓冲组有 12 幅等待，
+单缓冲组有 35 幅等待，两组全部恢复交付，跟踪未丢事件。该对照
+使用 V4L2 直连客户端和逐帧校验，应用负载下的吞吐与历史
+299/300 的因果关系仍待验证。测试后恢复 v0.6.22 默认 NEON，
+帧池归零，五项 HTTP 探测通过。原件仅在本地归档。
+见 [#5](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/5)、
+[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)。
+
+同一候选以 OpenList 的原版 FFmpeg 8.1.3 跑固定 1080p H.264/AAC
+样片的前 4 秒。高负载一轮用时 30.18 秒并出现 CAPTURE 耗尽提示。
+解码器 128 次取得缓冲均成功，用户态最多同时持有解码 CAPTURE 的
+7/24 个缓冲，编码端曾持有全部 4 个 CAPTURE 缓冲。
+
+随后仅调整编码端 `num_capture_buffers`，同次加载按 4、8 顺序对照，
+分别用时 8.08、8.00 秒。起始一分钟负载为 2.97、3.04，编码端两轮
+最多均持有 3 个缓冲，无耗尽提示。三轮完整输出各 120/120 帧，最低
+逐帧 Y/U/V PSNR 均为 35.73/43.01/36.96 dB，音视频时间线通过。
+增大队列对高负载耗尽的影响以及 60 秒吞吐仍待验证。
+
+重查同三轮的编码 OUTPUT 事件，每轮均只有索引 0 在用，第二幅
+未在前一幅出队前排入，候选预拷贝在这些运行中无法重叠 HCODEC。
+三轮各有 119 对按索引和 PTS 匹配的 QBUF/DQBUF，高负载轮累计
+16.23 秒，两轮短对照累计 3.47、3.32 秒。该区间包括驱动工作、
+硬件等待和用户线程唤醒。短对照另有 1.06、1.33 秒发生在一次
+出队至下一次排队之间，此时编码 OUTPUT 队列为空。
+
+## 12-01 GE2D 受控超时后重载
+
+候选 GE2D 模块 SHA-256 为
+`199889899cbfeee73865ce4d20abeeb6ee373603cee11fed774e88068faa832d`。
+临时加载后，`1920×1088` NV12 复制 4/4 的全部可见像素和时间戳通过。
+将命令等待阈值压到 1 µs 后，驱动记录 `-ETIMEDOUT`，客户端收到
+ERROR；调回 100 ms 后新作业仍返回 ERROR。卸载并重载 GE2D 后，
+相同复制重新通过 4/4。测试后恢复 v0.6.22 默认 NEON、帧池归零，
+五项 HTTP 检查通过。真实 DMA 停滞的停机和恢复仍待验证。
+见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
+
+## GE2D 导入 DMA-BUF 重新排队
+
+在 OneCloud S805、Linux 5.15.79-meson 上用一个 DRM DMA-BUF CAPTURE
+缓冲解码 320×192 H.264，保持原缓冲 stride，将 COMPOSE 设为 176×112。
+每次出队后经 DMA-BUF CPU 同步写入两平面的行尾和对齐尾部，再排回同一
+缓冲。旧候选在第 2 帧返回写入的 `0xa5`。逐幅清零的候选完整直写
+10/10，所有填充字节为零，整帧散列逐帧匹配未写入哨兵的基线。
+PTS、LAST、EOS 均通过，工作机独立双线性参考的最低 Y/U/V PSNR
+为 33.02/57.69/57.32 dB。
+
+基线与候选 VDEC 模块 SHA-256 分别为
+`810dc8ee15a499c9f9186e8dfec9a8458762d4dfc12d96d58769c5d0875e1fbc` 和
+`210a5a36ee815a905c218ab2056a6a5be42b4c544128cf0180666c5e300ec6d7`。
+输入 SHA-256 为
+`7f3044811097d06a98fa3c4e1bb3bfb5e1bc37ae1d9e32189d6265046384e8b4`。
+试验后恢复在役 v0.6.22 默认 NEON、帧池归零，五项 HTTP 检查通过。
+逐幅填充的全链吞吐影响待测，原件仅在本地归档。
+见 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) 和
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
+
+## H.264 峰值预算超限时的 drain
+
+在 OneCloud S805、Linux 5.15.79-meson 上，用直接 V4L2 客户端提交
+一幅 640×368 NV12M，设置 1 KiB CPB，并在编码期间发出 STOP。超预算后，
+在役 v0.6.22 和临时候选的 CAPTURE 出队均返回 `EIO`。在役版随后仍接受
+STOP 且发出 EOS。候选的后续 STOP 返回 `EIO`，事件队列为空。
+
+两个版本在同一文件描述符上 STREAMOFF/ON，将 CPB 改为 256 KiB 后，
+都交付一幅有效码流，PTS、LAST 和 EOS 通过。两份 233,258 字节的码流
+逐字节一致，工作机用原版 FFmpeg 严格软解得到一幅。候选编码模块的
+SHA-256 为 `811a7e23729a77633a8429be1140a6f40452cd42ebb05562fb1f0383f7381649`，
+在役模块为 `ed466c50560eb07e7b41a451a47c49c8e5c845cf9270bc77ad7a737c0b2c87f0`。
+试验后恢复 v0.6.22 默认 NEON，帧池归零，五项 HTTP 检查通过。
+原件仅在本地归档。见 [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)。
+
+## H.264 残差阈值与宏块 QP
+
+在 OneCloud S805、Linux 5.15.79-meson 上以临时编码模块对照
+640×360 NV12M 运动和场景切换样片。模式为 30 fps、GOP 60、VBR
+目标 500 kbps、QP 20–32。表中的码率取末 30 帧，亮度 PSNR 按
+全部 60 帧计算。十组各通过 PTS、LAST/EOS 和原版 FFmpeg 严格软解
+60/60 帧。
+
+| P 帧残差舍弃设置 | 运动 kbps / Y PSNR | 场景切换 kbps / Y PSNR |
+| --- | ---: | ---: |
+| 厂商阈值 | 1188.0 / 35.93 dB | 2268.6 / 36.28 dB |
+| 中档阈值 | 1208.1 / 35.65 dB | 2251.9 / 36.02 dB |
+| 高档阈值 | 968.5 / 32.96 dB | 2139.1 / 32.76 dB |
+
+残差试验只调整 `IGNORE_CONFIG` / `IGNORE_CONFIG_2` 中厂商标注的
+P 帧系数阈值。三个配置中，普通单系数阈值为 2/4/8，其他阈值为
+1/2/4，`IGNORE_CONFIG_2` 的单系数阈值为 5/8/14。IDR 使用厂商值。
+高档阈值降低了两条样片的码率，画质下降且均未达到 500 kbps。
+
+第二项保持厂商残差阈值。在 `P_MB_QUANT_CONFIG` 单独设置目标
+18 bit/宏块，上限 32、下限为帧 QP 减 6 后限制在 20–32。
+运动和场景切换的码率分别由 1187.9 和 2268.6 上升到 1398.9 和
+2328.9 kbps，平均亮度 PSNR 从 35.93 和 36.28 降至 14.26 和
+14.03 dB。第一幅 P 帧亮度已降到 29.10 和 28.19 dB。原版
+FFmpeg 的宏块 QP 诊断观察到 10–51 的值，超出写入范围。
+两项试验改动均未纳入驱动。
+
+残差和宏块 QP 候选模块 SHA-256 分别为
+`770f0fbfe12023cae82eb8ae51da09b47a49dd2a176c29ae51c3dfbb4a6010a1`、
+`73570cdd6c247a8e25c6a77d77a7be205ed10b32b31b28b44c1ba7a93d7b98e5`。
+两轮均恢复 v0.6.22 默认 NEON，帧池归零，五项 HTTP 检查通过。
+原件仅在本地归档。见 [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)。
+
+## RealVideo RM 分包往返与微码对照
+
+工作机从 FATE 的 `rv30.rm` 和 `spygames-2MB.rmvb` 各取 96 个
+视频包。按原版 FFmpeg 6.1.1 解复用输出的 slice 偏移拆分，每个
+slice 重建一个版本 0 RM 数据包。原版 FFmpeg 再次解复用后，两条
+流的 96 个视频包逐字节相同。第一条有 23 个多 slice 包，最多
+8 个 slice，第二条 96 个均为多 slice 包，最多 9 个 slice。
+两条流各前 80 幅的 Y/U/V 散列和展示时间戳完全一致，样片包含
+I/P/B 图像。每条流的验证原型都拒绝了 7 种无效 slice 表，包括截断、
+首偏移非零、偏移重复和超出负载范围。
+[FATE 样片](https://fate-suite.ffmpeg.org/real/)
+
+RV8 样片的 codec extradata 声明了两组备用尺寸，检查的 96 个包
+均使用基础尺寸索引。厂商 `vreal_init()` 经 LMEM DMA 提交尺寸表，
+按四个 16 位字一组反转写入顺序。这一对照仍需实际使用备用尺寸
+的 RPR 样片、S805 解析器写入 FIFO 的字节和原生 drain/STREAMOFF
+证据。
+[固定厂商驱动](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/vreal.c)
+
+固定 Hardkernel 源码的 GPL-2.0-or-later 微码声明含 3352 个
+RV8 字和 3310 个 RV9 字。下表比较完整声明数组的 ARM 小端字节
+与前述已核验网心云 V2.5.1 内核中等长符号区间。两版分别有
+1525 个 RV8 字和 1515 个 RV9 字不同。
+
+| 微码 | Hardkernel SHA-256 | V2.5.1 SHA-256 |
+| --- | --- | --- |
+| RV8 | `c7cfb42bf27d0b91e7fd205342cdd636d0feb37cd32c57d9bec167f17ac386be` | `422595c45bc6a3dc26f10305a0c4cab3cfbda6a5d18ca72b55cc0827f8853b94` |
+| RV9 | `5a54615cf755724c3450a4ddccebf4f67167d731829b199ff05df4723477eea5` | `411632ec9a7a4bc8bffe87d1d0471eae4d3d1dfc07817ed77bc3a27434fe74e1` |
+
+原件仅在本地归档。以上是主机分包、软件解码与微码身份验证，
+驱动尚未开放 RealVideo。继续跟踪 [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)。
+
+## 1080p 编码连续行拷贝对照
+
+OneCloud S805 / Linux 5.15.79-meson 临时使用编码模块
+`cf392d87ca390c32d663474f9d6c8e1fd0974bc0d05e2303c26bb18a549d5eab`。
+同一模块切换普通 `memcpy` 和分块 NEON 拷贝。运动样片为 1920×1080、
+30 fps、固定 QP 28、GOP 30，NV12 单平面和双平面各跑 60 帧。
+原始 NV12 参考 SHA-256 为
+`f29198b9a1c0bd7e1848f541a413fe2cc4d1b6c5865b8ef839ab5f4faed2c98d`。
+
+首对照普通拷贝与 NEON 的 `copy_ns` 增量分别为单平面
+210.47/308.31 ms、双平面 248.38/251.07 ms，每组 60 帧。
+第五组客户端完整交付 60 帧，SSH 会话在该组写出计数前中断。
+取回的五组码流均通过 PTS、LAST/EOS 和原版 FFmpeg 严格软解
+60/60 帧，最低逐帧 Y/U/V PSNR 为 38.11/46.38/38.41 dB。
+完成计时的组未测得拷贝收益，候选仅用于本次隔离试验。
+
+Tailscale SSH 报告子进程段错误，守护进程日志记录本次会话退出
+码为 1，取回的内核日志未确认故障进程。试验中断后恢复服务成功
+恢复 v0.6.22，启动标识一致，帧池归零，五项 HTTP 检查通过，
+恢复定时器已清理。随后对试验模块、测试客户端、`timeout` 和
+`tailscaled` 的普通读取与 `O_DIRECT` 读取均无字节差异，
+其中前两项同时匹配主机原始 SHA-256。故障时的进程内存与字节
+未取得，原件仅在本地归档。
+见 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) 和
+[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34)。
+
+## GE2D 独立 UV 步长
+
+OneCloud S805 / Linux 5.15.79-meson 使用在役 v0.6.22 GE2D 模块
+`047a270d3575675e23aff9fa2385a25b64c47b556dd6f14b56fc3321d065a2c7`
+复现了 `S_FMT` 返回与请求不同的 NV12M UV 步长。候选模块
+`d171076d45607db16937457b3b37574297a98594c49cc305cd9761f9d59707ab`
+为各平面计算步长和容量，并在无缩放的独立 UV 命令中使用该平面的
+canvas 步长。
+
+源为 384×96，Y/UV 步长为 384/448 字节。MMAP 原尺寸复制的目标
+为 384/512 字节，6/6 幅全可见像素精确匹配。DMA-BUF 裁剪及 3:2
+缩放到 256×64 的目标为 256/320 字节，两组各 6/6。裁剪逐像素精确，
+缩放的移动 UV 条纹通过独立三角滤波参考，单字节误差门槛为 3。
+三组均通过 payload、序号和时间戳检查。主机回归同时覆盖
+YUV420M 的 Cb/Cr 独立容量。本次实机仅检查 NV12M。
+
+试验后恢复 v0.6.22 默认 NEON，帧池归零，启动标识一致，五项 HTTP
+检查通过。原件仅在本地归档。见
+[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
+
+## GE2D 三平面转换与原生色度采样
+
+OneCloud S805 / Linux 5.15.79-meson 将 384×96 YUV420M、YVU420M
+分别转换为 NV12M。源 Y 与两个色度平面的步长为 384/224/256 字节。
+独立步长候选 `d171076d45607db16937457b3b37574297a98594c49cc305cd9761f9d59707ab`
+在 1:1 转换和裁剪的首个 UV 字节均出现差异，两组 3:2 缩放通过。
+寄存器回归复现 1:1 命令仍启用水平和垂直的色度重采样配置。
+
+修复模块 SHA-256 为
+`23b35b3d348a93ba8fe66ccd5f47aa0159c3f132b3ef4f9c686716028f8c5d7c`。
+1:1 平面转半平面沿用独立 Y/UV 命令，UV 使用原生半分辨率网格。
+两种格式各三组，每组 6/6 幅，共 36/36。
+
+- MMAP 原尺寸转换完整匹配可见字节，目标 Y/UV 步长为 384/448。
+- DMA-BUF 裁剪到 256×64，偏移为 (2, 4)，目标步长为 256/320，
+  全可见字节精确匹配。
+- DMA-BUF 缩放到 256×64，目标步长为 256/320，Cb 和 Cr 采用
+  互补移动条纹，均通过独立三角滤波参考的单字节误差门槛 3。
+
+六组的 payload、序号与时间戳均通过。两轮结束后恢复 v0.6.22
+默认 NEON，帧池归零，启动标识一致，五项 HTTP 检查通过。
+原件仅在本地归档。见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
+
+## GE2D 半平面 Cb/Cr 色序转换
+
+OneCloud S805 / Linux 5.15.79-meson 使用不同 Cb 和 Cr 图案测试
+NV12 与 NV21 双向转换。上一轮三平面修复模块
+`23b35b3d348a93ba8fe66ccd5f47aa0159c3f132b3ef4f9c686716028f8c5d7c`
+在两个方向的原尺寸转换、裁剪及单平面到多平面转换均出现首字节
+色度误差，两组 3:2 缩放通过。
+
+修复模块 `6826fea75e00b90319c021b192d81811010a7fee1127b275ae6be96d238b5a87`
+将不同色序的半平面互转加入独立 Y/UV 命令路径。源为 384×96，
+多平面源 Y/UV 步长为 384/448 字节。八组各 6/6 幅，共 48/48。
+
+- NV12M 与 NV21M 双向原尺寸转换，目标步长 384/512，逐像素一致。
+- 两个方向分别裁剪及缩放到 256×64，采用 DMA-BUF 和目标步长
+  256/320。裁剪偏移为 (2, 4)，通过逐像素检查。缩放使用
+  互补 Cb/Cr 条纹，通过独立三角滤波参考的单字节误差门槛 3。
+- NV12 到 NV21M、NV21 到 NV12M 的原尺寸转换，目标步长
+  384/448，逐像素一致。
+
+全部通过 payload、序号和时间戳检查。两轮结束后恢复 v0.6.22
+默认 NEON，帧池归零，启动标识一致，五项 HTTP 检查通过。
+原件仅在本地归档。见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
+
+## GE2D 半平面旋转和翻转
+
+OneCloud S805 / Linux 5.15.79-meson 上，前轮模块
+`6826fea75e00b90319c021b192d81811010a7fee1127b275ae6be96d238b5a87`
+通过 GREY 的 90°、180°、270° 变换。用相同方向参考检查时，
+NV12M 的三个旋转角度和 NV21M 的水平、垂直翻转均出现 UV 字节偏差。
+寄存器回归显示同格式变换走了带色度扩展的单命令路径。
+
+修复模块 `53573726db291cae9c804d491e49a53a4c9f41d4ed54df9b6266642fbd52adf3`
+在各自采样网格上变换 Y 与 UV，两条命令共用一次复位。用 128×96
+源图案复测 10 组，每组 3/3，共 30/30。除上述八组外，还复测了
+DMA-BUF NV12M 到 NV21M 的 90° 加水平翻转，以及反向的 270°
+加垂直翻转。两组均从 (2, 4) 裁剪 96×64 后输出 64×96。
+全部可见字节、payload、序号与时间戳均匹配独立参考。
+
+基线与修复两个有效轮次均恢复 v0.6.22 默认 NEON，帧池归零，
+启动标识一致，五项 HTTP 检查通过。原件仅在本地归档。
+见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
+
+## GE2D STREAMON 拒绝后重试
+
+OneCloud S805 / Linux 5.15.79-meson，源码以 `a2d5a84` 为基线，
+试验模块 SHA-256 为
+`b0766f0a0577bbab35585b2d948c7f4c2886315c1441693fd21482174a10e4de`。
+主机回归在旧回调中检出启动失败后遗留的 M2M 就绪缓冲。修复后，
+混合格式或缩放尺寸校验失败时，将本侧缓冲以 `QUEUED` 归还 vb2。
+
+用 128×96 NV12M 纹理分别测试 MMAP 与 DMA-BUF，并分别让 OUTPUT
+和 CAPTURE 最后启动。每组预排队，启用不兼容的常量混合后，连续两次
+`STREAMON` 均返回 `EINVAL`，`QUERYBUF` 仍报告已排队，未标记完成
+或错误。恢复复制模式后在同一文件描述符重试，无需重新 QBUF。
+四组各 3/3，共 12/12 帧，可见 Y/UV 字节、payload、序号和时间戳均
+通过。试验期间内核日志无新增条目。
+
+试验后恢复 v0.6.22 默认 NEON，启动标识一致，恢复定时器已清理，
+帧池归零，五项 HTTP 均 200。原件仅在本地归档。真实 DMA 停滞后的
+复位与缓冲释放仍待硬件验收。见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
+
+## 解码源尺寸来回切换时复用 CAPTURE
+
+OneCloud S805 / Linux 5.15.79-meson，源码以 `a2d5a84` 为基线。
+用 FFmpeg 的 libx264 生成无 B 帧 H.264 纹理样片，按
+320×240 → 256×144 → 320×240 拼接，每段 8 帧。首段保留
+320×240 的 CAPTURE 布局并设 COMPOSE 为 176×112。两个切换点
+均读完旧段 LAST，保留 OUTPUT 和同一文件描述符，停 CAPTURE
+后重新排入原来的两个 MMAP 缓冲，无需再次调用 S_FMT 或 REQBUFS。
+
+旧解码模块 `210a5a36ee815a905c218ab2056a6a5be42b4c544128cf0180666c5e300ec6d7`
+在第三段重新应用了 176×112。修复模块
+`c88af838c198b181f3cf89db9d44dbde935ff1f777c5b4a0fe3b5722c935d8fe`
+在不同源尺寸的 CAPTURE 容量检查成功后清除过期选区，第三段
+G_FMT 和 COMPOSE 均为 320×240。本源的显式协商和容量拒绝后
+重试由主机回归覆盖。
+
+修复轮 24/24 帧和三段独立硬解参考逐字节一致，含 padding。
+后两段的可见 Y/UV 共 16/16 帧与原版 FFmpeg 软解逐字节一致。
+补测使用相同的尺寸序列与选区，覆盖 H.264 导入 meson-drm DMA-BUF、
+HEVC MMAP 和 HEVC 导入 DMA-BUF。三组各 24/24，前后缓冲复用后
+G_FMT 与 COMPOSE 均报告当前源尺寸。每种编码的两种缓冲方式逐字节
+一致，HEVC 两个原尺寸段各 8/8 与原版 FFmpeg 软解一致。
+
+四组共 96/96 帧，各组的 PTS、两次源切换 LAST 和最终 LAST/EOS
+通过。另用 H.264 将首段的实际缓冲布局设为 256×144。旧模块
+在第三段再次采用该布局。修复模块报告 320×240，并以 `EINVAL`
+拒绝原缓冲。应用保留 OUTPUT 和同一文件描述符，按新尺寸重建
+CAPTURE 后，整轮 24/24 帧与各段参考逐字节一致，PTS 和
+LAST/EOS 通过。
+
+三轮均恢复 v0.6.22 默认 NEON，帧池归零，启动标识一致，
+五项 HTTP 均 200。原件仅在本地归档。真实 DMA 停滞后的恢复
+仍待硬件验收。见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
+
+## WMV3 Annex L 排空后继续解码
+
+OneCloud S805 / Linux 5.15.79-meson，使用正式语法的 WMV3 Main
+样片 320×240（5 帧，含 B 帧）和 640×480（10 帧）。每次以单个
+CAPTURE 缓冲完整排空一段，收到 LAST 和 EOS 后在同一文件描述符
+发出 `V4L2_DEC_CMD_START`，两侧队列保持开启。第二段从同一样片的
+关键帧开始，只提交 Annex L 帧包。v0.6.22 在第二段仍正常退回
+OUTPUT，但两组分别只交付了总计 5/10 和 10/20 帧。
+
+基于 `a2d5a84` 的候选解码模块 SHA-256 为
+`9f97edc46c8c5476895153eddd2206dab7efa8f48de5484487f79db3947f2094`。
+固件重启后，由驱动在首包补发已缓存的序列信息。两组分别交付
+10/10 和 20/20 帧，每段完整缓冲与各自的独立硬解逐字节一致。
+两次空 LAST/EOS 及两段显示顺序 PTS 均通过。640×480 的可见
+Y/U/V 与原版 FFmpeg 软解逐字节一致。320×240 保留基线的像素
+差异，最低 Y/U/V PSNR 为 72.24 / ∞ / 87.95 dB，最大 16×16
+亮度块 MAD 为 0.109。Annex G 的 SA00040 对照 15/15 帧与软解
+逐字节一致。
+
+试验后恢复 v0.6.22 默认 NEON，帧池归零，启动标识一致，五项
+HTTP 均 200。原件仅在本地归档。本轮覆盖关键帧恢复，跨排空边界
+继续使用既有参考帧及早期 WMV3 语法仍待验证。
+见 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)。
+
+### WMV3 跨排空边界的预测帧
+
+在同一 640×480 Main 样片（1 帧 I、9 帧 P）的第 5 帧后排空，
+收到 LAST/EOS 后发出 START。第 6 帧为依赖前段图像的 P 帧。
+保持同一文件描述符和 CAPTURE 缓冲。连续解码的 10 帧可见
+Y/U/V 与原版 FFmpeg 软解逐字节一致。以下各轮均交付 10/10 帧，
+PTS 与连续解码一致，第 1 至 5 帧也逐字节一致。
+
+| START / drain 路径 | 第 6 至 10 帧中有差异的帧数 | 最大 16×16 亮度块 MAD |
+| --- | ---: | ---: |
+| 重启固件并补发序列信息 | 5/5 | 136.684 |
+| 保留固件状态，仍送 EOS 码，两轮 | 各 3/5 | 0.992、1.961 |
+| 保留固件状态并省略 EOS 码 | 3/5 | 1.961 |
+
+两轮保留固件状态使用同一模块（SHA-256
+`069cd1e144793c8ad410583862d2eba1485d6ca4dcc349c3936100bb5321567e`），
+但有差异的字节数发生变化。省略 EOS 码的模块 SHA-256 为
+`082ab24b7ecbc289f75f37d12a5d64d9931e939250f3b20ce40fdda94aa6e14f`。
+两种试验仍有像素偏差，跨排空的参考帧保留尚未通过验收。
+两轮均恢复 v0.6.22 默认 NEON，帧池归零，五项 HTTP 均 200。
+原件仅在本地归档。
+
+### WMV3 跨排空恢复修复验收
+
+S805 / Linux 5.15.79-meson，候选以 `a2d5a84` 为基线。解码模块
+SHA-256 为 `bee297a2a55324e7f9e55d26cf95f953f5deef66ccec356483610c5a67181ad9`。
+固件在 START 后补报已经从 LMEM 交付的旧尾图。日志确认旧完成
+曾被匹配到新输入的时间戳，重复回收同槽也会产生像素差异。
+Annex L 继续解码保留固件状态和回收邮箱，按槽位及输入偏移过滤
+已交付的完成事件。允许 B 帧的序列还根据固件帧类型匹配输入，
+避免偏移略早于包起点时交换 B 帧与参考帧的 PTS。
+
+同一文件描述符和单个 CAPTURE 缓冲下，640×480 Main 在第 5、6
+帧后分别排空再继续，每组 10/10。320×240 含 B 帧的 Main 在
+第 3 个编码包后排空再继续，交付 5/5。三组完整 NV12 均与相同
+样片的连续硬解逐字节一致，显示顺序 PTS 和两次 LAST/EOS 通过。
+沿用前次从关键帧恢复的测试，两条样片分别交付 10/10、20/20，
+像素和 PTS 与独立硬解匹配。Annex G SA00040 交付 15/15，
+输出散列匹配此前逐像素软解验收。
+
+试验后恢复 v0.6.22 默认 NEON，帧池归零，启动标识一致，
+五项 HTTP 均 200。原始记录保存在本地归档。早期 WMV3 语法兼容
+仍由 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17) 跟踪。
