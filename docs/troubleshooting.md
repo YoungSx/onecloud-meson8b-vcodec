@@ -95,3 +95,10 @@ python3 scripts/compare-file-reads.py /path/to/affected-file \
 标为失败并保留已经采到的差异页。文件字节只保存在独占创建的私有报告中。
 `different_page_count` 包含设备读取之间或与参考文件不同的所有页。
 报告最多保存前 256 个差异页的原始字节，整文件散列和差异计数仍会完成。
+
+瞬时差异可能在单次读取中不存在。用 `--repeat` 连续采样（默认间隔 5 秒，
+`--interval` 调整），任一采样不一致即停止并保留该次报告；`samples_run`
+为实际采样数，`window_started_utc`/`window_started_monotonic` 与
+`finished_*` 标出观测窗口。全部采样通过只表示该窗口内未复现，不反证
+历史差异。两次采样之间源文件或独立参考的元数据变化会标为失败，并记录各自
+上一次采样的文件身份。后续样本读取失败时仍保留窗口时间和实际采样次数。

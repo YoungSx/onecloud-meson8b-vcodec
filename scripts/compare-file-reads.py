@@ -2,19 +2,21 @@
 """Compare buffered and O_DIRECT reads without invalidating or changing the file.
 
 Use a new private report in a diagnostic directory. Differing pages retain the
-byte sequences, including an optional reference. Changing files and unsupported
-direct I/O are failures.
+byte sequences, including an optional reference. Changing files, including
+between repeated samples, and unsupported direct I/O are failures.
 """
 import argparse
 import base64
 from contextlib import nullcontext
 import hashlib
 import json
+import math
 import mmap
 import os
 from pathlib import Path
 import re
 import stat
+import time
 
 ALIGNMENT = 4096
 CHUNK = 1024 * 1024
@@ -130,13 +132,72 @@ def compare(path, expected=None, reference=None):
     return result
 
 
+def sample(path, expected=None, reference=None):
+    """Run one comparison and bind it to a UTC and monotonic read window."""
+    started = time.monotonic()
+    started_utc = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    try:
+        result = compare(path, expected, reference)
+    except (OSError, ValueError) as error:
+        result = {'path': str(path), 'status': 'failed', 'error': str(error)}
+        if isinstance(error, OSError):
+            result['error_errno'] = error.errno
+    result.update(started_utc=started_utc, started_monotonic=started,
+                  finished_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                  finished_monotonic=time.monotonic())
+    return result
+
+
+def window(path, expected=None, reference=None, repeat=1, interval=0.0):
+    """Sample until a divergence or the bound; keep the first differing sample.
+
+    A transient fault may not be present in a single sample, so the report
+    records both the observation window and how many samples agreed.
+    """
+    previous = window_start = result = None
+    for index in range(repeat):
+        if index and interval:
+            try:
+                time.sleep(interval)
+            except OverflowError as error:
+                result.update(status='failed', error=str(error))
+                return result
+        result = sample(path, expected, reference)
+        result['samples_run'] = index + 1
+        window_start = window_start or (result['started_utc'], result['started_monotonic'])
+        result.update(window_started_utc=window_start[0],
+                      window_started_monotonic=window_start[1])
+        if previous is not None:
+            for kind, current, preceding, prefix in (
+                    ('input', 'identity_before', 'identity_after', ''),
+                    ('reference', 'reference_identity_before', 'reference_identity_before', 'reference_')):
+                prior = previous.get(preceding)
+                if current in result and result[current] != prior:
+                    result[prefix + 'identity_previous_sample'] = prior
+                    result[prefix + 'changed_between_samples'] = True
+                    result['status'] = 'failed'
+                    result.setdefault('error', kind + ' changed between samples')
+        previous = result
+        if result['status'] != 'passed':
+            return result
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('file', type=Path)
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--expected-sha256')
     parser.add_argument('--reference', type=Path, help='independent same-size reference file')
+    parser.add_argument('--repeat', type=int, default=1,
+                        help='consecutive samples, stopping at the first divergence')
+    parser.add_argument('--interval', type=float, default=5.0,
+                        help='seconds between samples when --repeat is greater than 1')
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error('--repeat must be positive')
+    if not math.isfinite(args.interval) or args.interval < 0:
+        parser.error('--interval must be a finite nonnegative number')
     if args.expected_sha256 and not re.fullmatch('[0-9a-f]{64}', args.expected_sha256):
         parser.error('expected SHA256 must be 64 lowercase hexadecimal characters')
     if not args.file.is_file():
@@ -147,12 +208,8 @@ def main():
     except OSError as error:
         parser.error(str(error))
     with os.fdopen(fd, 'w') as report:
-        try:
-            result = compare(args.file, args.expected_sha256, args.reference)
-        except (OSError, ValueError) as error:
-            result = {'path': str(args.file), 'status': 'failed', 'error': str(error)}
-            if isinstance(error, OSError):
-                result['error_errno'] = error.errno
+        result = window(args.file, args.expected_sha256, args.reference,
+                        args.repeat, args.interval)
         json.dump(result, report, indent=2)
         report.write('\n')
         report.flush()
