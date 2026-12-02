@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Standard V4L2 copy/crop/content test for GREY, NV12 and NV12M.
- * GE2D_CHROMA_PATTERN=1 checks exact moving UV stripes during 3:2 scaling. */
+/* Standard V4L2 copy/crop/content test for GREY and 4:2:0 formats.
+ * GE2D_CHROMA_PATTERN=1 checks exact moving UV stripes during 3:2 scaling.
+ * GE2D_SRC_UV_STRIDE / GE2D_DST_UV_STRIDE request exact chroma strides.
+ * GE2D_SRC_PLANE2_STRIDE sets the third stride for planar input.
+ * GE2D_DST_FORMAT selects the semiplanar destination format.
+ * GE2D_ROTATE, GE2D_HFLIP and GE2D_VFLIP check exact transforms at 1:1. */
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/videodev2.h>
@@ -16,14 +20,15 @@
 typedef uint32_t u32;
 
 static int chroma_pattern;
+static u32 rotation, hflip, vflip;
 
 struct mapped {
-	void *data[2];
-	size_t size[2];
+	void *data[3];
+	size_t size[3];
 	u32 nplanes;
 	enum v4l2_buf_type type;
 	enum v4l2_memory memory;
-	int dma_fd[2];
+	int dma_fd[3];
 };
 
 static void checked(int result, const char *operation)
@@ -48,12 +53,37 @@ static unsigned int number(const char *text, unsigned int limit)
 	return value;
 }
 
+static u32 env_number(const char *name, u32 limit)
+{
+	const char *value = getenv(name);
+
+	return value ? number(value, limit) : 0;
+}
+
+static void set_transform(int fd)
+{
+	struct v4l2_control ctrl;
+
+	if (rotation) {
+		ctrl = (struct v4l2_control){ .id = V4L2_CID_ROTATE, .value = rotation };
+		checked(ioctl(fd, VIDIOC_S_CTRL, &ctrl), "S_CTRL ROTATE");
+	}
+	if (hflip) {
+		ctrl = (struct v4l2_control){ .id = V4L2_CID_HFLIP, .value = hflip };
+		checked(ioctl(fd, VIDIOC_S_CTRL, &ctrl), "S_CTRL HFLIP");
+	}
+	if (vflip) {
+		ctrl = (struct v4l2_control){ .id = V4L2_CID_VFLIP, .value = vflip };
+		checked(ioctl(fd, VIDIOC_S_CTRL, &ctrl), "S_CTRL VFLIP");
+	}
+}
+
 static struct mapped allocate(int fd, enum v4l2_buf_type type, u32 nplanes)
 {
 	struct v4l2_requestbuffers request = {
 		.count = 1, .type = type, .memory = V4L2_MEMORY_MMAP,
 	};
-	struct v4l2_plane planes[2] = {};
+	struct v4l2_plane planes[3] = {};
 	struct v4l2_buffer buffer = {
 		.type = type, .memory = V4L2_MEMORY_MMAP,
 		.length = nplanes, .m.planes = planes,
@@ -113,7 +143,7 @@ static void cpu_access(struct mapped *mapping, uint64_t flags)
 static void queue(int fd, struct mapped *mapping,
 		  const struct v4l2_pix_format_mplane *format, unsigned int frame)
 {
-	struct v4l2_plane planes[2] = {};
+	struct v4l2_plane planes[3] = {};
 	struct v4l2_buffer buffer = {
 		.type = mapping->type, .memory = mapping->memory,
 		.length = mapping->nplanes, .m.planes = planes, .field = V4L2_FIELD_NONE,
@@ -134,7 +164,7 @@ static void queue(int fd, struct mapped *mapping,
 static void dequeue(int fd, struct mapped *mapping,
 		    const struct v4l2_pix_format_mplane *format, unsigned int frame)
 {
-	struct v4l2_plane planes[2] = {};
+	struct v4l2_plane planes[3] = {};
 	struct v4l2_buffer buffer = {
 		.type = mapping->type, .memory = mapping->memory,
 		.length = mapping->nplanes, .m.planes = planes,
@@ -169,33 +199,81 @@ static unsigned char *plane_data(struct mapped *mapping,
 
 static unsigned char pixel(u32 x, u32 y, u32 plane, u32 frame, int scale)
 {
-	if (chroma_pattern && plane)
-		return ((x / 2 / 16) & 1) ? 220 - frame : 32 + frame;
+	if (chroma_pattern && plane) {
+		unsigned char stripe = ((x / 2 / 16) & 1) ? 220 - frame : 32 + frame;
+
+		return x & 1 ? 255 - stripe : stripe;
+	}
 	if (scale)
 		return plane ? ((x & 1) ? 183 + frame : 53 + frame) : 57 + frame;
 	return (x * 37 + y * 13 + plane * 107 + frame * 71) & 255;
 }
 
+static int planar(u32 fourcc)
+{
+	return fourcc == V4L2_PIX_FMT_YUV420M || fourcc == V4L2_PIX_FMT_YVU420M;
+}
+
+static int vu_order(u32 fourcc)
+{
+	return fourcc == V4L2_PIX_FMT_NV21 || fourcc == V4L2_PIX_FMT_NV21M ||
+	       fourcc == V4L2_PIX_FMT_YVU420M;
+}
+
+static u32 parse_fourcc(const char *name)
+{
+	if (!strcmp(name, "GREY"))
+		return V4L2_PIX_FMT_GREY;
+	if (!strcmp(name, "NV12"))
+		return V4L2_PIX_FMT_NV12;
+	if (!strcmp(name, "NV12M"))
+		return V4L2_PIX_FMT_NV12M;
+	if (!strcmp(name, "NV21"))
+		return V4L2_PIX_FMT_NV21;
+	if (!strcmp(name, "NV21M"))
+		return V4L2_PIX_FMT_NV21M;
+	if (!strcmp(name, "YUV420M"))
+		return V4L2_PIX_FMT_YUV420M;
+	if (!strcmp(name, "YVU420M"))
+		return V4L2_PIX_FMT_YVU420M;
+	fprintf(stderr, "unsupported format: %s\n", name);
+	exit(2);
+}
+
+static u32 plane_count(u32 fourcc)
+{
+	return planar(fourcc) ? 3 : (fourcc == V4L2_PIX_FMT_NV12M ||
+				     fourcc == V4L2_PIX_FMT_NV21M) ? 2 : 1;
+}
+
 static void fill_frame(struct mapped *mapping, const struct v4l2_pix_format_mplane *format,
 		       u32 frame, int scale)
 {
-	u32 planes = format->pixelformat == V4L2_PIX_FMT_GREY ? 1 : 2;
-	u32 plane, x, y, stride = format->plane_fmt[0].bytesperline;
+	int planar_input = planar(format->pixelformat);
+	u32 planes = planar_input ? 3 : format->pixelformat == V4L2_PIX_FMT_GREY ? 1 : 2;
+	u32 plane, x, y;
 
 	for (plane = 0; plane < mapping->nplanes; plane++)
 		memset(mapping->data[plane], 0, mapping->size[plane]);
 	for (plane = 0; plane < planes; plane++) {
 		unsigned char *data = plane_data(mapping, format, plane);
 		u32 rows = plane ? format->height / 2 : format->height;
+		u32 stride = format->plane_fmt[format->num_planes == 1 ? 0 : plane].bytesperline;
+		int separate_chroma = plane && planar_input;
+		u32 columns = separate_chroma ? format->width / 2 : format->width;
+		u32 swap = plane && vu_order(format->pixelformat);
 
 		for (y = 0; y < rows; y++)
-			for (x = 0; x < format->width; x++)
-				data[y * stride + x] = pixel(x, y, plane, frame, scale);
+			for (x = 0; x < columns; x++)
+				data[y * stride + x] = pixel(
+					(separate_chroma ? 2 * x + plane - 1 : x) ^ swap,
+					y, plane != 0, frame, scale);
 	}
 }
 
 /* Independent triangle reconstruction on source chroma sample centers. */
-static unsigned int chroma_reference(u32 x, u32 input_width, u32 output_width, u32 frame)
+static unsigned int chroma_reference(u32 x, u32 input_width, u32 output_width,
+				     u32 component, u32 frame)
 {
 	double ratio = (double)input_width / output_width;
 	double position = (x + 0.5) * ratio - 0.5;
@@ -210,34 +288,72 @@ static unsigned int chroma_reference(u32 x, u32 input_width, u32 output_width, u
 		if (distance < 0)
 			distance = -distance;
 		weight = ratio > distance ? ratio - distance : 0;
-		weighted += weight * pixel(sample * 2, 0, 1, frame, 1);
+		weighted += weight * pixel(sample * 2 + component, 0, 1, frame, 1);
 		total += weight;
 	}
 	return weighted / total + 0.5;
+}
+
+static void source_position(u32 x, u32 y, u32 width, u32 height, u32 *sx, u32 *sy)
+{
+	int quarter_turn = rotation == 90 || rotation == 270;
+
+	if (hflip)
+		x = (quarter_turn ? height : width) - 1 - x;
+	if (vflip)
+		y = (quarter_turn ? width : height) - 1 - y;
+	switch (rotation) {
+	case 90:
+		*sx = y;
+		*sy = height - 1 - x;
+		break;
+	case 180:
+		*sx = width - 1 - x;
+		*sy = height - 1 - y;
+		break;
+	case 270:
+		*sx = width - 1 - y;
+		*sy = x;
+		break;
+	default:
+		*sx = x;
+		*sy = y;
+		break;
+	}
 }
 
 static int check_frame(struct mapped *mapping, const struct v4l2_pix_format_mplane *format,
 		       const struct v4l2_rect *crop, u32 frame, int scale)
 {
 	u32 planes = format->pixelformat == V4L2_PIX_FMT_GREY ? 1 : 2;
-	u32 plane, x, y, stride = format->plane_fmt[0].bytesperline;
+	u32 plane, x, y;
 
 	for (plane = 0; plane < planes; plane++) {
 		const unsigned char *data = plane_data(mapping, format, plane);
 		u32 rows = plane ? format->height / 2 : format->height;
 		u32 top = plane ? crop->top / 2 : crop->top;
+		u32 stride = format->plane_fmt[format->num_planes == 1 ? 0 : plane].bytesperline;
+		u32 swap = plane && vu_order(format->pixelformat);
 
 		for (y = 0; y < rows; y++)
 			for (x = 0; x < format->width; x++) {
-				u32 expected = pixel(x + crop->left, y + top, plane, frame, scale);
+				u32 sx = x, sy = y, expected;
 
+				if (rotation || hflip || vflip) {
+					source_position(x >> !!plane, y, crop->width >> !!plane,
+							crop->height >> !!plane, &sx, &sy);
+					if (plane)
+						sx = 2 * sx + (x & 1);
+				}
+				expected = pixel((sx ^ swap) + crop->left, sy + top,
+						 plane, frame, scale);
 				if (chroma_pattern && plane)
 					expected = chroma_reference(x / 2, crop->width / 2,
-							    format->width / 2, frame);
+							    format->width / 2, (x ^ swap) & 1, frame);
 				if (abs((int)data[y * stride + x] - (int)expected) >
 				    (chroma_pattern ? 3 : 0)) {
-					fprintf(stderr, "frame %u plane %u byte (%u,%u) mismatch\n",
-						frame, plane, x, y);
+					fprintf(stderr, "frame %u plane %u byte (%u,%u): got %u, expected %u\n",
+						frame, plane, x, y, data[y * stride + x], expected);
 					return 1;
 				}
 			}
@@ -255,49 +371,76 @@ int main(int argc, char **argv)
 		.type = out, .target = V4L2_SEL_TGT_CROP,
 	};
 	struct mapped src, dst;
-	u32 width, height, out_width, out_height, frames, fourcc = V4L2_PIX_FMT_GREY;
+	u32 width, height, out_width, out_height, frames, out_fourcc;
+	u32 fourcc = V4L2_PIX_FMT_GREY, src_planes, dst_planes;
+	const char *dst_format_arg = getenv("GE2D_DST_FORMAT");
+	u32 src_uv_stride = env_number("GE2D_SRC_UV_STRIDE", 8192);
+	u32 src_plane2_stride = env_number("GE2D_SRC_PLANE2_STRIDE", 8192);
+	u32 dst_uv_stride = env_number("GE2D_DST_UV_STRIDE", 8192);
 	u32 i;
-	int scale, fd, exporter = -1;
+	int scale, quarter_turn, fd, exporter = -1;
 
 	if (argc != 5 && argc != 7 && argc != 8 && argc != 12) {
 		fprintf(stderr, "usage: %s DEVICE WIDTH HEIGHT FRAMES [OUT_WIDTH OUT_HEIGHT "
-			"[GREY|NV12|NV12M [LEFT TOP CROP_WIDTH CROP_HEIGHT]]]\n", argv[0]);
+			"[GREY|NV12|NV12M|NV21|NV21M|YUV420M|YVU420M "
+			"[LEFT TOP CROP_WIDTH CROP_HEIGHT]]]\n", argv[0]);
 		return 2;
 	}
 	width = number(argv[2], 1920);
 	height = number(argv[3], 1088);
 	frames = number(argv[4], 1000);
-	out_width = argc >= 7 ? number(argv[5], 1920) : width;
-	out_height = argc >= 7 ? number(argv[6], 1088) : height;
-	if (argc >= 8) {
-		if (!strcmp(argv[7], "NV12"))
-			fourcc = V4L2_PIX_FMT_NV12;
-		else if (!strcmp(argv[7], "NV12M"))
-			fourcc = V4L2_PIX_FMT_NV12M;
-		else if (strcmp(argv[7], "GREY"))
-			return 2;
+	rotation = env_number("GE2D_ROTATE", 270);
+	hflip = env_number("GE2D_HFLIP", 1);
+	vflip = env_number("GE2D_VFLIP", 1);
+	if (rotation % 90) {
+		fprintf(stderr, "rotation must be a multiple of 90\n");
+		return 2;
 	}
+	quarter_turn = rotation == 90 || rotation == 270;
+	out_width = argc >= 7 ? number(argv[5], 1920) : quarter_turn ? height : width;
+	out_height = argc >= 7 ? number(argv[6], 1088) : quarter_turn ? width : height;
+	if (argc >= 8)
+		fourcc = parse_fourcc(argv[7]);
+	out_fourcc = planar(fourcc) ? V4L2_PIX_FMT_NV12M : fourcc;
+	if (dst_format_arg)
+		out_fourcc = parse_fourcc(dst_format_arg);
+	dst_planes = plane_count(out_fourcc);
+	src_planes = plane_count(fourcc);
 	if (!width || !height || !out_width || !out_height || !frames ||
+	    planar(out_fourcc) ||
+	    ((fourcc == V4L2_PIX_FMT_GREY) != (out_fourcc == V4L2_PIX_FMT_GREY)) ||
 	    (fourcc == V4L2_PIX_FMT_GREY && (width % 32 || out_width % 32)) ||
-	    (fourcc != V4L2_PIX_FMT_GREY && ((width | height | out_width | out_height) & 1))) {
+	    (fourcc != V4L2_PIX_FMT_GREY && ((width | height | out_width | out_height) & 1)) ||
+	    (src_planes == 1 && src_uv_stride) || (dst_planes == 1 && dst_uv_stride) ||
+	    (src_planes != 3 && src_plane2_stride)) {
 		fprintf(stderr, "invalid plane geometry\n");
 		return 2;
 	}
 	fd = open(argv[1], O_RDWR | O_NONBLOCK);
 	checked(fd, "open");
+	set_transform(fd);
 	format.fmt.pix_mp.width = width;
 	format.fmt.pix_mp.height = height;
 	format.fmt.pix_mp.pixelformat = fourcc;
+	format.fmt.pix_mp.plane_fmt[1].bytesperline = src_uv_stride;
+	format.fmt.pix_mp.plane_fmt[2].bytesperline = src_plane2_stride;
 	checked(ioctl(fd, VIDIOC_S_FMT, &format), "S_FMT OUTPUT");
 	input = format.fmt.pix_mp;
 	format.type = cap;
 	format.fmt.pix_mp.width = out_width;
 	format.fmt.pix_mp.height = out_height;
+	format.fmt.pix_mp.pixelformat = out_fourcc;
 	format.fmt.pix_mp.plane_fmt[0].bytesperline = 0;
+	format.fmt.pix_mp.plane_fmt[1].bytesperline = dst_uv_stride;
+	format.fmt.pix_mp.plane_fmt[2].bytesperline = 0;
 	checked(ioctl(fd, VIDIOC_S_FMT, &format), "S_FMT CAPTURE");
 	output = format.fmt.pix_mp;
 	if (input.width != width || input.height != height || input.pixelformat != fourcc ||
-	    output.width != out_width || output.height != out_height || output.pixelformat != fourcc) {
+	    output.width != out_width || output.height != out_height || output.pixelformat != out_fourcc ||
+	    input.num_planes != src_planes || output.num_planes != dst_planes ||
+	    (src_uv_stride && input.plane_fmt[1].bytesperline != src_uv_stride) ||
+	    (src_plane2_stride && input.plane_fmt[2].bytesperline != src_plane2_stride) ||
+	    (dst_uv_stride && output.plane_fmt[1].bytesperline != dst_uv_stride)) {
 		fprintf(stderr, "unexpected negotiated layout\n");
 		return 1;
 	}
@@ -310,7 +453,12 @@ int main(int argc, char **argv)
 		selection.r.height = number(argv[11], height);
 		checked(ioctl(fd, VIDIOC_S_SELECTION, &selection), "S_SELECTION");
 	}
-	scale = output.width != selection.r.width || output.height != selection.r.height;
+	scale = output.width != (quarter_turn ? selection.r.height : selection.r.width) ||
+		output.height != (quarter_turn ? selection.r.width : selection.r.height);
+	if (scale && (rotation || hflip || vflip)) {
+		fprintf(stderr, "transform reference requires unscaled output\n");
+		return 2;
+	}
 	chroma_pattern = getenv("GE2D_CHROMA_PATTERN") != NULL;
 	if (chroma_pattern && (!scale || fourcc == V4L2_PIX_FMT_GREY ||
 	    selection.r.left || selection.r.top || selection.r.width != width ||
@@ -321,6 +469,7 @@ int main(int argc, char **argv)
 	if (getenv("GE2D_DMABUF")) {
 		exporter = open(argv[1], O_RDWR | O_NONBLOCK);
 		checked(exporter, "exporter open");
+		set_transform(exporter);
 		format.type = out;
 		format.fmt.pix_mp = input;
 		checked(ioctl(exporter, VIDIOC_S_FMT, &format), "exporter S_FMT OUTPUT");

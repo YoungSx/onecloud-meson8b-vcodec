@@ -82,13 +82,28 @@ int main(void) {
     c.peak_bitrate=2000000;c.cpb_size=512;
     assert(venc_pick_picture(&c,false));
     assert(c.limit.terminal); /* Controls cannot revive a failed queue. */
-    assert(venc_pick_picture(&c,true) && !c.limit.terminal);
+    assert(venc_pick_picture(&c,true) && c.limit.terminal);
     memset(&c.recovery, 0, sizeof(c.recovery));
     memset(&c.limit, 0, sizeof(c.limit));
     memset(&c.rc_measure, 0, sizeof(c.rc_measure));
     c.rc_restart = true;
     c.i_qp = 36; c.p_qp = 26; c.rc_config.qp_min = 0; c.rc_config.qp_max = 51;
-    c.peak_bitrate = 0; c.cpb_size = 0;
+    c.rc_config.bitrate = c.peak_bitrate = 1000; c.cpb_size = 4;
+    /* Exhaust the initial burst, then simulate an encode failure and hardware rebuild. */
+    assert(venc_pick_picture(&c, true));
+    assert(!venc_account_picture(&c, true, 4096, 0));
+    assert(!c.limit.credit_bits);
+    assert(!venc_pick_picture(&c, false));
+    assert(venc_account_picture(&c, false, 0, -ETIMEDOUT) == -ETIMEDOUT);
+    assert(venc_pick_picture(&c, true));
+    assert(c.limit.credit_bits == 67 && c.limit.remainder == 0);
+    assert(venc_account_picture(&c, true, 9, 0) == -EOVERFLOW);
+
+    /* STREAMOFF clears the envelope before the next session. */
+    memset(&c.limit, 0, sizeof(c.limit));
+    assert(venc_pick_picture(&c, true));
+    assert(!c.limit.terminal && c.limit.credit_bits == 4096 * 8);
+    c.rc_config.bitrate = 2000000; c.peak_bitrate = 0; c.cpb_size = 0;
     assert(venc_pick_picture(&c, true));
     assert(c.quant == 36);
     assert(!venc_account_picture(&c, true, 10000, 0) && !c.rc_measure.saturated_frames);

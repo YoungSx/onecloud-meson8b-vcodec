@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class Wmv3InputTests(unittest.TestCase):
     def test_sequence_state_payload_and_picture_lifetime(self):
         source = (ROOT / 'vdec/codec_vc1.c').read_text()
-        body = source[source.index('struct vc1_frame {'):source.index('/* End of sequence')]
+        body = source[source.index('#define VC1_NUM_BUFFERS'):source.index('/* End of sequence')]
         capture = (ROOT / 'vdec/meson8b-capture.c').read_text()
         release = capture[capture.index('void amvdec_picture_free_repeats('):
                           capture.index('static void amvdec_pool_forget_pictures(')]

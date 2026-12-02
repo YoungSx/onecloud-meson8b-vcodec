@@ -74,10 +74,14 @@
 #define GEN_CTRL3 0x120
 #define SOFT_RESET BIT(31)
 #define COMMAND_DONE_IRQ BIT(25)
-#define COMMAND_TIMEOUT_US 100000
+#define COMMAND_TIMEOUT_US 100000U
 /* Include buffered/pipeline commands and outstanding destination writes. */
 #define BUSY_MASK (BIT(0) | BIT(1) | BIT(2) | BIT(4) | GENMASK(28, 17))
 #define V4L2_CID_MESON8B_GE2D_BLEND (V4L2_CID_USER_BASE + 0x10)
+
+static unsigned int command_timeout_us = COMMAND_TIMEOUT_US;
+module_param(command_timeout_us, uint, 0644);
+MODULE_PARM_DESC(command_timeout_us, "GE2D command timeout (1-100000 us)");
 
 struct ge2d_ctx;
 
@@ -128,7 +132,7 @@ static irqreturn_t ge2d_irq(int irq, void *data)
 
 static int ge2d_wait_command(struct meson8b_ge2d *core)
 {
-	s64 remaining = COMMAND_TIMEOUT_US;
+	s64 remaining = clamp(READ_ONCE(command_timeout_us), 1U, COMMAND_TIMEOUT_US);
 	u32 status;
 
 	if (core->irq_enabled) {
@@ -167,6 +171,7 @@ static int ge2d_stop_on_error(struct meson8b_ge2d *core, int error)
 	int ret;
 
 	WRITE_ONCE(core->offline, true);
+	dev_err(core->dev, "GE2D command failed: %d\n", error);
 	ret = reset_control_assert(core->reset);
 	if (ret)
 		dev_err(core->dev, "could not hold GE2D in reset: %d\n", ret);
@@ -566,7 +571,7 @@ static int ge2d_blit_one(struct meson8b_ge2d *core,
 	return ge2d_blit_one_cmd(core, src, dst, crop, true, GE2D_PASS_ALL);
 }
 
-/* Bypass chroma interpolation when only copying or cropping identical NV12/NV21 bytes. */
+/* Keep native chroma sampling when converting or scaling 4:2:0. */
 static int ge2d_blit(struct meson8b_ge2d *core,
 		     const struct meson8b_ge2d_image *src,
 		     const struct meson8b_ge2d_image *dst,
@@ -584,7 +589,8 @@ static int ge2d_blit(struct meson8b_ge2d *core,
 	if (meson8b_ge2d_format_is_420(src_fmt) &&
 	    meson8b_ge2d_format_is_semiplanar(dst_fmt) &&
 	    crop->blend == MESON8B_GE2D_BLEND_COPY &&
-	    (crop->width != scale_w || crop->height != scale_h)) {
+	    (src_fmt != dst_fmt || crop->rotate || crop->hflip || crop->vflip ||
+	     crop->width != scale_w || crop->height != scale_h)) {
 		int ret;
 
 		ret = ge2d_blit_one_cmd(core, src, dst, crop, true, GE2D_PASS_LUMA);
@@ -594,7 +600,6 @@ static int ge2d_blit(struct meson8b_ge2d *core,
 	}
 	if (!meson8b_ge2d_format_is_semiplanar(src_fmt) || src_fmt != dst_fmt ||
 	    crop->blend != MESON8B_GE2D_BLEND_COPY ||
-	    crop->rotate || crop->hflip || crop->vflip ||
 	    crop->width != dst->width || crop->height != dst->height) {
 		if (crop->blend == MESON8B_GE2D_BLEND_OVER &&
 		    (crop->rotate == 90 || crop->rotate == 270)) {
@@ -670,6 +675,8 @@ static int ge2d_blit(struct meson8b_ge2d *core,
 		output.format = MESON8B_GE2D_FMT_GREY;
 		input.address[0] = src->address[plane];
 		output.address[0] = dst->address[plane];
+		input.plane_stride[0] = meson8b_ge2d_plane_stride(src, plane);
+		output.plane_stride[0] = meson8b_ge2d_plane_stride(dst, plane);
 		if (plane) {
 			input.height /= 2;
 			output.height /= 2;
@@ -1034,6 +1041,21 @@ static void ge2d_queue(struct vb2_buffer *buffer)
 	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, to_vb2_v4l2_buffer(buffer));
 }
 
+static void ge2d_return_buffers(struct vb2_queue *queue, enum vb2_buffer_state state)
+{
+	struct ge2d_ctx *ctx = vb2_get_drv_priv(queue);
+	struct vb2_v4l2_buffer *buffer;
+
+	for (;;) {
+		buffer = V4L2_TYPE_IS_OUTPUT(queue->type) ?
+			v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx) :
+			v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
+		if (!buffer)
+			break;
+		v4l2_m2m_buf_done(buffer, state);
+	}
+}
+
 static int ge2d_start(struct vb2_queue *queue, unsigned int count)
 {
 	struct ge2d_ctx *ctx = vb2_get_drv_priv(queue);
@@ -1043,32 +1065,28 @@ static int ge2d_start(struct vb2_queue *queue, unsigned int count)
 
 	if (ctx->crop.blend != MESON8B_GE2D_BLEND_COPY &&
 	    (!out || !meson8b_ge2d_format_is_rgb(out->fmt)))
-		return -EINVAL;
+		goto invalid;
 	meson8b_ge2d_target_size(ctx->crop.rotate, ctx->output.width,
 				 ctx->output.height, &scale_w, &scale_h);
 	if (meson8b_ge2d_phase(ctx->crop.width, scale_w, &step, &pre) ||
 	    meson8b_ge2d_phase(ctx->crop.height, scale_h, &step, &pre))
-		return -EINVAL;
+		goto invalid;
 	if (V4L2_TYPE_IS_CAPTURE(queue->type))
 		ctx->sequence = 0;
 	return 0;
+
+invalid:
+	ge2d_return_buffers(queue, VB2_BUF_STATE_QUEUED);
+	return -EINVAL;
 }
 
 static void ge2d_stop(struct vb2_queue *queue)
 {
 	struct ge2d_ctx *ctx = vb2_get_drv_priv(queue);
-	struct vb2_v4l2_buffer *buffer;
 
 	/* Finish a running DMA before vb2 can release its source or destination. */
 	flush_work(&ctx->core->work);
-	for (;;) {
-		buffer = V4L2_TYPE_IS_OUTPUT(queue->type) ?
-			v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx) :
-			v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
-		if (!buffer)
-			break;
-		v4l2_m2m_buf_done(buffer, VB2_BUF_STATE_ERROR);
-	}
+	ge2d_return_buffers(queue, VB2_BUF_STATE_ERROR);
 }
 
 static const struct vb2_ops ge2d_queue_ops = {
@@ -1137,8 +1155,11 @@ static int ge2d_try_fmt(struct file *file, void *priv, struct v4l2_format *forma
 	struct v4l2_pix_format_mplane *pix = &format->fmt.pix_mp;
 	bool capture = V4L2_TYPE_IS_CAPTURE(format->type);
 	const struct ge2d_v4l2_fmt *entry = ge2d_find_v4l2_fmt(pix->pixelformat);
-	u32 width, height, stride, bpp, align, y_size;
-	u32 requested_stride = pix->plane_fmt[0].bytesperline;
+	u32 width, height, stride, bpp, align, y_size, i;
+	u32 requested_stride[] = {
+		pix->plane_fmt[0].bytesperline, pix->plane_fmt[1].bytesperline,
+		pix->plane_fmt[2].bytesperline,
+	};
 	u32 colorspace = pix->colorspace, encoding = pix->ycbcr_enc;
 	u32 quantization = pix->quantization, transfer = pix->xfer_func;
 
@@ -1157,7 +1178,7 @@ static int ge2d_try_fmt(struct file *file, void *priv, struct v4l2_format *forma
 	bpp = meson8b_ge2d_format_bpp(entry->fmt);
 	align = meson8b_ge2d_format_is_planar3(entry->fmt) ? 64u : 32u;
 	stride = ALIGN(width * bpp, align);
-	stride = ALIGN(clamp_t(u32, requested_stride, stride, 8192), align);
+	stride = ALIGN(clamp_t(u32, requested_stride[0], stride, 8192), align);
 	y_size = stride * height;
 	memset(pix, 0, sizeof(*pix));
 	pix->width = width;
@@ -1173,16 +1194,17 @@ static int ge2d_try_fmt(struct file *file, void *priv, struct v4l2_format *forma
 	pix->xfer_func = transfer;
 	pix->plane_fmt[0].bytesperline = stride;
 	pix->plane_fmt[0].sizeimage = y_size;
-	if (entry->planes == 1 && meson8b_ge2d_format_is_420(entry->fmt)) {
+	if (entry->planes == 1 && meson8b_ge2d_format_is_420(entry->fmt))
 		pix->plane_fmt[0].sizeimage = y_size + y_size / 2;
-	} else if (entry->planes == 2) {
-		pix->plane_fmt[1].bytesperline = stride;
-		pix->plane_fmt[1].sizeimage = y_size / 2;
-	} else if (entry->planes == 3) {
-		pix->plane_fmt[1].bytesperline = stride / 2;
-		pix->plane_fmt[1].sizeimage = y_size / 4;
-		pix->plane_fmt[2].bytesperline = stride / 2;
-		pix->plane_fmt[2].sizeimage = y_size / 4;
+	for (i = 1; i < entry->planes; i++) {
+		u32 chroma_width = entry->planes == 3 ? width / 2 : width;
+		u32 chroma_stride = entry->planes == 3 ? stride / 2 : stride;
+
+		if (requested_stride[i])
+			chroma_stride = ALIGN(clamp_t(u32, requested_stride[i],
+						      ALIGN(chroma_width, 32), 8192), 32);
+		pix->plane_fmt[i].bytesperline = chroma_stride;
+		pix->plane_fmt[i].sizeimage = chroma_stride * (height / 2);
 	}
 	if (capture && priv) {
 		struct ge2d_ctx *ctx = container_of(priv, struct ge2d_ctx, fh);

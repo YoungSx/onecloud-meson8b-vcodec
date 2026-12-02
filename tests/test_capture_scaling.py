@@ -183,6 +183,7 @@ struct platform {u32 revision;};
 struct amvdec_core {struct platform *platform;void *dev;int vdec_irq;void *cur_sess;};
 struct amvdec_session {struct amvdec_core *core;const struct amvdec_format *fmt_out;void *m2m_ctx,*priv,*vififo_vaddr,*recycle_thread;
  dma_addr_t vififo_paddr;u32 vififo_size,status,streamon_out,streamon_cap,should_stop,keyframe_found,last_offset,wrap_count;
+ u32 width,height;
  u32 reference_width,reference_height,crop_left,crop_top,dpb_size,sequence_cap,sequence_out,session_generation;
  struct {u32 numerator,denominator;} pixelaspect;struct meson_capture_geometry capture;
  int esparser_queued_bufs,ctrl_min_buf_capture,esparser_queue_work;bool stop_requested;};
@@ -245,6 +246,44 @@ int main(void){
  capture_fits=true;
  assert(!vdec_start_streaming_locked(&cap,2));
  assert(session.status==STATUS_RUNNING&&session.streamon_cap&&resumes==1&&dst_ready==2);
+
+ /* Keep the current source's explicit CAPTURE size and COMPOSE on resume. */
+ session.width=1920;
+ session.height=1080;
+ meson_capture_configure(&session.capture,1920,1080,1280,720,true);
+ session.capture.compose_width=960;
+ session.capture.compose_height=540;
+ session.status=STATUS_NEEDS_RESUME;
+ session.streamon_cap=0;
+ assert(!vdec_start_streaming_locked(&cap,2));
+ resolved=meson_capture_resolve(&session.capture,1920,1080);
+ assert(resolved.width==1280&&resolved.height==720);
+ resolved=meson_compose_resolve(&session.capture,1920,1080);
+ assert(resolved.width==960&&resolved.height==540);
+
+ /* A different source can reuse the buffers without a new CAPTURE S_FMT. */
+ session.width=1280;
+ session.height=720;
+ session.status=STATUS_NEEDS_RESUME;
+ session.streamon_cap=0;
+ capture_fits=false;
+ assert(vdec_start_streaming_locked(&cap,2)==-EINVAL);
+ resolved=meson_compose_resolve(&session.capture,1920,1080);
+ assert(resolved.width==960&&resolved.height==540);
+ capture_fits=true;
+ dst_ready=2;
+ assert(!vdec_start_streaming_locked(&cap,2));
+
+ /* Returning to the original source must not resurrect its old selection. */
+ session.width=1920;
+ session.height=1080;
+ session.status=STATUS_NEEDS_RESUME;
+ session.streamon_cap=0;
+ resolved=meson_capture_resolve(&session.capture,1920,1080);
+ assert(resolved.width==1920&&resolved.height==1080);
+ resolved=meson_compose_resolve(&session.capture,1920,1080);
+ assert(resolved.width==1920&&resolved.height==1080);
+ assert(!vdec_start_streaming_locked(&cap,2));
  return 0;
 }
 '''

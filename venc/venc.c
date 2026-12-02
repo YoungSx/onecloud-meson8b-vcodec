@@ -1620,11 +1620,16 @@ static void venc_signal_eos(struct venc_ctx *ctx, struct vb2_v4l2_buffer *dst)
 	v4l2_m2m_mark_stopped(ctx->m2m_ctx);
 }
 
+static bool venc_queues_failed(struct v4l2_m2m_ctx *m2m_ctx)
+{
+	return v4l2_m2m_get_src_vq(m2m_ctx)->error ||
+	       v4l2_m2m_get_dst_vq(m2m_ctx)->error;
+}
+
 static void venc_stop_streaming(struct vb2_queue *vq)
 {
 	struct venc_ctx *ctx = vb2_get_drv_priv(vq);
 	struct venc_core *core = ctx->core;
-
 	struct vb2_v4l2_buffer *buf;
 
 	cancel_work_sync(&ctx->work);
@@ -1652,16 +1657,18 @@ static void venc_buf_queue(struct vb2_buffer *vb)
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 	struct venc_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
 
-	/* a drain finished while no CAPTURE buffer was queued */
-	if (V4L2_TYPE_IS_CAPTURE(vb->vb2_queue->type) &&
-	    v4l2_m2m_dst_buf_is_last(ctx->m2m_ctx)) {
+	mutex_lock(&ctx->drain_lock);
+	if (venc_queues_failed(ctx->m2m_ctx)) {
+		vb2_buffer_done(vb, VB2_BUF_STATE_ERROR);
+	} else if (V4L2_TYPE_IS_CAPTURE(vb->vb2_queue->type) &&
+		   v4l2_m2m_dst_buf_is_last(ctx->m2m_ctx)) {
 		vb2_set_plane_payload(vb, 0, 0);
 		venc_signal_eos(ctx, vbuf);
 		vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
-		return;
+	} else {
+		v4l2_m2m_buf_queue(ctx->m2m_ctx, vbuf);
 	}
-
-	v4l2_m2m_buf_queue(ctx->m2m_ctx, vbuf);
+	mutex_unlock(&ctx->drain_lock);
 }
 
 static const struct vb2_ops venc_vb2_ops = {
@@ -1754,9 +1761,10 @@ static bool venc_pick_picture(struct venc_ctx *ctx, bool new_session)
 		ctx->rc_unreachable_reported = false;
 	}
 	venc_rc_configure(&ctx->rc, &ctx->rc_config, ctx->rc_restart, ctx->p_qp);
+	/* Hardware reinitialization may happen inside an active V4L2 stream. */
 	venc_rate_limit_configure(&ctx->limit, ctx->peak_bitrate,
 				  (u64)ctx->cpb_size * 1024,
-				  ctx->rc.numerator, ctx->rc.denominator, new_session);
+				  ctx->rc.numerator, ctx->rc.denominator);
 	available = venc_rate_limit_begin(&ctx->limit);
 	ctx->rc_restart = false;
 	ctx->picture_rc = ctx->rc_enable && ctx->rc.bitrate;
@@ -1855,7 +1863,7 @@ static void venc_work(struct work_struct *work)
 	struct vb2_v4l2_buffer *src, *dst;
 	enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
 	bool new_session = false, idr = true;
-	bool force_reset = false;
+	bool force_reset = false, fatal = false, failed;
 	int ret;
 
 	src = v4l2_m2m_next_src_buf(m2m_ctx);
@@ -1864,8 +1872,10 @@ static void venc_work(struct work_struct *work)
 		v4l2_m2m_job_finish(core->m2m_dev, m2m_ctx);
 		return;
 	}
-	if (ctx->dst_fmt != V4L2_PIX_FMT_JPEG &&
-	    (ctx->recovery.terminal || ctx->limit.terminal)) {
+	mutex_lock(&ctx->drain_lock);
+	failed = venc_queues_failed(m2m_ctx);
+	mutex_unlock(&ctx->drain_lock);
+	if (failed) {
 		/* Return already queued frames without trying a failed session again. */
 		state = VB2_BUF_STATE_ERROR;
 		goto out;
@@ -1877,9 +1887,7 @@ static void venc_work(struct work_struct *work)
 	ret = venc_activate(ctx);
 	if (ret) {
 		dev_err(core->dev, "session start failed (%d)\n", ret);
-		/* Allocation/firmware failure is terminal for these queues. */
-		vb2_queue_error(v4l2_m2m_get_src_vq(m2m_ctx));
-		vb2_queue_error(v4l2_m2m_get_dst_vq(m2m_ctx));
+		fatal = true;
 		state = VB2_BUF_STATE_ERROR;
 		mutex_unlock(&core->session_lock);
 		goto out;
@@ -1894,29 +1902,32 @@ static void venc_work(struct work_struct *work)
 		ret = venc_encode_frame(ctx, &src->vb2_buf, &dst->vb2_buf, idr);
 		ret = venc_account_picture(ctx, idr,
 				     vb2_get_plane_payload(&dst->vb2_buf, 0), ret);
-		if (ctx->recovery.terminal) {
+		if (ctx->recovery.terminal)
 			dev_err(core->dev, "bitstream overflow recovery exhausted after %u failures\n",
 				ctx->recovery.failures);
-			vb2_queue_error(v4l2_m2m_get_src_vq(m2m_ctx));
-			vb2_queue_error(v4l2_m2m_get_dst_vq(m2m_ctx));
-		}
-		if (ctx->limit.terminal) {
-			vb2_set_plane_payload(&dst->vb2_buf, 0, 0);
-			vb2_queue_error(v4l2_m2m_get_src_vq(m2m_ctx));
-			vb2_queue_error(v4l2_m2m_get_dst_vq(m2m_ctx));
-		}
+		fatal = ctx->recovery.terminal || ctx->limit.terminal;
 	}
 	if (ret)
 		state = VB2_BUF_STATE_ERROR;
 	mutex_unlock(&core->session_lock);
 
 out:
+	mutex_lock(&ctx->drain_lock);
+	if (fatal) {
+		v4l2_m2m_clear_state(m2m_ctx);
+		vb2_queue_error(v4l2_m2m_get_src_vq(m2m_ctx));
+		vb2_queue_error(v4l2_m2m_get_dst_vq(m2m_ctx));
+	}
+	if (state == VB2_BUF_STATE_ERROR)
+		vb2_set_plane_payload(&dst->vb2_buf, 0, 0);
 	v4l2_m2m_buf_copy_metadata(src, dst, false);
 	if (state == VB2_BUF_STATE_DONE && idr)
 		dst->flags |= V4L2_BUF_FLAG_KEYFRAME;
-	if (v4l2_m2m_is_last_draining_src_buf(m2m_ctx, src))
+	if (!venc_queues_failed(m2m_ctx) &&
+	    v4l2_m2m_is_last_draining_src_buf(m2m_ctx, src))
 		venc_signal_eos(ctx, dst);
 	v4l2_m2m_buf_done_and_job_finish(core->m2m_dev, m2m_ctx, state);
+	mutex_unlock(&ctx->drain_lock);
 }
 
 /* ---------------------------------------------------------------------
@@ -2130,11 +2141,16 @@ static int venc_encoder_cmd(struct file *file, void *fh,
 	static const struct v4l2_event eos = { .type = V4L2_EVENT_EOS };
 	int ret;
 
-	ret = v4l2_m2m_encoder_cmd(file, ctx->m2m_ctx, cmd);
+	mutex_lock(&ctx->drain_lock);
+	if (venc_queues_failed(ctx->m2m_ctx))
+		ret = -EIO;
+	else
+		ret = v4l2_m2m_encoder_cmd(file, ctx->m2m_ctx, cmd);
 	/* Empty OUTPUT: the helper completes LAST without invoking our work. */
 	if (!ret && cmd->cmd == V4L2_ENC_CMD_STOP &&
 	    v4l2_m2m_has_stopped(ctx->m2m_ctx))
 		v4l2_event_queue_fh(&ctx->fh, &eos);
+	mutex_unlock(&ctx->drain_lock);
 	return ret;
 }
 
@@ -2386,6 +2402,7 @@ static int venc_open(struct file *file)
 	}
 
 	INIT_WORK(&ctx->work, venc_work);
+	mutex_init(&ctx->drain_lock);
 	v4l2_fh_init(&ctx->fh, vdev);
 	file->private_data = &ctx->fh;
 	ctx->fh.m2m_ctx = ctx->m2m_ctx;

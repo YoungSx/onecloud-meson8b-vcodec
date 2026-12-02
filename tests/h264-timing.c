@@ -40,6 +40,8 @@ typedef int irqreturn_t;
 #define STATUS_RUNNING 1
 #define STATUS_NEEDS_RESUME 2
 #define VB2_BUF_STATE_DONE 1
+#define trace_pool_capture_enabled() false
+#define trace_pool_capture(...) ((void)0)
 #define VB2_BUF_STATE_ERROR 2
 #define IRQ_NONE 0
 #define IRQ_HANDLED 1
@@ -94,7 +96,6 @@ struct amvdec_frame_pool {
 	struct meson8b_pool state;
 	struct amvdec_picture picture[MESON8B_POOL_MAX];
 	struct amvdec_shadow slot[MESON8B_POOL_MAX];
-	u32 pad_cleared[32][2];
 	enum amvdec_pool_end end;
 };
 struct amvdec_timestamp {
@@ -130,6 +131,7 @@ struct amvdec_session {
 	struct amvdec_frame_pool pool;
 	struct list_head timestamps;
 	int ts_spinlock, esparser_queued_bufs, should_stop, status, fh, recycle_wq;
+	u32 recycle_pending;
 	int streamon_cap, streamon_out, ctrl_min_buf_capture;
 	u64 last_irq_jiffies;
 	bool irq_active;

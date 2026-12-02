@@ -14,7 +14,7 @@ class CaptureBoundaryErrorTests(unittest.TestCase):
                            capture.index('/* The picture in @slot is finished;')]
         vdec = (ROOT / 'vdec/vdec.c').read_text()
         finish = vdec[vdec.index('static void vdec_vb2_buf_finish('):
-                      vdec.index('static void vdec_vb2_buf_cleanup(')]
+                      vdec.index('static const struct vb2_ops vdec_vb2_ops')]
         code = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -34,7 +34,7 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
 #include "meson8b-pool.h"
 #include "capture-geometry.h"
 enum amvdec_pool_end {AMVDEC_POOL_RUNNING,AMVDEC_POOL_FLUSH,AMVDEC_POOL_LAST,AMVDEC_POOL_RESTART};
-struct vb2_buffer {unsigned type,num_planes;void *vb2_queue;u32 size[2],payload[2];u64 timestamp;};
+struct vb2_buffer {unsigned type,num_planes,index;void *vb2_queue;u32 size[2],payload[2];u64 timestamp;};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 sequence,flags,field;struct v4l2_timecode timecode;};
 struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;bool eos;int state;};
 struct amvdec_geometry {u32 width,height;};
@@ -42,10 +42,18 @@ struct amvdec_picture {struct amvdec_picture *next;struct amvdec_geometry geo;u6
 struct amvdec_shadow {int unused;};
 struct amvdec_frame_pool {int lock;struct meson8b_pool state;struct amvdec_picture picture[4];struct amvdec_shadow slot[4];enum amvdec_pool_end end;};
 struct amvdec_codec_ops {void *recycle;};struct format {struct amvdec_codec_ops *codec_ops;};
-struct core {void *dev;};
+struct video_device {int minor;};
+struct core {void *dev;struct video_device *vdev_dec;};
 struct amvdec_session {struct core *core;struct format *fmt_out;struct meson_capture_geometry capture;struct amvdec_frame_pool pool;u32 width,height,sequence_cap;int should_stop,fh;void *m2m_ctx;};
 static struct amvdec_session session;static struct amvdec_vb2_buffer buffers[4];
 static unsigned cursor,available,done,copies,events;static int fail_copy;static bool scaled_case;
+static bool trace_enabled;
+static unsigned capture_events;
+static bool trace_pool_capture_enabled(void){return trace_enabled;}
+static void trace_pool_capture(int minor,int slot,u32 pending,int index,u64 timestamp){
+ assert(minor==7&&slot==0&&pending==1&&timestamp==123);
+ assert(capture_events<2&&index==(capture_events==0?-1:3));capture_events++;
+}
 static void mutex_lock(int *lock){assert(!*lock);*lock=1;}
 static void mutex_unlock(int *lock){assert(*lock);*lock=0;}
 static u32 amvdec_get_output_size_wh(u32 w,u32 h){return ALIGN(ALIGN(w,32)*ALIGN(h,32),65536);}
@@ -81,6 +89,19 @@ static void enqueue(u32 width,u32 height,u64 ts,bool last,bool eos,bool restart)
  assert(!meson8b_pool_push(&session.pool.state,slot));assert(!meson8b_pool_release(&session.pool.state,slot));
 }
 static void deliver(void){mutex_lock(&session.pool.lock);amvdec_pool_deliver_locked(&session);mutex_unlock(&session.pool.lock);}
+static void trace_wait_and_resume(void){
+ struct video_device device={.minor=7};struct core c={.vdev_dec=&device};
+ struct amvdec_codec_ops ops={0};struct format f={&ops};
+ memset(&session,0,sizeof(session));session.core=&c;session.fmt_out=&f;session.m2m_ctx=&session;
+ copies=events=0;fail_copy=-1;scaled_case=false;
+ assert(!meson8b_pool_reset(&session.pool.state,4));
+ allocate(1,1920,1080);available=0;trace_enabled=true;
+ enqueue(1920,1080,123,false,false,false);
+ deliver();assert(capture_events==1&&!done&&!copies&&session.pool.state.len==1);
+ buffers[0].vb.vb2_buf.index=3;available=1;
+ deliver();assert(capture_events==2&&done==1&&copies==1&&!session.pool.state.len);
+ trace_enabled=false;
+}
 static void scenario(unsigned boundary,bool failure,enum amvdec_pool_end empty_end){
  struct core c={0};struct amvdec_codec_ops ops={0};struct format f={&ops};
  memset(&session,0,sizeof(session));session.core=&c;session.fmt_out=&f;session.m2m_ctx=&session;session.width=1920;session.height=1080;
@@ -115,6 +136,7 @@ static void scenario(unsigned boundary,bool failure,enum amvdec_pool_end empty_e
  vdec_vb2_buf_finish(&buffers[0].vb.vb2_buf);assert(events==expected_events);
 }
 int main(void){
+ trace_wait_and_resume();
  for(unsigned scaled=0;scaled<2;scaled++)for(unsigned failure=0;failure<2;failure++){
   scaled_case=scaled;
   for(unsigned boundary=0;boundary<3;boundary++)scenario(boundary,failure,AMVDEC_POOL_RUNNING);

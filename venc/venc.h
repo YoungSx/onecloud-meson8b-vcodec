@@ -92,6 +92,7 @@ struct venc_ctx {
 	struct v4l2_m2m_ctx *m2m_ctx;
 	struct v4l2_ctrl_handler ctrl_handler;
 	struct work_struct work;
+	struct mutex drain_lock;	/* serialize commands with job completion */
 
 	u32 width, height;
 	u32 coded_width;		/* macroblock-aligned width of the session */

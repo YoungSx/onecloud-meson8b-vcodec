@@ -2,8 +2,8 @@
 #undef TRACE_SYSTEM
 #define TRACE_SYSTEM meson_vdec
 
-#if !defined(MESON_VDEC_TRACE_H264_H) || defined(TRACE_HEADER_MULTI_READ)
-#define MESON_VDEC_TRACE_H264_H
+#if !defined(MESON_VDEC_TRACE_H) || defined(TRACE_HEADER_MULTI_READ)
+#define MESON_VDEC_TRACE_H
 
 #include <linux/tracepoint.h>
 
@@ -35,10 +35,32 @@ TRACE_EVENT(h264_picture_ready,
 		  (unsigned long long)__entry->timestamp)
 );
 
+TRACE_EVENT(pool_capture,
+	TP_PROTO(int minor, int slot, u32 pending, int index, u64 timestamp),
+	TP_ARGS(minor, slot, pending, index, timestamp),
+	TP_STRUCT__entry(
+		__field(int, minor)
+		__field(int, slot)
+		__field(u32, pending)
+		__field(int, index)
+		__field(u64, timestamp)
+	),
+	TP_fast_assign(
+		__entry->minor = minor;
+		__entry->slot = slot;
+		__entry->pending = pending;
+		__entry->index = index;
+		__entry->timestamp = timestamp;
+	),
+	TP_printk("minor=%d slot=%d pending_slots=%u capture_index=%d timestamp_ns=%llu",
+		  __entry->minor, __entry->slot, __entry->pending,
+		  __entry->index, (unsigned long long)__entry->timestamp)
+);
+
 #endif
 
 #undef TRACE_INCLUDE_PATH
 #define TRACE_INCLUDE_PATH .
 #undef TRACE_INCLUDE_FILE
-#define TRACE_INCLUDE_FILE trace-h264
+#define TRACE_INCLUDE_FILE trace-vdec
 #include <trace/define_trace.h>

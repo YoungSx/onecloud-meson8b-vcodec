@@ -47,6 +47,10 @@
 #define BOTTOM_FIELD_FIRST_FLAG	BIT(6)
 
 #define VC1_NUM_BUFFERS		4
+#define VC1_B_PICTURE		2
+#define WMV3_MAX_B_FRAMES_MASK	0x70
+/* The firmware's bitstream offset can include VLD look-ahead. */
+#define VC1_OFFSET_WINDOW	512
 
 struct vc1_frame {
 	struct list_head input;
@@ -66,7 +70,7 @@ struct codec_vc1 {
 	struct delayed_work drain_work;
 	u64 drain_jiffies;
 	bool draining;
-	bool sequence_seen;
+	struct wmv3_input wmv3;
 	struct vc1_sequence sequence;
 	/* Serializes input groups with IRQ completion and drain. */
 	struct mutex lock;
@@ -74,8 +78,8 @@ struct codec_vc1 {
 	struct list_head completed;
 	struct vc1_frame *input_tail;
 	u32 pending;
-	u8 wmv3_flags;
-
+	u32 drained_slots;
+	u32 drained_offset[VC1_NUM_BUFFERS];
 };
 
 /* Only a closed input group has all timestamps of its skipped P-pictures. */
@@ -115,6 +119,7 @@ static void codec_vc1_forget_inputs(struct codec_vc1 *vc1)
 	INIT_LIST_HEAD(&vc1->completed);
 	vc1->input_tail = NULL;
 	vc1->pending = 0;
+	vc1->drained_slots = 0;
 }
 
 static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffer *vb,
@@ -129,21 +134,20 @@ static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffe
 	int ret;
 
 	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L) {
-		bool first = !vc1->sequence_seen;
 		u8 *data = amvdec_input_data(vb);
-		u8 type;
+		u8 flags, type;
+		u32 prefix = wmv3_packet_prefix(&vc1->wmv3);
 
-		ret = wmv3_prepare_packet(amvdec_input_data(vb), amvdec_input_size(vb),
+		ret = wmv3_prepare_packet(data, amvdec_input_size(vb),
 					  amvdec_input_capacity(vb), sess->width, sess->height,
-					  &vc1->sequence_seen);
+					  &vc1->wmv3);
 		if (ret < 0)
 			return ret;
 		amvdec_input_set_size(vb, ret);
-		if (first)
-			vc1->wmv3_flags = data[29];
-		type = data[first ? 52 : 22];
-		type <<= 2 + !!(vc1->wmv3_flags & 2) + !!(vc1->wmv3_flags & 0x80);
-		nonreference = (vc1->wmv3_flags & 0x70) && !(type & 0xc0);
+		flags = vc1->wmv3.sequence[3];
+		type = data[prefix];
+		type <<= 2 + !!(flags & 2) + !!(flags & 0x80);
+		nonreference = (flags & WMV3_MAX_B_FRAMES_MASK) && !(type & 0xc0);
 	} else {
 		ret = vc1_input_picture(&vc1->sequence, amvdec_input_data(vb),
 					amvdec_input_size(vb), &skipped);
@@ -203,19 +207,28 @@ static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffe
 
 /* Firmware reports distinct pictures; skipped inputs retain that picture's slot. */
 static void codec_vc1_finish_picture(struct amvdec_session *sess, u32 slot,
-				     u32 offset, u32 field, int tail_type)
+				     u32 offset, u32 field, int nonreference,
+				     bool tail)
 {
 	struct codec_vc1 *vc1 = sess->priv;
 	struct vc1_frame *frame, *match = NULL;
 
 	mutex_lock(&vc1->lock);
+	if (!tail && (vc1->drained_slots & BIT(slot))) {
+		s32 delta = offset - vc1->drained_offset[slot];
+
+		vc1->drained_slots &= ~BIT(slot);
+		/* CAPTURE already copied and recycled this picture at drain. */
+		if (delta >= -VC1_OFFSET_WINDOW && delta < VC1_OFFSET_WINDOW)
+			goto unlock;
+	}
 	list_for_each_entry(frame, &vc1->completed, done) {
 		if (frame->slot == slot)
 			goto unlock;
 	}
 	list_for_each_entry(frame, &vc1->inputs, input) {
 		if (frame->complete ||
-		    (tail_type >= 0 && frame->nonreference != !!tail_type))
+		    (nonreference >= 0 && frame->nonreference != !!nonreference))
 			continue;
 		if (!match)
 			match = frame;
@@ -225,6 +238,10 @@ static void codec_vc1_finish_picture(struct amvdec_session *sess, u32 slot,
 	}
 	if (!match)
 		goto unlock;
+	if (tail && sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L) {
+		vc1->drained_slots |= BIT(slot);
+		vc1->drained_offset[slot] = match->offset;
+	}
 	match->slot = slot;
 	match->field = match->picture.field == V4L2_FIELD_NONE ?
 		       field : match->picture.field;
@@ -239,12 +256,22 @@ unlock:
 static void codec_vc1_picture_done(struct amvdec_session *sess, u32 slot,
 				   u32 offset, u32 field)
 {
-	codec_vc1_finish_picture(sess, slot, offset, field, -1);
+	struct codec_vc1 *vc1 = sess->priv;
+	int nonreference = -1;
+
+	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L &&
+	    (vc1->wmv3.sequence[3] & WMV3_MAX_B_FRAMES_MASK)) {
+		u32 type = (amvdec_read_dos(sess->core, VC1_BUFFEROUT) >> 3) & 7;
+
+		if (type <= VC1_B_PICTURE)
+			nonreference = type == VC1_B_PICTURE;
+	}
+	codec_vc1_finish_picture(sess, slot, offset, field, nonreference, false);
 }
 
 static void codec_vc1_tail_done(struct amvdec_session *sess, u32 slot, bool nonreference)
 {
-	codec_vc1_finish_picture(sess, slot, -1, V4L2_FIELD_NONE, nonreference);
+	codec_vc1_finish_picture(sess, slot, -1, V4L2_FIELD_NONE, nonreference, true);
 }
 
 /* End of sequence; trailing slots are flushed from LMEM once idle. */
@@ -366,6 +393,8 @@ static void codec_vc1_resume(struct amvdec_session *sess)
 		amvdec_read_dos(core, DOS_SW_RESET0);
 		amvdec_write_dos(core, VC1_BUFFERIN, 0);
 		amvdec_write_dos(core, VC1_BUFFEROUT, 0);
+		/* The restarted firmware no longer has the Annex L sequence. */
+		vc1->wmv3.send_sequence = vc1->wmv3.sequence_seen;
 		amvdec_write_dos(core, MPSR, 1);
 	}
 }

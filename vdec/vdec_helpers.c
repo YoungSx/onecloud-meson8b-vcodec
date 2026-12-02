@@ -843,8 +843,9 @@ int amvdec_flush_lmem_tail(struct amvdec_session *sess)
 		 (reference_mask & BIT(old_ref)) && (reference_mask & BIT(new_ref)))
 		first = old_ref;
 
-	/* MDB_DATA_REG is read-only on S805; clear host recycle mailbox before resume. */
-	amvdec_write_dos(core, AV_SCRATCH_8, 0);
+	/* Annex L START keeps the firmware state and any pending recycle. */
+	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_L)
+		amvdec_write_dos(core, AV_SCRATCH_8, 0);
 	amvdec_write_dos(core, MPSR, 1);
 
 	if (first >= 0)

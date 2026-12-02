@@ -159,6 +159,26 @@ int main(void){
  desc.index=13;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_RGB565);
  desc.index=14;assert(ge2d_enum_fmt(NULL,NULL,&desc)==-EINVAL);
  assert(!ge2d_get_fmt(NULL,&c.fh,&f));
+ f=(struct v4l2_format){.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+ .fmt.pix_mp={.width=854,.height=480,.pixelformat=V4L2_PIX_FMT_NV12M,
+ .plane_fmt={{.bytesperline=960},{.bytesperline=1025}}}};
+ assert(!ge2d_set_fmt(NULL,&c.fh,&f));
+ assert(c.input.plane_fmt[0].bytesperline==960&&c.input.plane_fmt[1].bytesperline==1056);
+ assert(c.input.plane_fmt[0].sizeimage==960*480&&c.input.plane_fmt[1].sizeimage==1056*240);
+ b.num_planes=2;b.planes[0].size=b.planes[0].payload=960*480;
+ b.planes[1].address=0x2000000;b.planes[1].size=b.planes[1].payload=960*240;
+ assert(ge2d_prepare(&b)==-EINVAL);
+ b.planes[1].size=b.planes[1].payload=1056*240;
+ assert(!ge2d_prepare(&b));
+ image=ge2d_buffer_image(&b,&c.input);
+ assert(image.plane_stride[0]==960&&image.plane_stride[1]==1056);
+ f.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_YUV420M;
+ f.fmt.pix_mp.plane_fmt[0].bytesperline=0;
+ f.fmt.pix_mp.plane_fmt[1].bytesperline=512;
+ f.fmt.pix_mp.plane_fmt[2].bytesperline=576;
+ assert(!ge2d_set_fmt(NULL,&c.fh,&f));
+ assert(c.input.plane_fmt[0].bytesperline==896&&c.input.plane_fmt[1].bytesperline==512);
+ assert(c.input.plane_fmt[1].sizeimage==512*240&&c.input.plane_fmt[2].sizeimage==576*240);
  return 0;
 }
 '''

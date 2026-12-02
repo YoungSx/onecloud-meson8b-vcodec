@@ -43,7 +43,7 @@ def driver_code():
         section("vdec/vdec.c", "static int vdec_wait_inactive(",
                 "static void vdec_poweroff("),
         section("vdec/vdec.c", "static void vdec_vb2_buf_finish(",
-                "static void vdec_vb2_buf_cleanup("),
+                "static const struct vb2_ops vdec_vb2_ops"),
         section("vdec/vdec.c", "static irqreturn_t vdec_isr(",
                 "static const struct of_device_id"),
     ])

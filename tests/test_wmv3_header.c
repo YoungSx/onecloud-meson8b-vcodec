@@ -30,35 +30,46 @@ static void first_packet(u8 *data)
 int main(void)
 {
 	u8 data[80], saved[80];
-	bool seen = false;
+	struct wmv3_input input = {};
 
 	first_packet(data);
 	memcpy(saved, data, sizeof(data));
-	assert(wmv3_prepare_packet(data, 47, 54, 320, 240, &seen) == -ENOSPC);
-	assert(!seen && !memcmp(data, saved, sizeof(data)));
-	assert(wmv3_prepare_packet(data, 47, 80, 640, 240, &seen) == -EINVAL);
-	assert(!seen);
-	assert(wmv3_prepare_packet(data, 47, 80, 320, 240, &seen) == 55 && seen);
+	assert(wmv3_prepare_packet(data, 47, 54, 320, 240, &input) == -ENOSPC);
+	assert(!input.sequence_seen && !memcmp(data, saved, sizeof(data)));
+	assert(wmv3_prepare_packet(data, 47, 80, 640, 240, &input) == -EINVAL);
+	assert(!input.sequence_seen);
+	assert(wmv3_prepare_packet(data, 47, 80, 320, 240, &input) == 55);
+	assert(input.sequence_seen && !input.send_sequence);
 	assert(data[3] == 0x10 && data[8] == 8 && data[22] == 1 && data[23] == 64);
 	assert(data[26] == 0x40 && data[33] == 0x0d && data[38] == 3);
 	assert(!memcmp(data + 52, "abc", 3));
 	memset(data, 0, sizeof(data));
 	put_le(data, 3);
 	memcpy(data + 8, "xyz", 3);
-	assert(wmv3_prepare_packet(data, 11, 80, 320, 240, &seen) == 25);
+	memcpy(saved, data, sizeof(data));
+	assert(wmv3_prepare_packet(data, 11, 80, 320, 240, &input) == 25);
 	assert(data[3] == 0x0d && !memcmp(data + 22, "xyz", 3));
+	input.send_sequence = true;
+	memcpy(data, saved, sizeof(data));
+	assert(wmv3_prepare_packet(data, 11, 54, 320, 240, &input) == -ENOSPC);
+	assert(input.send_sequence && !memcmp(data, saved, sizeof(data)));
+	assert(wmv3_prepare_packet(data, 11, 80, 320, 240, &input) ==
+	       11 + WMV3_MAX_PACKET_GROWTH);
+	assert(!input.send_sequence && data[3] == 0x10 && data[26] == 0x40);
+	assert(data[33] == 0x0d && !memcmp(data + 52, "xyz", 3));
+	memcpy(data, saved, sizeof(data));
+	assert(wmv3_prepare_packet(data, 11, 80, 320, 240, &input) == 25);
 	for (u32 length = 0; length < 44; length++) {
-		seen = false;
+		input = (struct wmv3_input){};
 		first_packet(data);
-		assert(wmv3_prepare_packet(data, length, 80, 320, 240, &seen) == -EINVAL);
-		assert(!seen);
+		assert(wmv3_prepare_packet(data, length, 80, 320, 240, &input) == -EINVAL);
+		assert(!input.sequence_seen);
 	}
-	seen = false;
 	first_packet(data);
 	data[8] = 0xc0;
-	assert(wmv3_prepare_packet(data, 47, 80, 320, 240, &seen) == -EOPNOTSUPP);
+	assert(wmv3_prepare_packet(data, 47, 80, 320, 240, &input) == -EOPNOTSUPP);
 	first_packet(data);
 	put_le(data + 36, 0x81000003);
-	assert(wmv3_prepare_packet(data, 47, 80, 320, 240, &seen) == -EINVAL);
+	assert(wmv3_prepare_packet(data, 47, 80, 320, 240, &input) == -EINVAL);
 	return 0;
 }

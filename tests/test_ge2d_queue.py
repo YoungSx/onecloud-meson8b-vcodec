@@ -1,4 +1,4 @@
-"""Actual worker returns both NV12 planes and keeps DMA completion before teardown."""
+"""Exercise the GE2D worker and vb2 streaming callbacks."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -14,8 +14,8 @@ class Ge2dQueueTests(unittest.TestCase):
                          source.index("static void ge2d_work(")]
         worker = source[source.index("static void ge2d_work("):
                         source.index("static void ge2d_run(")]
-        stop = source[source.index("static void ge2d_stop("):
-                      source.index("static const struct vb2_ops")]
+        streaming = source[source.index("static void ge2d_queue("):
+                           source.index("static const struct vb2_ops")]
         code = r'''
 #include <assert.h>
 #include <errno.h>
@@ -30,23 +30,24 @@ typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;typedef uint64_t u6
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define READ_ONCE(value) (value)
 #include "ge2d-layout.h"
+#include "ge2d-scale.h"
 struct work_struct {int unused;};
 struct ge2d_ctx;struct meson8b_ge2d {struct work_struct work;struct ge2d_ctx *active;void *m2m;int hardware_lock;bool ready,offline;};
 struct vb2_v4l2_buffer;
-struct queue {u32 type;struct ge2d_ctx *ctx;struct vb2_v4l2_buffer *buffer;};
+struct vb2_queue {u32 type;struct ge2d_ctx *ctx;struct vb2_v4l2_buffer *buffer;};
 struct v4l2_fh {struct m2m *m2m_ctx;};
 struct dma_resv {long writer,readers;unsigned waits;};struct dma_buf {struct dma_resv *resv;};
-struct vb2_buffer {u32 num_planes,type,memory;struct queue *vb2_queue;u32 payload[2];dma_addr_t address[2];u64 timestamp;
+struct vb2_buffer {u32 num_planes,type,memory;struct vb2_queue *vb2_queue;u32 payload[2];dma_addr_t address[2];u64 timestamp;
  struct {struct dma_buf *dbuf;} planes[2];};
-struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 sequence;int state;};
-struct m2m {struct queue src,dst;};
+enum vb2_buffer_state { VB2_BUF_STATE_ACTIVE, VB2_BUF_STATE_DONE, VB2_BUF_STATE_ERROR, VB2_BUF_STATE_QUEUED };
+struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 sequence;enum vb2_buffer_state state;
+ struct vb2_v4l2_buffer *next;};
+struct m2m {struct vb2_queue src,dst;};
 struct ge2d_ctx {struct v4l2_fh fh;struct meson8b_ge2d *core;struct v4l2_pix_format_mplane input,output;
  struct {int *lock;} ctrl_handler;struct meson8b_ge2d_crop crop;u32 sequence;};
-#define vb2_queue queue
-#define VB2_BUF_STATE_DONE 1
-#define VB2_BUF_STATE_ERROR 2
 static struct meson8b_ge2d core;
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
+#define to_vb2_v4l2_buffer(vb) container_of(vb,struct vb2_v4l2_buffer,vb2_buf)
 static int blit_error,finished,flushed;static unsigned commands;
 static int *locked;
 static int control_lock;
@@ -66,10 +67,28 @@ static void mutex_lock(int *l){
  }
 }
 static void mutex_unlock(int *l){assert(locked==l);locked=NULL;}
-static void *vb2_get_drv_priv(struct queue *q){return q->ctx;}
+static void *vb2_get_drv_priv(struct vb2_queue *q){return q->ctx;}
 static dma_addr_t vb2_dma_contig_plane_dma_addr(struct vb2_buffer *b,unsigned i){assert(i<b->num_planes);return b->address[i];}
 static void vb2_set_plane_payload(struct vb2_buffer *b,unsigned i,u32 value){assert(i<b->num_planes);b->payload[i]=value;}
-static struct vb2_v4l2_buffer *remove_buffer(struct queue *q){struct vb2_v4l2_buffer *b=q->buffer;q->buffer=NULL;return b;}
+static void v4l2_m2m_buf_queue(struct m2m *m,struct vb2_v4l2_buffer *b){
+ struct vb2_queue *q=V4L2_TYPE_IS_OUTPUT(b->vb2_buf.type)?&m->src:&m->dst;
+ struct vb2_v4l2_buffer **tail=&q->buffer;
+ while (*tail) {
+  assert(*tail!=b);
+  tail=&(*tail)->next;
+ }
+ assert(!b->next);
+ b->state=VB2_BUF_STATE_ACTIVE;
+ *tail=b;
+}
+static struct vb2_v4l2_buffer *remove_buffer(struct vb2_queue *q){
+ struct vb2_v4l2_buffer *b=q->buffer;
+ if (b) {
+  q->buffer=b->next;
+  b->next=NULL;
+ }
+ return b;
+}
 static struct vb2_v4l2_buffer *v4l2_m2m_src_buf_remove(struct m2m *m){return remove_buffer(&m->src);}
 static struct vb2_v4l2_buffer *v4l2_m2m_dst_buf_remove(struct m2m *m){return remove_buffer(&m->dst);}
 static int ge2d_blit(struct meson8b_ge2d *c,const struct meson8b_ge2d_image *s,
@@ -86,10 +105,47 @@ static int ge2d_blit(struct meson8b_ge2d *c,const struct meson8b_ge2d_image *s,
  assert(crop->width==512&&crop->height==32);commands++;return blit_error;
 }
 static void v4l2_m2m_buf_copy_metadata(struct vb2_v4l2_buffer *s,struct vb2_v4l2_buffer *d,bool copy){assert(copy);d->vb2_buf.timestamp=s->vb2_buf.timestamp;}
-static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,int state){b->state=state;}
+static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,enum vb2_buffer_state state){b->state=state;}
 static void v4l2_m2m_job_finish(void *dev,struct m2m *m){(void)dev;(void)m;assert(!core.active);finished++;}
 static void flush_work(struct work_struct *w){(void)w;assert(!core.active);flushed++;}
-''' + helpers + worker + stop + r'''
+''' + helpers + worker + streaming + r'''
+static void test_start_retry(struct ge2d_ctx *ctx,struct vb2_queue *queue,struct vb2_queue *other,
+                             struct vb2_v4l2_buffer *first,struct vb2_v4l2_buffer *peer,
+                             bool invalid_scale)
+{
+ struct vb2_v4l2_buffer second={.vb2_buf={.type=queue->type,.vb2_queue=queue}};
+ unsigned int original_width=ctx->crop.width;
+ int previous_flushes=flushed;
+
+ ctx->sequence=7;
+ ge2d_queue(&first->vb2_buf);
+ ge2d_queue(&second.vb2_buf);
+ ge2d_queue(&peer->vb2_buf);
+ if (invalid_scale)
+  ctx->crop.width=ctx->output.width-1;
+ else
+  ctx->crop.blend=MESON8B_GE2D_BLEND_CONST;
+
+ assert(ge2d_start(queue,2)==-EINVAL);
+ assert(!queue->buffer&&first->state==VB2_BUF_STATE_QUEUED&&second.state==VB2_BUF_STATE_QUEUED);
+ assert(other->buffer==peer&&peer->state==VB2_BUF_STATE_ACTIVE);
+ assert(flushed==previous_flushes&&ctx->sequence==7);
+
+ ctx->crop.width=original_width;
+ ctx->crop.blend=MESON8B_GE2D_BLEND_COPY;
+ ge2d_queue(&first->vb2_buf);
+ ge2d_queue(&second.vb2_buf);
+ assert(!ge2d_start(queue,2));
+ assert(ctx->sequence==(V4L2_TYPE_IS_CAPTURE(queue->type)?0:7));
+
+ core.active=ctx;
+ ge2d_work(&core.work);
+ assert(first->state==VB2_BUF_STATE_DONE&&peer->state==VB2_BUF_STATE_DONE);
+ assert(queue->buffer==&second&&!other->buffer);
+ ge2d_stop(queue);
+ assert(second.state==VB2_BUF_STATE_ERROR&&flushed==previous_flushes+1&&!queue->buffer);
+}
+
 int main(void){
  struct m2m m={0};struct ge2d_ctx c={.fh.m2m_ctx=&m,.core=&core,.ctrl_handler.lock=&control_lock,
  .input={.width=512,.height=32,.num_planes=2,.pixelformat=V4L2_PIX_FMT_NV12M,
@@ -166,6 +222,11 @@ int main(void){
  resv[0].writer=-ERESTARTSYS;assert(ge2d_wait_buffer(&s.vb2_buf)==-ERESTARTSYS);
  resv[0].writer=1;resv[2].readers=-ERESTARTSYS;
  assert(ge2d_wait_buffer(&d.vb2_buf)==-ERESTARTSYS);
+ s.vb2_buf.num_planes=d.vb2_buf.num_planes=2;
+ s.vb2_buf.memory=d.vb2_buf.memory=V4L2_MEMORY_MMAP;
+ s.vb2_buf.vb2_queue=&m.src;d.vb2_buf.vb2_queue=&m.dst;
+ test_start_retry(&c,&m.src,&m.dst,&s,&d,false);
+ test_start_retry(&c,&m.dst,&m.src,&d,&s,true);
  return 0;
 }
 '''

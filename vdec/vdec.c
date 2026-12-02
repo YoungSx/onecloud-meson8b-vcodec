@@ -464,6 +464,10 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 			ret = -EINVAL;
 			goto bufs_done;
 		}
+		/* The previous source's buffers have now been drained. */
+		if (sess->capture.source_width != sess->width ||
+		    sess->capture.source_height != sess->height)
+			memset(&sess->capture, 0, sizeof(sess->capture));
 		sess->streamon_cap = 1;
 		codec_ops->resume(sess);
 		sess->status = STATUS_RUNNING;
@@ -740,17 +744,6 @@ static void vdec_vb2_buf_finish(struct vb2_buffer *vb)
 	}
 }
 
-static void vdec_vb2_buf_cleanup(struct vb2_buffer *vb)
-{
-	struct amvdec_session *sess = vb2_get_drv_priv(vb->vb2_queue);
-
-	/* A new allocation/import at the same index must clear its own padding. */
-	if (V4L2_TYPE_IS_CAPTURE(vb->type) &&
-	    vb->index < ARRAY_SIZE(sess->pool.pad_cleared))
-		memset(sess->pool.pad_cleared[vb->index], 0,
-		       sizeof(sess->pool.pad_cleared[vb->index]));
-}
-
 static const struct vb2_ops vdec_vb2_ops = {
 	.queue_setup = vdec_queue_setup,
 	.start_streaming = vdec_start_streaming,
@@ -758,7 +751,6 @@ static const struct vb2_ops vdec_vb2_ops = {
 	.buf_queue = vdec_vb2_buf_queue,
 	.buf_prepare = vdec_vb2_buf_prepare,
 	.buf_finish = vdec_vb2_buf_finish,
-	.buf_cleanup = vdec_vb2_buf_cleanup,
 	.wait_prepare = vb2_ops_wait_prepare,
 	.wait_finish = vb2_ops_wait_finish,
 };
@@ -777,8 +769,7 @@ static void vdec_restart_legacy_decoder(struct amvdec_session *sess)
 	    codec_ops->firmware_eos || !codec_ops->drain ||
 	    !codec_ops->resume || sess->status != STATUS_RUNNING ||
 	    (sess->fmt_out->pixfmt != V4L2_PIX_FMT_MPEG4 &&
-	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_G &&
-	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_L))
+	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_G))
 		return;
 
 	if (vdec_codec_needs_recycle(sess)) {
@@ -1664,6 +1655,8 @@ static irqreturn_t vdec_threaded_isr(int irq, void *data)
 	/* Conversion in the threaded handler can outlast the inactivity window. */
 	WRITE_ONCE(sess->last_irq_jiffies, get_jiffies_64());
 	WRITE_ONCE(sess->irq_active, false);
+	if (READ_ONCE(sess->recycle_pending))
+		wake_up_interruptible(&sess->recycle_wq);
 	return ret;
 }
 

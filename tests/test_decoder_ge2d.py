@@ -35,8 +35,7 @@ struct core {void *dev,*ge2d_dev;const struct meson8b_ge2d_api *ge2d_api;u64 ge2
 struct format {u32 pixfmt;};
 struct amvdec_geometry {u32 width,height,reference_width,reference_height,crop_left,crop_top;};
 struct amvdec_shadow {dma_addr_t paddr;u32 luma,size,width,height,stride;void *vaddr,*cached;};
-struct amvdec_pad_cleared {struct dma_buf *dbuf;dma_addr_t dma;unsigned long size;u32 width,height,stride;};
-struct amvdec_session {struct meson_capture_geometry capture;struct core *core;struct format *fmt_out;struct {struct amvdec_shadow capture_stage;struct amvdec_pad_cleared pad_cleared[32][2];} pool;};
+struct amvdec_session {struct meson_capture_geometry capture;struct core *core;struct format *fmt_out;struct {struct amvdec_shadow capture_stage;} pool;};
 struct dma_resv {long result;unsigned waits;bool write;};
 struct dma_buf {struct dma_resv *resv;};
 struct mem_ops {int unused;};static const struct mem_ops vb2_dma_contig_memops={1},cached_memops={2};
@@ -183,23 +182,19 @@ int main(void){
  int old_begin_reuse=begin_calls,old_end_reuse=end_calls;unsigned old_vmaps_reuse=vmaps;
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==old_calls);
  assert(begin_calls==old_begin_reuse+2&&end_calls==old_end_reuse+2&&vmaps==old_vmaps_reuse+2);
- /* Reusing the same imported DMA-BUF at the same geometry skips CPU padding access. */
+ /* The owner may write padding between DQBUF and QBUF without changing the import. */
+ y[18]=uv[18]=y[8*32]=uv[4*32]=0xff;
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==old_calls);
- assert(begin_calls==old_begin_reuse+2&&end_calls==old_end_reuse+2&&vmaps==old_vmaps_reuse+2);
- /* Identical payload/visible size cannot reuse padding at another stride. */
- s.pool.pad_cleared[0][0].stride=1;
- assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==old_calls);
- assert(begin_calls==old_begin_reuse+3&&end_calls==old_end_reuse+3&&vmaps==old_vmaps_reuse+3);
- old_begin_reuse++;old_end_reuse++;old_vmaps_reuse++;
- /* Changing capture dimensions invalidates the padding cache once per new geometry. */
+ assert(begin_calls==old_begin_reuse+4&&end_calls==old_end_reuse+4&&vmaps==old_vmaps_reuse+4);
+ /* Recompute padding from the negotiated geometry for each picture. */
  expected_width=16;expected_height=8;
  meson_capture_configure(&s.capture,34,16,16,8,true);
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==old_calls);
- assert(begin_calls==old_begin_reuse+4&&end_calls==old_end_reuse+4&&vmaps==old_vmaps_reuse+4);
+ assert(begin_calls==old_begin_reuse+6&&end_calls==old_end_reuse+6&&vmaps==old_vmaps_reuse+6);
  expected_width=18;expected_height=8;
  meson_capture_configure(&s.capture,34,16,18,8,true);
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==old_calls);
- assert(begin_calls==old_begin_reuse+6&&end_calls==old_end_reuse+6&&vmaps==old_vmaps_reuse+6);
+ assert(begin_calls==old_begin_reuse+8&&end_calls==old_end_reuse+8&&vmaps==old_vmaps_reuse+8);
  conversion_error=-ETIMEDOUT;
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ETIMEDOUT&&cpu_calls==old_calls);
  b.memory=1;staged=true;b.planes[0].dbuf=b.planes[1].dbuf=NULL;
@@ -242,7 +237,6 @@ int main(void){
  conversion_error=0;end_error=-EIO;calls=cpu_calls;old_gpu=gpu_calls;
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EIO&&cpu_calls==calls&&gpu_calls==old_gpu);
  /* Both planes reject transient begin/end and mapping failures, scaled or not. */
- memset(s.pool.pad_cleared,0,sizeof(s.pool.pad_cleared));
  for(int scaled=0;scaled<2;scaled++)for(int p=0;p<2;p++)for(int failure=0;failure<3;failure++){
   meson_capture_configure(&s.capture,34,16,18,8,scaled);
   begin_failure=end_failure=b.planes[p].dbuf;
@@ -278,7 +272,6 @@ int main(void){
  b.planes[0].dbuf=b.planes[1].dbuf=NULL;
  b.planes[0].vaddr=y;b.planes[1].vaddr=uv;
  conversion_error=0;allocation_error=-ENOMEM;
- memset(s.pool.pad_cleared,0,sizeof(s.pool.pad_cleared));
  memset(y,0xa5,sizeof(y));memset(uv,0xa5,sizeof(uv));
  unsigned old_allocations=allocations;old_vmaps=vmaps;old_waits=resv_waits;
  u64 direct_before=c.ge2d_direct_frames,copy_before=c.capture_copy_ns;
@@ -301,7 +294,6 @@ int main(void){
  expected_width=18;expected_height=8;
  b.planes[0].vaddr=y;b.planes[1].vaddr=uv;conversion_error=-ETIMEDOUT;
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ETIMEDOUT&&cpu_calls==calls);
- assert(!s.pool.pad_cleared[0][0].dma&&!s.pool.pad_cleared[0][1].dma);
  assert(c.ge2d_direct_frames==direct_before+3&&c.capture_copy_ns==copy_before);
  return 0;
 }

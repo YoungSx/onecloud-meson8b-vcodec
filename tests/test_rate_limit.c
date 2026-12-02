@@ -13,7 +13,7 @@ int main(void)
 	struct venc_rate_limit limit = {0};
 	u64 total = 0;
 
-	venc_rate_limit_configure(&limit, 8000000, 128 * 1024, 1, 30, true);
+	venc_rate_limit_configure(&limit, 8000000, 128 * 1024, 1, 30);
 	assert(venc_rate_limit_begin(&limit) == 128 * 1024 * 8);
 	assert(venc_rate_limit_accept(&limit, 128 * 1024));
 	for (u32 i = 0; i < 30; i++) {
@@ -23,12 +23,13 @@ int main(void)
 		limit.credit_bits = 0;
 	}
 	assert(total == 8000000 && limit.remainder == 20);
-	venc_rate_limit_configure(&limit, 4000000, 256 * 1024, 1, 30, false);
+	venc_rate_limit_configure(&limit, 4000000, 256 * 1024, 1, 30);
 	assert(!limit.credit_bits); /* Enlarging the buffer does not grant a burst. */
 	assert(venc_rate_limit_begin(&limit) == 133334);
 	assert(!venc_rate_limit_accept(&limit, 16667) && limit.terminal && limit.violations == 1);
 	assert(!venc_rate_limit_accept(&limit, 0) && limit.violations == 1);
-	venc_rate_limit_configure(&limit, 4000000, 256 * 1024, 1001, 30000, true);
+	limit = (struct venc_rate_limit){0};
+	venc_rate_limit_configure(&limit, 4000000, 256 * 1024, 1001, 30000);
 	assert(!limit.terminal && !limit.violations);
 	limit.credit_bits = 0;
 	total = 0;
@@ -38,9 +39,9 @@ int main(void)
 	}
 	assert(total == 4000000ULL * 1001 && !limit.remainder);
 	limit.credit_bits = 1000000;
-	venc_rate_limit_configure(&limit, 4000000, 1024, 1, 30, false);
+	venc_rate_limit_configure(&limit, 4000000, 1024, 1, 30);
 	assert(limit.credit_bits == 8192);
-	venc_rate_limit_configure(&limit, 0, 0, 1, 30, true);
+	venc_rate_limit_configure(&limit, 0, 0, 1, 30);
 	assert(!limit.active && venc_rate_limit_accept(&limit, UINT32_MAX));
 	puts("media-time rate envelope checks passed");
 	return 0;

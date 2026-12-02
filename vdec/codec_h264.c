@@ -15,7 +15,7 @@
 #include "codec-par.h"
 
 #define CREATE_TRACE_POINTS
-#include "trace-h264.h"
+#include "trace-vdec.h"
 
 #define SIZE_EXT_FW	(20 * SZ_1K)
 #define SIZE_WORKSPACE	0x1ee000

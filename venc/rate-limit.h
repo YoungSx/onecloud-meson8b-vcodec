@@ -12,21 +12,16 @@ struct venc_rate_limit {
 
 static inline void venc_rate_limit_configure(struct venc_rate_limit *limit,
 					    u64 peak_bps, u64 cpb_bytes,
-					    u32 numerator, u32 denominator,
-					    bool restart)
+					    u32 numerator, u32 denominator)
 {
 	u64 capacity = cpb_bytes * 8;
 	bool active = peak_bps && capacity;
 
-	if (restart) {
-		limit->terminal = false;
-		limit->violations = 0;
-	}
-	if (restart || !limit->active)
+	if (!limit->active)
 		limit->credit_bits = capacity;
 	else if (limit->credit_bits > capacity)
 		limit->credit_bits = capacity;
-	if (restart || !limit->active || limit->denominator != denominator)
+	if (!limit->active || limit->denominator != denominator)
 		limit->remainder = 0;
 	limit->peak_bps = peak_bps;
 	limit->capacity_bits = capacity;

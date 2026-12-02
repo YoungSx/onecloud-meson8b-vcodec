@@ -15,6 +15,8 @@ typedef uintptr_t dma_addr_t;
 #define V4L2_PIX_FMT_VC1_ANNEX_L 1
 #define V4L2_PIX_FMT_VC1_ANNEX_G 2
 #define GFP_KERNEL 0
+#define BIT(n) (1u << (n))
+#define VC1_BUFFEROUT 9
 #define V4L2_FIELD_NONE 0
 #define V4L2_FIELD_INTERLACED_TB 8
 #define V4L2_FIELD_INTERLACED_BT 9
@@ -33,7 +35,9 @@ static void mutex_unlock(struct mutex *m){assert(m->held);m->held=false;}
 struct delayed_work {int unused;};
 struct amvdec_picture {struct amvdec_picture *next;u64 timestamp;u32 timecode,flags,field;};
 struct format {u32 pixfmt;};
-struct amvdec_session {void *priv;struct format *fmt_out;u32 width,height;int esparser_queued_bufs;};
+struct amvdec_core {u32 bufferout;};
+struct amvdec_session {void *priv;struct format *fmt_out;struct amvdec_core *core;u32 width,height;int esparser_queued_bufs;};
+static u32 amvdec_read_dos(struct amvdec_core *core,u32 reg){assert(reg==VC1_BUFFEROUT);return core->bufferout;}
 struct vb2_buffer {u8 *data;u32 payload,capacity;u64 timestamp;struct {u32 data_offset;}planes[1];};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 timecode,flags;};
 static struct vb2_v4l2_buffer *to_vb2_v4l2_buffer(struct vb2_buffer *b){return container_of(b,struct vb2_v4l2_buffer,vb2_buf);}
@@ -55,13 +59,15 @@ static unsigned delivered;
 static void amvdec_pool_queue_picture(struct amvdec_session *s,u32 slot,struct amvdec_picture *p){(void)s;assert(delivered<16);queued[delivered]=*p;slots[delivered++]=slot;}
 #include "vc1-functions.inc"
 static struct codec_vc1 state;
+static struct amvdec_core core;
 static struct format format={V4L2_PIX_FMT_VC1_ANNEX_G};
-static struct amvdec_session session={.priv=&state,.fmt_out=&format,.width=320,.height=240};
+static struct amvdec_session session={.priv=&state,.fmt_out=&format,.core=&core,.width=320,.height=240};
 static void reset(void){
  codec_vc1_forget_inputs(&state);
  for(unsigned i=0;i<delivered;i++)amvdec_picture_free_repeats(&queued[i]);
  assert(!allocations);memset(&state,0,sizeof(state));
  INIT_LIST_HEAD(&state.inputs);INIT_LIST_HEAD(&state.completed);
+ core.bufferout=0;
  session.esparser_queued_bufs=0;delivered=0;format.pixfmt=V4L2_PIX_FMT_VC1_ANNEX_G;
 }
 static void feed(bool sequence,bool skip,u32 offset,u64 timestamp){
@@ -73,6 +79,17 @@ static void feed(bool sequence,bool skip,u32 offset,u64 timestamp){
 }
 static void finish_input(void){mutex_lock(&state.lock);if(state.input_tail)state.input_tail->closed=true;codec_vc1_publish(&session);mutex_unlock(&state.lock);}
 static void check_event(struct amvdec_picture *event,u64 timestamp,u32 offset){assert(event&&event->timestamp==timestamp&&event->timecode==offset&&event->flags==offset+1);}
+
+static void feed_wmv3(u32 offset, u64 timestamp, bool is_b)
+{
+ u8 data[64]={1,0,0,0,0,0,0,0,0x20};
+ struct vb2_v4l2_buffer vb={.vb2_buf={.data=data,.payload=9,.capacity=sizeof(data),.timestamp=timestamp}};
+
+ if(is_b)data[8]=0;
+ assert(!codec_vc1_inspect_input(&session,&vb.vb2_buf,offset));
+ session.esparser_queued_bufs++;
+}
+
 int main(void){
  INIT_LIST_HEAD(&state.inputs);INIT_LIST_HEAD(&state.completed);
  /* An IRQ may precede the final skipped input: do not publish/recycle early. */
@@ -118,19 +135,73 @@ int main(void){
  format.pixfmt=V4L2_PIX_FMT_VC1_ANNEX_L;u8 data[128]={0};data[3]=0xc5;data[4]=4;data[8]=0x40;data[12]=240;data[16]=64;data[17]=1;data[20]=12;data[36]=3;memcpy(data+44,"abc",3);
  memmove(data+13,data,47);memset(data,0xa5,13);
  vb=(struct vb2_v4l2_buffer){.vb2_buf={.data=data,.payload=60,.capacity=sizeof(data),.timestamp=123,.planes={{13}}}};
- session.width=640;assert(codec_vc1_inspect_input(&session,&vb.vb2_buf,0)==-EINVAL&&!state.sequence_seen);
- session.width=320;assert(!codec_vc1_inspect_input(&session,&vb.vb2_buf,0)&&state.sequence_seen&&vb.vb2_buf.payload==68);session.esparser_queued_bufs++;
+ session.width=640;assert(codec_vc1_inspect_input(&session,&vb.vb2_buf,0)==-EINVAL&&!state.wmv3.sequence_seen);
+ session.width=320;assert(!codec_vc1_inspect_input(&session,&vb.vb2_buf,0)&&state.wmv3.sequence_seen&&vb.vb2_buf.payload==68);session.esparser_queued_bufs++;
  assert(!memcmp(data+65,"abc",3));for(u32 i=0;i<13;i++)assert(data[i]==0xa5);
  finish_input();codec_vc1_picture_done(&session,0,0,0);assert(delivered==1&&queued[0].timestamp==123&&!session.esparser_queued_bufs);reset();
  /* Typed LMEM tails must map the last B before the older coded reference. */
- format.pixfmt=V4L2_PIX_FMT_VC1_ANNEX_L;state.sequence_seen=true;state.wmv3_flags=0x10;
+ format.pixfmt=V4L2_PIX_FMT_VC1_ANNEX_L;
+ state.wmv3=(struct wmv3_input){.sequence={0x40,0,0,0x10},.sequence_seen=true,.send_sequence=true};
  u8 p_tail[16]={1,0,0,0,0,0,0,0,0x20};
  vb=(struct vb2_v4l2_buffer){.vb2_buf={.data=p_tail,.payload=9,.capacity=sizeof(p_tail),.timestamp=200}};
  u8 p_capacity[64]={0};memcpy(p_capacity,p_tail,9);vb.vb2_buf.data=p_capacity;vb.vb2_buf.capacity=sizeof(p_capacity);
  assert(!codec_vc1_inspect_input(&session,&vb.vb2_buf,100));session.esparser_queued_bufs++;
+ assert(!state.wmv3.send_sequence&&p_capacity[3]==0x10&&p_capacity[33]==0x0d&&p_capacity[52]==0x20);
  u8 b_capacity[64]={1,0,0,0,0,0,0,0,0};vb.vb2_buf=(struct vb2_buffer){.data=b_capacity,.payload=9,.capacity=sizeof(b_capacity),.timestamp=100};
  assert(!codec_vc1_inspect_input(&session,&vb.vb2_buf,200));session.esparser_queued_bufs++;
  finish_input();codec_vc1_tail_done(&session,2,true);codec_vc1_tail_done(&session,1,false);
  assert(delivered==2&&queued[0].timestamp==100&&queued[1].timestamp==200&&!session.esparser_queued_bufs);reset();
+
+ /* Delayed firmware completions for drained pictures must not advance inputs. */
+ format.pixfmt=V4L2_PIX_FMT_VC1_ANNEX_L;
+ state.wmv3.sequence_seen=true;
+ feed_wmv3(0xfffff000u,100,false);
+ feed_wmv3(0xfffffff0u,200,false);
+ finish_input();
+ codec_vc1_tail_done(&session,0,false);
+ codec_vc1_tail_done(&session,1,false);
+ assert(delivered==2&&!session.esparser_queued_bufs);
+ feed_wmv3(0x1000,300,false);
+ feed_wmv3(0x2000,400,false);
+ codec_vc1_picture_done(&session,0,0xffffef20u,0);
+ codec_vc1_picture_done(&session,1,0x10,0);
+ assert(delivered==2&&state.pending==2&&session.esparser_queued_bufs==2);
+ codec_vc1_picture_done(&session,0,0x1020,0);
+ assert(delivered==3&&queued[2].timestamp==300);
+ finish_input();
+ codec_vc1_picture_done(&session,1,0x2020,0);
+ assert(delivered==4&&queued[3].timestamp==400&&!session.esparser_queued_bufs);
+ reset();
+
+ /* Firmware can reuse a slot without first sending its old completion. */
+ format.pixfmt=V4L2_PIX_FMT_VC1_ANNEX_L;
+ state.wmv3.sequence_seen=true;
+ feed_wmv3(0x1000,100,false);
+ finish_input();
+ codec_vc1_tail_done(&session,0,false);
+ feed_wmv3(0x2000,200,false);
+ finish_input();
+ /* This sequence cannot contain B frames, even if the mailbox type says B. */
+ core.bufferout=VC1_B_PICTURE<<3;
+ codec_vc1_picture_done(&session,0,0x2020,0);
+ assert(delivered==2&&queued[1].timestamp==200&&!session.esparser_queued_bufs);
+ reset();
+
+ /* An IRQ offset can precede the start of its Annex L packet. */
+ format.pixfmt=V4L2_PIX_FMT_VC1_ANNEX_L;
+ state.wmv3=(struct wmv3_input){.sequence={0x40,0,0,0x10},.sequence_seen=true};
+ feed_wmv3(0x1000,200,false);
+ feed_wmv3(0x2000,100,true);
+ feed_wmv3(0x3000,300,false);
+ core.bufferout=VC1_B_PICTURE<<3;
+ codec_vc1_picture_done(&session,2,0x2000-54,0);
+ assert(delivered==1&&queued[0].timestamp==100);
+ core.bufferout=1<<3;
+ codec_vc1_picture_done(&session,1,0x1000-38,0);
+ assert(delivered==2&&queued[1].timestamp==200);
+ finish_input();
+ codec_vc1_tail_done(&session,0,false);
+ assert(delivered==3&&queued[2].timestamp==300&&!session.esparser_queued_bufs);
+ reset();
  return 0;
 }

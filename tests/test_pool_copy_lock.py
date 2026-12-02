@@ -29,6 +29,8 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
 #define VB2_BUF_STATE_ERROR 2
 #define dev_warn(...) ((void)0)
 #define dev_err(...) ((void)0)
+#define trace_pool_capture_enabled() false
+#define trace_pool_capture(...) ((void)0)
 struct vb2_buffer {u64 timestamp;};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 sequence,flags,field,timecode;};
 struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;int list;bool eos;};

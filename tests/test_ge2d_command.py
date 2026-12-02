@@ -36,6 +36,10 @@ typedef int64_t ktime_t;
 #define PAGE_ALIGN(n) ALIGN((n), 4096)
 #define GFP_KERNEL 0
 #define WRITE_ONCE(target, value) ((target) = (value))
+#define READ_ONCE(target) (target)
+#define clamp(n,lo,hi) ((n)<(lo)?(lo):(n)>(hi)?(hi):(n))
+#define module_param(name,type,perm)
+#define MODULE_PARM_DESC(name,desc)
 #define MESON_CANVAS_WRAP_NONE 0
 #define MESON_CANVAS_BLKMODE_LINEAR 0
 #include "ge2d-layout.h"
@@ -48,6 +52,7 @@ static void *dma_alloc_coherent(void *dev,size_t sz,dma_addr_t *dma,int gfp) {(v
 static void dma_free_coherent(void *dev,size_t sz,void *v,dma_addr_t dma) {(void)dev;(void)sz;(void)v;(void)dma;}
 static u32 registers[128];
 static unsigned resets, starts, canvas_calls, barriers;
+static u32 canvas_stride[256];
 struct command_snapshot {u32 gen0,gen2,gen3,src_x,src_y,dst_x,dst_y,hstep,vstep,hsc,canvas,hphase,vphase,read_y;};
 static struct command_snapshot history[2];
 static int reset_error, canvas_error, poll_error;
@@ -73,7 +78,8 @@ static void ge2d_write(struct meson8b_ge2d *c,u32 r,u32 v) {
  history[starts%2]=(struct command_snapshot){registers[GEN_CTRL0/4],registers[GEN_CTRL2/4],registers[GEN_CTRL3/4],registers[SRC_CLIPX/4],registers[SRC_CLIPY/4],registers[DST_X/4],registers[DST_Y/4],registers[HSC_STEP/4],registers[VSC_STEP/4],registers[SC_MISC/4],registers[DST_CANVAS/4],registers[HSC_INI/4],registers[VSC_INI/4],registers[SRC_Y/4]};starts++;}
 }
 static int meson_canvas_config(void *c,unsigned i,dma_addr_t a,u32 s,u32 h,int w,int b,int e) {
- (void)c;(void)i;(void)a;assert((s>=8 && s<=8192 && !(s&7)) && h&&h<=1088 && !w && !b && !e);canvas_calls++;return canvas_error;
+ (void)c;(void)a;assert((s>=8 && s<=8192 && !(s&7)) && h&&h<=1088 && !w && !b && !e);
+ assert(i<256);canvas_stride[i]=s;canvas_calls++;return canvas_error;
 }
 static u32 readl(void *r) {
  if (r!=(unsigned char *)registers+STATUS0)
@@ -145,8 +151,13 @@ int main(void) {
  /* Semiplanar copy skips resetting between Y and UV passes after Y succeeds. */
  {
   unsigned sb=starts,rb=resets;
+  input.plane_stride[1]=544;
+  output.plane_stride[1]=576;
   assert(!ge2d_blit(&c,&input,&output,&crop));
   assert(starts==sb+2 && resets==rb+1);
+  assert(canvas_stride[c.src_canvas]==544 && canvas_stride[c.dst_canvas]==576);
+  input.plane_stride[1]=0;
+  output.plane_stride[1]=0;
  }
  crop=(struct meson8b_ge2d_crop){.left=2,.top=2,.width=256,.height=16};
  output.width=256;output.height=16;output.stride=256;output.address[1]=0x201000;
@@ -160,7 +171,10 @@ int main(void) {
  crop=(struct meson8b_ge2d_crop){.width=384,.height=32};
  input.address[1]=0x104000;output.address[1]=0x201000;
  input.width=384;output.width=256;
+ input.plane_stride[1]=544;output.plane_stride[1]=320;
  assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(canvas_stride[c.src_uv_canvas]==544 && canvas_stride[c.dst_uv_canvas]==320);
+ input.plane_stride[1]=0;output.plane_stride[1]=0;
  assert(((registers[SC_MISC/4]>>15)&0x1fff)==82);
  assert(registers[HSC_ADV/4]==123u<<24);
  assert(registers[GEN_CTRL0/4]==BIT(0) && !registers[SRC_FMT/4]);
@@ -232,14 +246,28 @@ int main(void) {
  output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.address={0x200000,0x204000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV21};
  crop=(struct meson8b_ge2d_crop){.width=512,.height=32};
  unsigned starts_before=starts;
- assert(!ge2d_blit(&c,&input,&output,&crop));
- assert(starts==starts_before+1);
- assert(((registers[GEN_CTRL2/4]>>19)&0xf)==14&&((registers[GEN_CTRL3/4]>>19)&0xf)==9);
+ for(unsigned swap=0;swap<2;swap++){
+  input.format=swap?MESON8B_GE2D_FMT_NV21:MESON8B_GE2D_FMT_NV12;
+  output.format=swap?MESON8B_GE2D_FMT_NV12:MESON8B_GE2D_FMT_NV21;
+  starts_before=starts;
+  unsigned order_resets=resets;
+  assert(!ge2d_blit(&c,&input,&output,&crop));
+  assert(starts==starts_before+2&&resets==order_resets+1);
+  assert(registers[GEN_CTRL0/4]==BIT(0)&&!registers[SRC_FMT/4]);
+  assert(registers[SRC_CLIPX/4]==255&&registers[DST_X/4]==255);
+  assert(((registers[GEN_CTRL2/4]>>3)&0xf)==(swap?14u:15u));
+  assert(((registers[GEN_CTRL3/4]>>19)&0xf)==(swap?10u:9u));
+ }
  /* YUV420 and YVU420 route Cb/Cr to src_uv_canvas vs src_v_canvas. */
  input=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.address={0x100000,0x104000,0x105000},.little_endian=true,.format=MESON8B_GE2D_FMT_YVU420};
  output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.address={0x200000,0x204000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV12};
+ starts_before=starts;
+ unsigned planar_resets=resets;
  assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(starts==starts_before+2&&resets==planar_resets+1);
  assert(registers[SRC_CANVAS/4]==((3u<<24)|(7u<<16)|(5u<<8)));
+ assert(!(registers[GEN_CTRL0/4]&(BIT(10)|BIT(11))) && !registers[SRC_FMT/4]);
+ assert(registers[SRC_CLIPX/4]==255&&registers[DST_X/4]==255);
  input.format=MESON8B_GE2D_FMT_YUV420;
  assert(!ge2d_blit(&c,&input,&output,&crop));
  assert(registers[SRC_CANVAS/4]==((3u<<24)|(5u<<16)|(7u<<8)));
@@ -261,13 +289,17 @@ int main(void) {
  input.address[0]=0x200000;output.address[0]=0x100000;
  assert(!ge2d_blit(&c,&output,&input,&crop));
  assert(registers[GEN_CTRL2/4]==(BIT(23)|(5u<<19)|(1u<<16)|BIT(7)|(5u<<3)|2u));
- /* 90-degree rotation swaps scaled axes, sets dst_xy_swap and chroma phase bits. */
+ /* NV12 rotation and flips transform the luma and chroma grids separately. */
  input=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.address={0x100000,0x104000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV12};
  output=(struct meson8b_ge2d_image){.width=32,.height=512,.stride=32,.address={0x200000,0x204000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV12};
  crop=(struct meson8b_ge2d_crop){.width=512,.height=32,.rotate=90,.vflip=true};
+ starts_before=starts;unsigned transform_resets=resets;
  assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(starts==starts_before+2&&resets==transform_resets+1);
  assert((registers[CMD_CTRL/4]&(BIT(7)|BIT(6)|BIT(5)|BIT(0)))==(BIT(7)|BIT(6)|BIT(5)|BIT(0)));
- assert(((registers[SRC_X/4]>>30)&3)==3&&((registers[SRC_Y/4]>>30)&3)==3);
+ assert(registers[GEN_CTRL0/4]==BIT(0)&&!registers[SRC_FMT/4]);
+ assert(registers[SRC_CLIPX/4]==255&&registers[SRC_CLIPY/4]==15);
+ assert(registers[DST_X/4]==15&&registers[DST_Y/4]==255);
  /* ABGR32 constant-alpha blend and ARGB32 dual-source SRC_OVER onto XRGB32. */
  input=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=2048,.address={0x100000},.little_endian=true,.format=MESON8B_GE2D_FMT_ABGR32};
  output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=2048,.address={0x200000},.little_endian=true,.format=MESON8B_GE2D_FMT_XRGB32};
@@ -361,6 +393,15 @@ int main(void) {
  assert(ge2d_copy(&c,0x100000,0x200000,512,32,true)==-ETIMEDOUT);
  assert(c.offline&&!c.irq_enabled&&irq_waits==3&&status_reads==1);
  c.offline=false;status_count=0;
+ /* Clamping zero timeout still exercises bounded poll timeout and isolation. */
+ c.offline=false;c.irq_enabled=false;poll_error_at=0;status_count=1;status_reads=0;status_samples[0]=BIT(0);
+ command_timeout_us=0;
+ assert(ge2d_copy(&c,0x100000,0x200000,512,32,true)==-ETIMEDOUT);
+ assert(poll_limit==1&&c.offline);
+ command_timeout_us=U32_MAX;c.offline=false;status_count=0;
+ assert(!ge2d_copy(&c,0x100000,0x200000,512,32,true));
+ assert(poll_limit==COMMAND_TIMEOUT_US);
+ command_timeout_us=COMMAND_TIMEOUT_US;
  /* The second scale pass failing leaves DMA reset; no following work can run. */
  poll_error_at=starts+2;unsigned before_failure=starts;
  assert(ge2d_blit(&c,&input,&output,&crop)==-ETIMEDOUT&&starts==before_failure+2&&c.offline);

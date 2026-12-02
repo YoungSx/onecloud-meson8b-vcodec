@@ -324,6 +324,7 @@ typedef uint32_t u32;
 #define VDEC_REVISION_GXBB 2
 #define V4L2_FIELD_NONE 0
 #define V4L2_PIX_FMT_MPEG4 1
+#define V4L2_PIX_FMT_VC1_ANNEX_L 2
 #include "dos_regs.h"
 struct device { int unused; };
 struct vdec_platform { int revision; };
@@ -396,6 +397,15 @@ int main(void) {
     assert(mps_count == 2 && mps_history[0] == 0 && mps_history[1] == 1);
 
     reset_sim();
+    format.pixfmt = V4L2_PIX_FMT_VC1_ANNEX_L;
+    lmem[0x52] = 2; lmem[0x56] = 1; lmem[0x57] = 0;
+    regs[AV_SCRATCH_8 / 4] = 0xfffffff7u;
+    assert(!amvdec_flush_lmem_tail(&s));
+    assert(done_count == 2 && done_slots[0] == 0 && done_slots[1] == 1);
+    assert(regs[AV_SCRATCH_8 / 4] == 0xfffffff7u);
+
+    reset_sim();
+    format.pixfmt = V4L2_PIX_FMT_MPEG4;
     lmem[0x52] = 3; lmem[0x53] = 0x5; lmem[0x55] = 2; lmem[0x56] = 0; lmem[0x57] = 1;
     amvdec_flush_lmem_tail(&s);
     assert(done_count == 2 && done_slots[0] == 2 && done_slots[1] == 0);

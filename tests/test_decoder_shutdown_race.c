@@ -17,6 +17,7 @@ typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t dma_addr_t;
 #define VDEC_REVISION_SM1 2
 #define V4L2_FIELD_NONE 0
 #define V4L2_PIX_FMT_MPEG4 1
+#define V4L2_PIX_FMT_VC1_ANNEX_L 2
 #define V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE 1
 #define V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE 2
 #define V4L2_FMT_FLAG_DYN_RESOLUTION 1

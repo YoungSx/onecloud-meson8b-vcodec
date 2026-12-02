@@ -58,7 +58,9 @@ int main(void){struct format f={.flags=V4L2_FMT_FLAG_DYN_RESOLUTION};struct amvd
 #include <errno.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include <string.h>
 typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t dma_addr_t;
+#include "wmv3-header.h"
 #define V4L2_PIX_FMT_VP9 1
 #define V4L2_PIX_FMT_H263 2
 #define V4L2_PIX_FMT_VC1_ANNEX_L 3
