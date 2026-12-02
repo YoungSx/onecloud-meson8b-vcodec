@@ -4217,3 +4217,18 @@ v0.6.24 候选在 `BGRX32` 的 90° `BLEND_OVER` 中把 X 字节当成 alpha，
 文件、系统 FFmpeg、五个容器和五项 HTTP 检查通过，默认 NEON 下帧池归零。
 本次为短流和热部署验收，真实 DMA 停滞恢复继续由
 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) 跟踪。
+
+## 12-02 OpenList 视频缩略图硬解
+
+[onecloud-v4.2.10-3](https://github.com/YoungSx/OpenList/releases/tag/onecloud-v4.2.10-3)
+后端 `ccc299a` 在 WanOS 的 v0.6.25 驱动上使用原版 FFmpeg 8.1.3。隔离实例
+省略 `video_thumb_hwaccel`，1080p H.264 和 320×180 HEVC 请求的硬解帧计数
+分别增加 19 和 5，输出 144×81 PNG，与显式软解的 PNG 逐字节一致。缓存命中
+无新增硬解帧。HLS 占用硬件时捕获到缩略图软解进程，HLS 六段独立软解
+282/282 帧，视频时间线与跨分段音频 DTS 通过，结束后解码池归零。
+
+该轮冷缓存 H.264 软解与硬解分别为 2.40 s 和 2.36 s，HEVC 分别为
+1.03 s 和 1.28 s。短样片结果有波动，未建立稳定的提速或 CPU 降幅。
+生产切换中，验收脚本先后因探错 API 端口和 API 尚未开始监听触发回退。
+加入就绪等待后，同一发行镜像切换通过。OpenList 初始化 API 返回已初始化，
+五项 HTTP 检查通过，保留已校验的 v4.2.10-2 镜像、Compose 和数据备份。
