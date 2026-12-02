@@ -4176,3 +4176,20 @@ OneCloud S805 / Linux 5.15.79-meson 临时加载上述候选模块（在役默�
   两次均得到健康包一致的 SHA-256；内核与驱动 DMA/canvas 检查未见 `venc` MFDIN 或
   `ge2d` 已知越界，超时复位注入测试未执行，本次并发崩溃（DMA、CMA 页迁移、存储或供电）
   的根因仍未定论，按 `#34` 保留现场与完整日志归档于工作区外。
+
+## GE2D BGRA32 与 BGRX32
+
+`886841c` 在独立 GE2D 的 OUTPUT 和 CAPTURE 队列加入 `BGRA32`（`RA24`，
+内存字节 A/B/G/R）与 `BGRX32`（`RX24`，X/B/G/R）。主机回归覆盖格式枚举、
+奇数宽度的步长和容量、色序寄存器与逐像素 alpha 选择。`make test` 和
+Linux 5.15.79 ARM 外部模块、导出补丁构建通过。
+
+OneCloud S805 / Linux 5.15.79-meson 临时加载候选 `meson8b-ge2d.ko`，
+SHA-256 为 `fd26042727a2ecebd718519d44141d0d6a015f25e0fefd2f195a4e68ed558343`。
+用 65×35 软件图案在 MMAP 和导入 DMA-BUF 各验证 18 幅。与 `ARGB32` 双向
+转换及 90° 旋转逐像素匹配，带 alpha 的复制保留 alpha 字节。黑底混合时，
+`BGRA32` 按像素 alpha 混合，`BGRX32` 的填充字节不参与混合，RGB 最大误差
+不超过 1。NV12M 原尺寸复制和 2:1 缩小各通过 3/3 帧。已卸载候选并恢复
+v0.6.23 默认 NEON，包清单、解码池归零、五个容器和五项 HTTP 检查通过。
+本次新增格式以短流验收，其他布局和真实 DMA 停滞后的恢复继续由
+[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) 跟踪。
