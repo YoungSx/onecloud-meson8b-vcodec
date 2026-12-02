@@ -64,6 +64,34 @@ def digest(path):
     return sha.hexdigest()
 
 
+def output_hashes(path):
+    hashes = {"output_sha256": digest(path)}
+    if path.suffix.lower() != ".m3u8":
+        return hashes
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if (not lines or lines[0] != "#EXTM3U" or "#EXT-X-ENDLIST" not in lines
+            or any("URI=" in line or line.startswith("#EXT-X-KEY:")
+                   for line in lines if line.startswith("#"))):
+        raise ValueError("expected a complete, unencrypted local HLS media playlist")
+
+    root = path.parent.resolve()
+    segments = {}
+    for name in lines:
+        if name.startswith("#") or name in segments:
+            continue
+        relative = Path(name)
+        segment = (root / relative).resolve()
+        if (relative.is_absolute() or relative.suffix.lower() != ".ts"
+                or any(char in name for char in ":?#%\\")
+                or root not in segment.parents):
+            raise ValueError(f"HLS segment must be a local MPEG-TS file: {name}")
+        segments[name] = digest(segment)
+    if not segments:
+        raise ValueError("HLS playlist has no media segments")
+    hashes["hls_segment_sha256"] = segments
+    return hashes
+
+
 def frame_hashes(text):
     rows = []
     for line in text.splitlines():
@@ -318,8 +346,11 @@ def main():
                     not isinstance(measured.get("wall_seconds"), (float, int)) or
                     not math.isfinite(measured["wall_seconds"]) or measured["wall_seconds"] <= 0):
                 raise ValueError("pending measurement does not match verification requirements")
-            if measured.get("output_sha256") != digest(args.output):
+            current_hashes = output_hashes(args.output)
+            if measured.get("output_sha256") != current_hashes["output_sha256"]:
                 raise ValueError("output SHA-256 differs from pending measurement")
+            if measured.get("hls_segment_sha256") != current_hashes.get("hls_segment_sha256"):
+                raise ValueError("HLS segment SHA-256 differs from pending measurement")
             report.update(measured, status="failed", content_passed=False,
                           audio_timeline_checked=False, video_quality_checked=False)
         else:
@@ -328,7 +359,7 @@ def main():
         if report["returncode"] != 0:
             raise ValueError("pipeline command failed or timed out")
         if args.measure_only:
-            report.update(status="pending_verification", output_sha256=digest(args.output),
+            report.update(output_hashes(args.output), status="pending_verification",
                           requirements=requirements)
         else:
             verify_report(args, report)

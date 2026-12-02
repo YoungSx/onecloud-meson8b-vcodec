@@ -55,8 +55,8 @@ python3 scripts/measure-pipeline.py --stage av-hls \
 可显式调整；它不放宽逐幅断口检查。JSON分别标记`audio_timeline_checked`
 与`audio_content_checked`，后者当前为false：不校验波形质量或音轨选择是否
 符合应用要求。视频仍核对完整帧数及可选参考哈希；解码错误、音频缺失/
-缩短、错位、断口和分段缺失均不能算成功。m3u8的`output_sha256`只覆盖
-列表，归档还须保留全部分段及其SHA256。
+缩短、错位、断口和分段缺失均不能算成功。m3u8 的 `output_sha256` 覆盖
+列表。分离测量另用 `hls_segment_sha256` 记录各分段的散列。
 
 有损视频验收可增加 `--video-reference reference.mp4 --minimum-plane-psnr 30`，
 逐帧检查 Y/U/V 都严格超过30 dB。参考也必须完整解码为指定帧数；按帧序比较，
@@ -67,10 +67,12 @@ python3 scripts/measure-pipeline.py --stage av-hls \
 
 要将执行和验图分别放在测试设备与工作机上，测试设备使用原命令并加
 `--measure-only`。生成的 JSON 标记为 `pending_verification`，包含原始计时、
-验收参数和输出文件的 SHA-256。传回该报告、输出以及完整分段清单后，在工作机
+验收参数和输出文件的 SHA-256。分离模式的 HLS 支持已结束、未加密、以相对
+路径引用同目录树内 MPEG-TS 分段的媒体列表。传回该报告、列表和所有分段后，在工作机
 使用相同的阶段、帧数、媒体时长及验收选项，加 `--verify-measurement` 指向
-原报告，并指定新的 `--report` 路径。工作机在核对输出 SHA-256 后验图，
-按设备记录的墙钟时间判定速度门槛。
+原报告，并指定新的 `--report` 路径。工作机核对列表和各分段 SHA-256 后
+验图，按设备记录的墙钟时间判定速度门槛。旧 HLS 待验证报告如缺分段散列，
+须重新生成测量报告。
 
 例如测试设备运行原有命令并使用 `--report measured.json --measure-only`，
 工作机可按以下方式验证相应的 60 秒结果：
@@ -523,8 +525,9 @@ encoder copied/copy_ns=0。正式NEON继续使用原模块，可选GE2D修复单
     `-d dumb` 零复制输入为 `15.573 s`（`0.642×`，`direct_frames=300, copy_ns=0`，
     `CmaFree` 最低 `0–401 KiB`）。
 - **已定位的 1.3× 瓶颈**：
-  - 官方 `7.0.2` `v4l2_m2m` 仅走 MMAP 缓冲且无标准 V4L2 缩放滤镜，每帧仍经历三次
-    3.1 MiB 搬运（`vdec` NEON 字节序/复制、`ffmpeg` 用户态缓冲复制与 `venc_stage_input`）；
+  - 官方 `7.0.2` `v4l2_m2m` 使用 MMAP，解码包装直接引用 CAPTURE 映射，
+    编码包装把 AVFrame 复制到 OUTPUT 映射。默认 NEON 视频链还包含解码的字节序
+    转换和驱动的 `venc_stage_input` 复制。
   - `1080p` `amvdec_get_output_size_wh(1920, 1080)=2097152 > 1920*1080` 使每帧导入
     DMA-BUF 仍触发 3 MiB `DMA_BIDIRECTIONAL` `amvdec_clear_padding()` 缓存同步，且
     未缩放 `NV12->NV12` 在 `ge2d_blit()` 中仍拆分为 Y/UV 两次复位与命令轮询；

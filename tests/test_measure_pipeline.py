@@ -102,6 +102,49 @@ class PipelineMeasurementTests(unittest.TestCase):
                 timed.assert_called_once()
                 decode.assert_called_once()
 
+    def test_separate_hls_verification_checks_each_segment_before_decode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            device, host = root / "device", root / "host"
+            device.mkdir()
+            host.mkdir()
+            playlist = "#EXTM3U\n#EXTINF:1,\nsegment.ts\n#EXT-X-ENDLIST\n"
+            for location in (device, host):
+                (location / "output.m3u8").write_text(playlist)
+                (location / "segment.ts").write_bytes(b"measured media")
+            pending = root / "pending.json"
+            verified = root / "verified.json"
+            args = ["measure", "--stage", "full", "--frames", "1", "--media-seconds", "1"]
+
+            def run(location, *options):
+                with mock.patch.object(sys, "argv", args + [
+                    "--output", str(location / "output.m3u8"), *options,
+                ]):
+                    return measure.main()
+
+            # The timed command normally creates the output after the new-file check.
+            (device / "output.m3u8").unlink()
+
+            def produce(*_):
+                (device / "output.m3u8").write_text(playlist)
+                return {"returncode": 0, "wall_seconds": 1}
+
+            with mock.patch.object(measure, "measure", side_effect=produce), \
+                 mock.patch.object(measure, "verify", return_value={"frames": 1}) as decode:
+                self.assertFalse(run(device, "--report", str(pending), "--measure-only", "--", "command"))
+                hashes = json.loads(pending.read_text())["hls_segment_sha256"]
+                self.assertEqual(hashes, {"segment.ts": measure.digest(device / "segment.ts")})
+
+                options = ["--report", str(verified), "--verify-measurement", str(pending)]
+                (host / "segment.ts").write_bytes(b"replacement media")
+                self.assertTrue(run(host, *options))
+                self.assertIn("HLS segment SHA-256 differs", json.loads(verified.read_text())["error"])
+                decode.assert_not_called()
+
+                (host / "segment.ts").write_bytes(b"measured media")
+                self.assertFalse(run(host, *options))
+                decode.assert_called_once()
+
     @staticmethod
     def timeline():
         return {"streams": [
