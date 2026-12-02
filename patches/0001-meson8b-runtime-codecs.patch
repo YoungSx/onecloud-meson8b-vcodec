@@ -20034,7 +20034,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/ge2d-layout.h
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,279 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef MESON8B_GE2D_LAYOUT_H
 +#define MESON8B_GE2D_LAYOUT_H
@@ -20059,6 +20059,8 @@
 +	MESON8B_GE2D_FMT_RGBA32,
 +	MESON8B_GE2D_FMT_ARGB32,
 +	MESON8B_GE2D_FMT_RGB565,
++	MESON8B_GE2D_FMT_BGRA32,
++	MESON8B_GE2D_FMT_BGRX32,
 +};
 +
 +enum meson8b_ge2d_blend {
@@ -20124,12 +20126,13 @@
 +
 +static inline bool meson8b_ge2d_format_is_rgb(enum meson8b_ge2d_format fmt)
 +{
-+	return fmt >= MESON8B_GE2D_FMT_RGB24 && fmt <= MESON8B_GE2D_FMT_RGB565;
++	return fmt >= MESON8B_GE2D_FMT_RGB24 && fmt <= MESON8B_GE2D_FMT_BGRX32;
 +}
 +
 +static inline bool meson8b_ge2d_format_has_alpha(enum meson8b_ge2d_format fmt)
 +{
-+	return fmt >= MESON8B_GE2D_FMT_ABGR32 && fmt <= MESON8B_GE2D_FMT_ARGB32;
++	return (fmt >= MESON8B_GE2D_FMT_ABGR32 && fmt <= MESON8B_GE2D_FMT_ARGB32) ||
++	       fmt == MESON8B_GE2D_FMT_BGRA32;
 +}
 +
 +static inline bool meson8b_ge2d_grey_mismatch(enum meson8b_ge2d_format a,
@@ -20156,6 +20159,8 @@
 +	case MESON8B_GE2D_FMT_ABGR32:
 +	case MESON8B_GE2D_FMT_RGBA32:
 +	case MESON8B_GE2D_FMT_ARGB32:
++	case MESON8B_GE2D_FMT_BGRA32:
++	case MESON8B_GE2D_FMT_BGRX32:
 +		return 4;
 +	default:
 +		return 1;
@@ -20207,7 +20212,7 @@
 +	enum meson8b_ge2d_format fmt = meson8b_ge2d_resolved_format(image);
 +	u32 stride, size, bpp, planes, min_stride, i, j;
 +
-+	if ((u32)image->format > MESON8B_GE2D_FMT_RGB565 ||
++	if ((u32)image->format > MESON8B_GE2D_FMT_BGRX32 ||
 +	    (u32)image->colorspace > MESON8B_GE2D_CS_BT709_FULL)
 +		return -EINVAL;
 +	if (meson8b_ge2d_layout(image->width, image->height, &stride, &size))
@@ -20405,7 +20410,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/meson8b-ge2d.c
-@@ -0,0 +1,1753 @@
+@@ -0,0 +1,1757 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* S805 canvas GE2D; register protocol from Hardkernel Linux 5aed95d35d25.
 + * A byte-plane self-test proves endian conversion before exposing the device.
@@ -20616,9 +20621,11 @@
 +		[MESON8B_GE2D_FMT_RGBA32] = { 3, 2, 2, false, false, false, false },
 +		[MESON8B_GE2D_FMT_ARGB32] = { 3, 3, 3, false, false, false, false },
 +		[MESON8B_GE2D_FMT_RGB565] = { 1, 5, 5, false, false, false, false },
++		[MESON8B_GE2D_FMT_BGRA32] = { 3, 0, 0, false, false, false, false },
++		[MESON8B_GE2D_FMT_BGRX32] = { 3, 0, 0, false, false, false, false },
 +	};
 +
-+	if (fmt <= MESON8B_GE2D_FMT_DEFAULT || fmt > MESON8B_GE2D_FMT_RGB565)
++	if (fmt <= MESON8B_GE2D_FMT_DEFAULT || fmt > MESON8B_GE2D_FMT_BGRX32)
 +		return NULL;
 +	return &table[fmt];
 +}
@@ -21251,6 +21258,8 @@
 +	{ V4L2_PIX_FMT_RGBA32, MESON8B_GE2D_FMT_RGBA32, 1, true },
 +	{ V4L2_PIX_FMT_ARGB32, MESON8B_GE2D_FMT_ARGB32, 1, true },
 +	{ V4L2_PIX_FMT_RGB565, MESON8B_GE2D_FMT_RGB565, 1, true },
++	{ V4L2_PIX_FMT_BGRA32, MESON8B_GE2D_FMT_BGRA32, 1, true },
++	{ V4L2_PIX_FMT_BGRX32, MESON8B_GE2D_FMT_BGRX32, 1, true },
 +};
 +
 +static const struct ge2d_v4l2_fmt *ge2d_find_v4l2_fmt(u32 fourcc)

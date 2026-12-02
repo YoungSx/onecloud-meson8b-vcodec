@@ -315,6 +315,18 @@ int main(void) {
  assert(registers[ALU_CTRL/4]==((6u<<16)|(7u<<12)|(1u<<4)|3u));
  assert(!(registers[CMD_CTRL/4]&BIT(9))&&(registers[DST_CANVAS/4]==(4u|(8u<<8))));
  assert(!(registers[CMD_CTRL/4]&(BIT(4)|BIT(3))));
+ /* BGRA32 and BGRX32 share color map 0; only BGRA32 supplies pixel alpha. */
+ input.format=MESON8B_GE2D_FMT_BGRA32;
+ output.format=MESON8B_GE2D_FMT_BGRX32;
+ assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(registers[GEN_CTRL2/4]==(BIT(23)|(3u<<16)|BIT(15)|(3u<<8)|BIT(7)|3u));
+ assert(registers[ALU_CTRL/4]==((6u<<16)|(7u<<12)|(1u<<4)|3u));
+ input.format=MESON8B_GE2D_FMT_BGRX32;
+ output.format=MESON8B_GE2D_FMT_BGRA32;
+ assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(registers[ALU_CTRL/4]==((12u<<16)|(13u<<12)|(6u<<4)|7u));
+ input.format=MESON8B_GE2D_FMT_ARGB32;
+ output.format=MESON8B_GE2D_FMT_XRGB32;
  /* Blend-over with flip/rotation reverses SRC2 alongside SRC and keeps SRC_Y top..bottom. */
  crop=(struct meson8b_ge2d_crop){.width=512,.height=32,.rotate=180,.hflip=true,.blend=MESON8B_GE2D_BLEND_OVER,.global_alpha=200};
  assert(!ge2d_blit(&c,&input,&output,&crop));

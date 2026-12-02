@@ -208,9 +208,11 @@ static const struct ge2d_hw_fmt *ge2d_find_hw_fmt(enum meson8b_ge2d_format fmt)
 		[MESON8B_GE2D_FMT_RGBA32] = { 3, 2, 2, false, false, false, false },
 		[MESON8B_GE2D_FMT_ARGB32] = { 3, 3, 3, false, false, false, false },
 		[MESON8B_GE2D_FMT_RGB565] = { 1, 5, 5, false, false, false, false },
+		[MESON8B_GE2D_FMT_BGRA32] = { 3, 0, 0, false, false, false, false },
+		[MESON8B_GE2D_FMT_BGRX32] = { 3, 0, 0, false, false, false, false },
 	};
 
-	if (fmt <= MESON8B_GE2D_FMT_DEFAULT || fmt > MESON8B_GE2D_FMT_RGB565)
+	if (fmt <= MESON8B_GE2D_FMT_DEFAULT || fmt > MESON8B_GE2D_FMT_BGRX32)
 		return NULL;
 	return &table[fmt];
 }
@@ -843,6 +845,8 @@ static const struct ge2d_v4l2_fmt ge2d_v4l2_formats[] = {
 	{ V4L2_PIX_FMT_RGBA32, MESON8B_GE2D_FMT_RGBA32, 1, true },
 	{ V4L2_PIX_FMT_ARGB32, MESON8B_GE2D_FMT_ARGB32, 1, true },
 	{ V4L2_PIX_FMT_RGB565, MESON8B_GE2D_FMT_RGB565, 1, true },
+	{ V4L2_PIX_FMT_BGRA32, MESON8B_GE2D_FMT_BGRA32, 1, true },
+	{ V4L2_PIX_FMT_BGRX32, MESON8B_GE2D_FMT_BGRX32, 1, true },
 };
 
 static const struct ge2d_v4l2_fmt *ge2d_find_v4l2_fmt(u32 fourcc)

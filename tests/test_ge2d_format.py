@@ -152,12 +152,16 @@ int main(void){
  desc.index=14;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_XRGB32);
  desc.index=17;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_ARGB32);
  desc.index=18;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_RGB565);
- desc.index=19;assert(ge2d_enum_fmt(NULL,NULL,&desc)==-EINVAL);
+ desc.index=19;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_BGRA32);
+ desc.index=20;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_BGRX32);
+ desc.index=21;assert(ge2d_enum_fmt(NULL,NULL,&desc)==-EINVAL);
  desc.type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;desc.index=5;
  assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_RGB24);
  desc.index=12;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_ARGB32);
  desc.index=13;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_RGB565);
- desc.index=14;assert(ge2d_enum_fmt(NULL,NULL,&desc)==-EINVAL);
+ desc.index=14;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_BGRA32);
+ desc.index=15;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_BGRX32);
+ desc.index=16;assert(ge2d_enum_fmt(NULL,NULL,&desc)==-EINVAL);
  assert(!ge2d_get_fmt(NULL,&c.fh,&f));
  f=(struct v4l2_format){.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
  .fmt.pix_mp={.width=854,.height=480,.pixelformat=V4L2_PIX_FMT_NV12M,
@@ -179,6 +183,14 @@ int main(void){
  assert(!ge2d_set_fmt(NULL,&c.fh,&f));
  assert(c.input.plane_fmt[0].bytesperline==896&&c.input.plane_fmt[1].bytesperline==512);
  assert(c.input.plane_fmt[1].sizeimage==512*240&&c.input.plane_fmt[2].sizeimage==576*240);
+ f=(struct v4l2_format){.type=output_type,
+ .fmt.pix_mp={.width=65,.height=33,.pixelformat=V4L2_PIX_FMT_BGRA32}};
+ assert(!ge2d_set_fmt(NULL,&c.fh,&f));
+ assert(c.input.num_planes==1&&c.input.plane_fmt[0].bytesperline==288);
+ assert(c.input.plane_fmt[0].sizeimage==288*33);
+ f.type=capture_type;f.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_BGRX32;
+ assert(!ge2d_set_fmt(NULL,&c.fh,&f)&&c.output.pixelformat==V4L2_PIX_FMT_BGRX32);
+ assert(c.output.num_planes==1&&c.output.plane_fmt[0].sizeimage==288*33);
  return 0;
 }
 '''
