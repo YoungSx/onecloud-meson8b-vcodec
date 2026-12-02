@@ -7,6 +7,14 @@ changed.
 
 ## Unreleased
 
+## v0.6.24 — 2026-12-02
+
+- Support BGRA32 and BGRX32 input and output on the optional GE2D V4L2 device.
+- Release GE2D blend staging memory on last close and reject blend mode changes
+  while buffers are allocated for YUV capture.
+- Complete whole-file hashes beyond the retained page sample limit and add
+  independent LAN and Tailnet observation to the diagnostics tools.
+
 ## v0.6.23 — 2026-12-02
 
 - Preserve WMV3 reference pictures across decoder STOP/START and keep B-frame
