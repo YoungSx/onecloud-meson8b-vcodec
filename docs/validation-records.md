@@ -3700,6 +3700,16 @@ Simple/Main 档次检查拒绝，不交付图像，符合当前能力边界。�
 这两项行为的接口。以上是工作机对照，原件仅在本地归档。
 见 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)。
 
+补充核对网心云 V2.5.1 已归档内核的 `amvdec_vc1_probe`。
+格式 10（WMV3）和格式 11（WVC1）分别向 DOS `AV_SCRATCH_4`
+（偏移 `0x2710`）写入 0 和 1，之后共用 `amvdec_loadmc(vc1_mc)`。
+该符号的前 3293 个字与本项目 VC-1 微码的有效字逐字节一致，SHA-256 为
+`6b4b4f2c4a09c897fe9efd6a58092f49b92a2c2affd43e0f5324036f54ed3573`。
+固定 Hardkernel 的 `vvc1_init` 和当前驱动使用相同的格式选择值。这些
+初始化路径中未见早期 WMV3 的独立选择值。原厂用户态送入微码的码流字节
+及原厂对早期样片的解码结果仍待对照。
+[固定 Hardkernel 实现](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/vvc1.c#L823)
+
 ## 12-01 并行转换与编码预拷贝候选
 
 OneCloud S805 / Linux 5.15.79-meson 临时加载基于 `a2d5a84` 的工作区候选。
