@@ -243,6 +243,19 @@ MVC 的厂商固件按视图分别申请参考区和显示槽，通过显示 POC
 也逐像素通过。两路实机图像和标准 CAPTURE 布局继续由
 [#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28) 跟踪。
 
+同一完整 MVC 输入（SHA-256
+`2bb0838ab29ada32fae347af08929d58ceb51106beb4994540282dc9237805d5`）
+由原版 FFmpeg 6.1.1 严格解码时在从属 SPS 处失败。默认容错模式输出
+9 幅，其可见 Y/U/V 仅与 JMVC 的基础视图完全一致。双视图验收须与
+JMVC 的两路各 9 幅比较，并核对视图标识和 POC 配对。
+
+按固定厂商 `vh264mvc.c` 的分配公式，若两视图均为 Level 4.1、
+1920×1088、四个参考项，则每视图要 9 个解码或显示槽。两路图像槽、
+参考工作区和 640 KiB 固件工作区合计 61.88 MiB。加本项目的 4 MiB
+VIFIFO 已达 65.88 MiB，尚未计 CAPTURE 或其他业务。该计算约束直接
+移植的资源预算。320×240 双视图样片可作为后续独立验收输入。
+[固定厂商实现](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/vh264mvc.c#L485)
+
 11-28 一手源码与 UAPI/工具链再核对补充确认：`linux-5.15.79` `videodev2.h` 仍无 `AVS`/`RV30`/`RV40`/`DIV3` 压缩格式（已含 `V4L2_PIX_FMT_XVID` 与 `V4L2_PIX_FMT_H264_MVC`），官方 FFmpeg 7.0.2 亦无 `wmv3`/`avs`/`rv*`/`div3`/`h264_mvc`/`jpeg` M2M 解码器映射；`vreal.c` 依赖 `rmparser` 与 RV8 `LMEM_DMA`，`vh264mvc.c` 依赖 CCPU `CPC_P=0xc00` 与双视图 DPB。当前仅 [#30](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/30) 独立 JPEG 解码已完成移植并补全 `SOF2` 拒绝、`STREAMOFF` 重开、1295 字微码核对与 `JPEG->H264` 验收，其余 P3 路径继续保持研究/开放状态，不开放虚假能力枚举。
 
 旧格式 IRQ handler 已纠正一个确定的错误边界：MPEG-1/2 的1–8、
