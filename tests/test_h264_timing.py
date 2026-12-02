@@ -92,6 +92,9 @@ class H264TimingTests(unittest.TestCase):
                     with self.subTest(capture=capture, batch=batch, seed=seed):
                         self.replay("stream", capture, batch, seed)
 
+    def test_drain_tail_spans_several_irq_batches(self):
+        self.replay("split-tail")
+
     def test_irq_arrives_while_another_slot_is_copied(self):
         self.replay("copy-irq")
 
@@ -112,6 +115,8 @@ class H264TimingTests(unittest.TestCase):
              "\tWRITE_ONCE(sess->last_irq_jiffies, get_jiffies_64());",
              "", "wait"),
             ("no-pts-sort", "&& sess->should_stop) {", "&& false) {", "stream"),
+            ("ignore-pending-tail", "atomic_read(&sess->esparser_queued_bufs) <= 1",
+             "true", "split-tail"),
             ("early-eos", "\t\tcontainer_of(vbuf, struct amvdec_vb2_buffer, vb)->eos = pic->eos;",
              "\t\tcontainer_of(vbuf, struct amvdec_vb2_buffer, vb)->eos = pic->eos;\n"
              "if (pic->eos) { struct v4l2_event e = { .type = V4L2_EVENT_EOS }; "

@@ -148,7 +148,7 @@ static unsigned int qhead, qlen, dhead, dlen;
 static u32 registers[0x10000 / 4];
 static u64 now, finish_at;
 static unsigned int firmware, copied, returned, dequeued, events, errors, recycled;
-static unsigned int expected, random_state;
+static unsigned int expected, random_state, last_buffers;
 static bool copy_irq;
 static int traced_pictures;
 
@@ -348,6 +348,7 @@ static void init(void)
 	meson8b_pool_give_all(&session.pool.state);
 	qhead = qlen = dhead = dlen = 0;
 	firmware = copied = returned = dequeued = events = errors = recycled = 0;
+	last_buffers = 0;
 	expected = 0;
 	now = 1000;
 	finish_at = 0;
@@ -453,6 +454,8 @@ static void dequeue(bool requeue)
 		expected++;
 		dequeued++;
 	}
+	if (b->flags & V4L2_BUF_FLAG_LAST)
+		last_buffers++;
 	trace(b->flags & V4L2_BUF_FLAG_LAST ? "DQBUF-LAST" : "DQBUF", b->vb2_buf.identity);
 	vdec_vb2_buf_finish(&b->vb2_buf);
 	assert(events == (unsigned int)eos);
@@ -549,6 +552,22 @@ int main(int argc, char **argv)
 		assert(!copied && !events);
 		pump();
 		assert(dequeued == 1 && events == 1);
+	} else if (!strcmp(argv[1], "split-tail")) {
+		/* STOP can receive more than one firmware notification. */
+		timestamps(12, 0);
+		queue_many(2);
+		issue(0, 6, false, true);
+		pump();
+		assert(dequeued == 6 && !last_buffers && !events);
+		session.should_stop = 1;
+		issue(6, 3, false, true);
+		pump();
+		assert(dequeued == 9 && !last_buffers && !events);
+		issue(9, 3, false, true);
+		pump();
+		assert(firmware == 12 && copied == 12 && dequeued == 12);
+		assert(last_buffers == 1 && events == 1);
+		assert(!session.esparser_queued_bufs && list_empty(&session.timestamps));
 	} else if (!strcmp(argv[1], "source-change")) {
 		timestamps(2, 0);
 		issue(0, 1, false, true);

@@ -27,14 +27,21 @@ IRQ 完成数、帧池长度、槽号、PTS、几何、copy/DQBUF 数及 LAST/EO
 | --- | --- |
 | 72 组 300 图片：CAPTURE 1/4/10，IRQ 批次 1/3/6，8 个固定调度种子 | IRQ→copy→CAPTURE→DQBUF 各 300；身份与 PTS 连续；尾部解码序按 PTS 交付；恰好一个 EOS，在 LAST 出队后出现 |
 | 转换期间另一个 3 图片 IRQ 批次到达 | 6 图片全交付，转换中的槽仍 waiting，不提前回收 |
+| STOP 前交付 6 幅，之后两个 IRQ 批次各报告 3 幅 | 12 幅全部交付，只有最后一幅带 LAST 并在出队后产生 EOS，待处理时间戳归零 |
 | IRQ 线程延迟 250 ms | STOP 等线程完成再等 50 ms 安静窗口；完成等待时图片可以尚未 copy，不能因此丢弃帧池 |
 | 旧尺寸尾图已排队，再收到新尺寸 source change | 旧图保留自己的几何；source-change LAST 重置序列但不产生 EOS |
 | 已排图片、尚未转换时取消，再建立新会话 | 取消丢弃 waiting 图片、错误归还 CAPTURE；重开无旧图/旧 EOS，随后完整 300 图片 |
-| 去掉活跃 IRQ 判断、完成时刻更新、PTS 排序或提前发送 EOS | 四种单独故障注入都必须触发断言，避免测试只验证计数自增 |
+| 去掉活跃 IRQ 判断、完成时刻更新、PTS 排序、待处理尾帧检查或提前发送 EOS | 五种单独故障注入都必须触发断言 |
 
 这里的图片身份是合成值，**不是 H.264 解码像素**。PTS 倒序尾批测试对应
 B 帧交付排序，不模拟固件 DPB、运动补偿或参考帧内容。单线程按步骤调度
 覆盖确定的交错，不证明真实 SMP 锁/内存序、vb2 poll 行为或硅片 DMA。
+
+分辨率切换期间，若固件单批报告超过 6 幅，现有丢弃分支不消费时间戳。
+合成重放确认，若这些记录一直留到 STOP，最后一幅会缺少 LAST/EOS。
+固定 Hardkernel 驱动仅为批内前 6 幅拼接位流偏移高位。还需要实机记录
+异常批次及其对应的位流偏移，才能确定应移除哪些待处理记录。
+[固定厂商实现](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/vh264.c#L1009)
 
 后续[转换失败边界回归](../tests/test_capture_boundary_errors.py)覆盖失败图片的
 LAST/EOS、元数据及source-change序号重置；`dcbc890`修复这些标记被提前返回
