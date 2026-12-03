@@ -274,6 +274,21 @@ static void codec_vc1_tail_done(struct amvdec_session *sess, u32 slot, bool nonr
 	codec_vc1_finish_picture(sess, slot, -1, V4L2_FIELD_NONE, nonreference, true);
 }
 
+static bool codec_vc1_has_two_tail_references(struct codec_vc1 *vc1)
+{
+	struct vc1_frame *frame;
+	unsigned int refs = 0;
+
+	mutex_lock(&vc1->lock);
+	if (vc1->pending == 2)
+		list_for_each_entry(frame, &vc1->inputs, input)
+			if (!frame->complete && !frame->nonreference)
+				refs++;
+	mutex_unlock(&vc1->lock);
+
+	return refs == 2;
+}
+
 /* End of sequence; trailing slots are flushed from LMEM once idle. */
 static const u8 eos_sequence[SZ_1K] = {
 	0x00, 0x00, 0x01, 0x0A,
@@ -432,7 +447,9 @@ static void codec_vc1_drain_work(struct work_struct *work)
 		amvdec_abort(sess);
 		return;
 	}
-	if (amvdec_flush_lmem_tail(sess)) {
+	if (amvdec_flush_lmem_tail(sess,
+				  sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L &&
+				  codec_vc1_has_two_tail_references(vc1))) {
 		amvdec_abort(sess);
 		return;
 	}

@@ -279,7 +279,7 @@ static void codec_mpeg4_drain_work(struct work_struct *work)
 		return;
 	}
 	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263 &&
-	    amvdec_flush_lmem_tail(sess)) {
+	    amvdec_flush_lmem_tail(sess, false)) {
 		amvdec_abort(sess);
 		return;
 	}

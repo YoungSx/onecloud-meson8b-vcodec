@@ -113,6 +113,7 @@ static struct v4l2_m2m_buffer input_buffer;
 static int esparser_queue(struct amvdec_session *s,int *buf){(void)s;(void)buf;wait_gate();if(vififo_freed)input_after_free++;if(!powered)input_after_poweroff++;return 0;}
 
 static void codec_vc1_forget_inputs(struct codec_vc1 *p){(void)p;}
+static bool codec_vc1_has_two_tail_references(struct codec_vc1 *p){(void)p;return false;}
 static void mutex_destroy(pthread_mutex_t *m){assert(!pthread_mutex_destroy(m));}
 #include "shutdown-paths.inc"
 
@@ -129,7 +130,7 @@ int main(int argc,char **argv){
  codec=(struct codec_vc1){.workspace_vaddr=(void*)2,.sess=&session,.draining=true};
  pthread_mutex_init(&codec.lock,0);
  if(mode==BUSY){
-  assert(amvdec_flush_lmem_tail(&session)==-ETIMEDOUT);
+  assert(amvdec_flush_lmem_tail(&session,false)==-ETIMEDOUT);
   assert(!busy_pictures&&!resumes&&!late_mmio&&warnings==1);
   codec_vc1_drain_work(&codec.drain_work.work);
   assert(aborts==1&&!pool_pending&&!busy_pictures&&!resumes);

@@ -93,7 +93,7 @@ void amvdec_src_change(struct amvdec_session *sess, u32 width,
 void amvdec_abort(struct amvdec_session *sess);
 void amvdec_flush_capture_buffers(struct amvdec_session *sess);
 void amvdec_dst_buf_done_tail(struct amvdec_session *sess, u32 slot, bool nonreference);
-int amvdec_flush_lmem_tail(struct amvdec_session *sess);
+int amvdec_flush_lmem_tail(struct amvdec_session *sess, bool two_tail_references);
 
 /* Hand firmware buffer @fw_idx back to the firmware (recycle thread). */
 void amvdec_recycle(struct amvdec_session *sess, u32 fw_idx);

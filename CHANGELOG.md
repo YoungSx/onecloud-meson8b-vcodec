@@ -15,6 +15,8 @@ changed.
 - Allow the GE2D source crop to be configured before the matching CAPTURE format.
 - Retry an H.264 IDR once when frame rate control can raise its QP to fit an
   explicit peak bitrate budget.
+- Deliver both pending WMV3 Annex L references in order when a final I picture
+  leaves two occupied firmware slots.
 - Add a host tool that rebuilds the DivX 3.11 input framing used in S805 trials.
 
 ## v0.6.25 — 2026-12-02

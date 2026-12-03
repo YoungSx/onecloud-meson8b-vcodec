@@ -792,7 +792,7 @@ void amvdec_dst_buf_done_tail(struct amvdec_session *sess, u32 slot, bool nonref
  * legacy firmware (vmpeg4_mc_5 and vc1_mc) that completes the final 1-2
  * pictures only when another VOP begins.
  */
-int amvdec_flush_lmem_tail(struct amvdec_session *sess)
+int amvdec_flush_lmem_tail(struct amvdec_session *sess, bool two_tail_references)
 {
 	struct amvdec_core *core = sess->core;
 	u32 kind, b_slot, new_ref, old_ref;
@@ -821,7 +821,8 @@ int amvdec_flush_lmem_tail(struct amvdec_session *sess)
 
 	amvdec_write_dos(core, MDB_ADDR_REG, 0x52);
 	kind = amvdec_read_dos(core, MDB_DATA_REG);
-	if (kind == 1 && sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4) {
+	if (kind == 1 && (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 ||
+			  two_tail_references)) {
 		amvdec_write_dos(core, MDB_ADDR_REG, 0x53);
 		reference_mask = amvdec_read_dos(core, MDB_DATA_REG);
 	}
@@ -837,7 +838,7 @@ int amvdec_flush_lmem_tail(struct amvdec_session *sess)
 		first = old_ref;
 	else if (kind == 3 && b_slot < 4)
 		first = b_slot;
-	/* A final I-VOP can still hold both references in display order. */
+	/* A final intra picture can still hold both references in display order. */
 	else if (reference_mask && old_ref < 4 && new_ref < 4 &&
 		 old_ref != new_ref &&
 		 (reference_mask & BIT(old_ref)) && (reference_mask & BIT(new_ref)))

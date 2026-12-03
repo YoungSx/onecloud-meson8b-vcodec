@@ -109,6 +109,7 @@ struct CODEC {struct amvdec_session *sess;u64 drain_jiffies;bool draining;u32 pe
 static struct CODEC state;
 static u64 now,finish_irq;static int continuous,aborts,flushes,lmem_flushes,lmem_result;
 #define V4L2_PIX_FMT_H263 1
+#define V4L2_PIX_FMT_VC1_ANNEX_L 2
 #define container_of(p,t,m) (&state)
 #define READ_ONCE(x) (x)
 #define max_t(type, a, b) ((type)(a) > (type)(b) ? (type)(a) : (type)(b))
@@ -117,7 +118,8 @@ static u64 now,finish_irq;static int continuous,aborts,flushes,lmem_flushes,lmem
 __attribute__((unused)) static int atomic_read(int *p){return *p;}
 static void msleep(int n){now+=n;if(continuous)state.sess->last_irq_jiffies=now;if(finish_irq && now>=finish_irq){state.sess->irq_active=false;state.sess->last_irq_jiffies=now;finish_irq=0;}}
 static void amvdec_abort(struct amvdec_session *s){(void)s;aborts++;}
-__attribute__((unused)) static int amvdec_flush_lmem_tail(struct amvdec_session *s){(void)s;lmem_flushes++;return lmem_result;}
+__attribute__((unused)) static bool codec_vc1_has_two_tail_references(struct CODEC *p){(void)p;return false;}
+__attribute__((unused)) static int amvdec_flush_lmem_tail(struct amvdec_session *s,bool two_tail_references){(void)s;(void)two_tail_references;lmem_flushes++;return lmem_result;}
 static void amvdec_flush_capture_buffers(struct amvdec_session *s){(void)s;flushes++;}
 """.replace("CODEC", "codec_" + codec)
                 body += source[start:end]
@@ -382,14 +384,14 @@ int main(void) {
     struct amvdec_session s = { .core = &core, .fmt_out = &format };
 
     lmem[0x52] = 2; lmem[0x56] = 1; lmem[0x57] = 0;
-    amvdec_flush_lmem_tail(&s);
+    amvdec_flush_lmem_tail(&s, false);
     assert(done_count == 0);
 
     core.platform = &m8b;
     reset_sim();
     lmem[0x52] = 2; lmem[0x53] = 0x7; lmem[0x55] = 0xff; lmem[0x56] = 1; lmem[0x57] = 0;
     regs[AV_SCRATCH_8 / 4] = 0xfffffff7u;
-    amvdec_flush_lmem_tail(&s);
+    amvdec_flush_lmem_tail(&s, false);
     assert(mc_polls == 2 && done_count == 2);
     assert(done_slots[0] == 0 && done_slots[1] == 1);
     assert(done_offsets[0] == (u32)-1 && done_offsets[1] == (u32)-1);
@@ -400,14 +402,14 @@ int main(void) {
     format.pixfmt = V4L2_PIX_FMT_VC1_ANNEX_L;
     lmem[0x52] = 2; lmem[0x56] = 1; lmem[0x57] = 0;
     regs[AV_SCRATCH_8 / 4] = 0xfffffff7u;
-    assert(!amvdec_flush_lmem_tail(&s));
+    assert(!amvdec_flush_lmem_tail(&s, false));
     assert(done_count == 2 && done_slots[0] == 0 && done_slots[1] == 1);
     assert(regs[AV_SCRATCH_8 / 4] == 0xfffffff7u);
 
     reset_sim();
     format.pixfmt = V4L2_PIX_FMT_MPEG4;
     lmem[0x52] = 3; lmem[0x53] = 0x5; lmem[0x55] = 2; lmem[0x56] = 0; lmem[0x57] = 1;
-    amvdec_flush_lmem_tail(&s);
+    amvdec_flush_lmem_tail(&s, false);
     assert(done_count == 2 && done_slots[0] == 2 && done_slots[1] == 0);
 
     const struct { u32 pixfmt, mask, old_slot, count; } i_cases[] = {
@@ -423,26 +425,39 @@ int main(void) {
         format.pixfmt = i_cases[i].pixfmt;
         lmem[0x52] = 1; lmem[0x53] = i_cases[i].mask; lmem[0x55] = 0xff;
         lmem[0x56] = 1; lmem[0x57] = i_cases[i].old_slot;
-        amvdec_flush_lmem_tail(&s);
+        amvdec_flush_lmem_tail(&s, false);
         assert(done_count == i_cases[i].count && done_slots[done_count - 1] == 1);
         if (done_count == 2)
             assert(done_slots[0] == 3);
     }
 
+    /* Annex L final I picture: both firmware slots and both inputs must be pending. */
+    format.pixfmt = V4L2_PIX_FMT_VC1_ANNEX_L;
+    for (unsigned int i = 0; i < 3; i++) {
+        reset_sim();
+        lmem[0x52] = 1; lmem[0x53] = i == 2 ? 1 : 9; lmem[0x55] = 0xff;
+        lmem[0x56] = 0; lmem[0x57] = 3;
+        assert(!amvdec_flush_lmem_tail(&s, i != 1));
+        assert(done_count == (i == 0 ? 2 : 1));
+        if (i == 0)
+            assert(done_slots[0] == 3 && done_slots[1] == 0);
+        else
+            assert(done_slots[0] == 0);
+    }
     reset_sim();
     lmem[0x52] = 0; lmem[0x53] = 0x1; lmem[0x55] = 0xff; lmem[0x56] = 0; lmem[0x57] = 0xff;
-    amvdec_flush_lmem_tail(&s);
+    amvdec_flush_lmem_tail(&s, false);
     assert(done_count == 1 && done_slots[0] == 0);
 
     reset_sim();
     lmem[0x55] = 0xff; lmem[0x56] = 0xff; lmem[0x57] = 0xff;
-    amvdec_flush_lmem_tail(&s);
+    amvdec_flush_lmem_tail(&s, false);
     assert(done_count == 0);
     const u32 failures[] = { MC_STATUS0, MCW_DBLK_WRRSP_CNT };
     for (unsigned int i = 0; i < ARRAY_SIZE(failures); i++) {
         reset_sim();busy_reg = failures[i];
         lmem[0x52] = 2;lmem[0x56] = 1;lmem[0x57] = 0;
-        assert(amvdec_flush_lmem_tail(&s) == -ETIMEDOUT);
+        assert(amvdec_flush_lmem_tail(&s, false) == -ETIMEDOUT);
         assert(!done_count && !mps_count && !regs[MDB_CTRL / 4]);
     }
     return 0;

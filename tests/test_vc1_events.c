@@ -149,6 +149,7 @@ int main(void){
  assert(!state.wmv3.send_sequence&&p_capacity[3]==0x10&&p_capacity[33]==0x0d&&p_capacity[52]==0x20);
  u8 b_capacity[64]={1,0,0,0,0,0,0,0,0};vb.vb2_buf=(struct vb2_buffer){.data=b_capacity,.payload=9,.capacity=sizeof(b_capacity),.timestamp=100};
  assert(!codec_vc1_inspect_input(&session,&vb.vb2_buf,200));session.esparser_queued_bufs++;
+ assert(!codec_vc1_has_two_tail_references(&state));
  finish_input();codec_vc1_tail_done(&session,2,true);codec_vc1_tail_done(&session,1,false);
  assert(delivered==2&&queued[0].timestamp==100&&queued[1].timestamp==200&&!session.esparser_queued_bufs);reset();
 
@@ -158,7 +159,9 @@ int main(void){
  feed_wmv3(0xfffff000u,100,false);
  feed_wmv3(0xfffffff0u,200,false);
  finish_input();
+ assert(codec_vc1_has_two_tail_references(&state));
  codec_vc1_tail_done(&session,0,false);
+ assert(!codec_vc1_has_two_tail_references(&state));
  codec_vc1_tail_done(&session,1,false);
  assert(delivered==2&&!session.esparser_queued_bufs);
  feed_wmv3(0x1000,300,false);

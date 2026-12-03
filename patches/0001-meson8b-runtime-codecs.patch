@@ -4921,7 +4921,7 @@
 +		return;
 +	}
 +	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263 &&
-+	    amvdec_flush_lmem_tail(sess)) {
++	    amvdec_flush_lmem_tail(sess, false)) {
 +		amvdec_abort(sess);
 +		return;
 +	}
@@ -5058,7 +5058,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_vc1.c
-@@ -0,0 +1,540 @@
+@@ -0,0 +1,557 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -5335,6 +5335,21 @@
 +	codec_vc1_finish_picture(sess, slot, -1, V4L2_FIELD_NONE, nonreference, true);
 +}
 +
++static bool codec_vc1_has_two_tail_references(struct codec_vc1 *vc1)
++{
++	struct vc1_frame *frame;
++	unsigned int refs = 0;
++
++	mutex_lock(&vc1->lock);
++	if (vc1->pending == 2)
++		list_for_each_entry(frame, &vc1->inputs, input)
++			if (!frame->complete && !frame->nonreference)
++				refs++;
++	mutex_unlock(&vc1->lock);
++
++	return refs == 2;
++}
++
 +/* End of sequence; trailing slots are flushed from LMEM once idle. */
 +static const u8 eos_sequence[SZ_1K] = {
 +	0x00, 0x00, 0x01, 0x0A,
@@ -5493,7 +5508,9 @@
 +		amvdec_abort(sess);
 +		return;
 +	}
-+	if (amvdec_flush_lmem_tail(sess)) {
++	if (amvdec_flush_lmem_tail(sess,
++				  sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L &&
++				  codec_vc1_has_two_tail_references(vc1))) {
 +		amvdec_abort(sess);
 +		return;
 +	}
@@ -13980,7 +13997,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_helpers.c
-@@ -0,0 +1,934 @@
+@@ -0,0 +1,935 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -14775,7 +14792,7 @@
 + * legacy firmware (vmpeg4_mc_5 and vc1_mc) that completes the final 1-2
 + * pictures only when another VOP begins.
 + */
-+int amvdec_flush_lmem_tail(struct amvdec_session *sess)
++int amvdec_flush_lmem_tail(struct amvdec_session *sess, bool two_tail_references)
 +{
 +	struct amvdec_core *core = sess->core;
 +	u32 kind, b_slot, new_ref, old_ref;
@@ -14804,7 +14821,8 @@
 +
 +	amvdec_write_dos(core, MDB_ADDR_REG, 0x52);
 +	kind = amvdec_read_dos(core, MDB_DATA_REG);
-+	if (kind == 1 && sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4) {
++	if (kind == 1 && (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 ||
++			  two_tail_references)) {
 +		amvdec_write_dos(core, MDB_ADDR_REG, 0x53);
 +		reference_mask = amvdec_read_dos(core, MDB_DATA_REG);
 +	}
@@ -14820,7 +14838,7 @@
 +		first = old_ref;
 +	else if (kind == 3 && b_slot < 4)
 +		first = b_slot;
-+	/* A final I-VOP can still hold both references in display order. */
++	/* A final intra picture can still hold both references in display order. */
 +	else if (reference_mask && old_ref < 4 && new_ref < 4 &&
 +		 old_ref != new_ref &&
 +		 (reference_mask & BIT(old_ref)) && (reference_mask & BIT(new_ref)))
@@ -15013,7 +15031,7 @@
 +void amvdec_abort(struct amvdec_session *sess);
 +void amvdec_flush_capture_buffers(struct amvdec_session *sess);
 +void amvdec_dst_buf_done_tail(struct amvdec_session *sess, u32 slot, bool nonreference);
-+int amvdec_flush_lmem_tail(struct amvdec_session *sess);
++int amvdec_flush_lmem_tail(struct amvdec_session *sess, bool two_tail_references);
 +
 +/* Hand firmware buffer @fw_idx back to the firmware (recycle thread). */
 +void amvdec_recycle(struct amvdec_session *sess, u32 fw_idx);
