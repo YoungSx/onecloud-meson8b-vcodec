@@ -3890,6 +3890,35 @@ RV8 字和 3310 个 RV9 字。下表比较完整声明数组的 ARM 小端字节
 原件仅在本地归档。以上是主机分包、软件解码与微码身份验证，
 驱动尚未开放 RealVideo。继续跟踪 [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)。
 
+### RV30 备用尺寸选择
+
+工作机用原版 ffprobe 6.1.1 解复用。关闭流信息探测以保留容器声明尺寸，
+同时读取每个视频包首 slice 的 RPR 索引。常规探测会用首幅解码尺寸更新
+流尺寸，掩盖 RPR 选中的尺寸与容器声明之间的差异。
+
+| 样片 | 容器尺寸 | 首 slice RPR 索引 | 选中尺寸 |
+| --- | --- | --- | --- |
+| `rv30.rm` | 352×240 | 0，109 个包 | 352×240 |
+| `rv30_cmsg24_test.rmvb` | 516×384 | 3，791 个包 | 352×288 |
+| `BQOBD-Vindicator_RM01.rm` | 640×480 | 1，4945 个包 | 320×480 |
+
+两条非零索引原片各自只使用一个尺寸。将 `rv30_cmsg24_test.rmvb`
+的第三组 RPR 尺寸从 352×288 改为 320×240，只改变两字节。工作机
+原版解码器报告 791 幅均为 320×240，且出现帧内预测错误。该改写
+仅用于验证选择路径。原片和改写片的证据已校验归档。
+[RPR 检查工具](../scripts/rm-rpr-scan.py) ·
+[FATE 样片](https://fate-suite.ffmpeg.org/real/)
+
+固定厂商 `rmparser.c` 将用户态 RM 字节提交给 `PARSER_FETCH`，
+将 `PARSER_SEARCH_MASK` 设为 0，并设置音视频 stream ID。该路径
+中 RM 容器拆包后的 VIFIFO 字节仍未取得，FFmpeg 的切片表布局也
+未验证为 S805 固件输入。厂商 RV8 另将重排后的尺寸表送入 LMEM，
+写入 COUNT=10 和 CTRL=0xd978，COUNT 的单位与尺寸表的用户态传递
+方式仍待核实。当前未注册 RV30/RV40，仍需取得有效的流内尺寸切换
+样片并验证实机输出与排空。
+[固定 RM 解析器](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/rmparser.c) ·
+[#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)
+
 ## 1080p 编码连续行拷贝对照
 
 OneCloud S805 / Linux 5.15.79-meson 临时使用编码模块

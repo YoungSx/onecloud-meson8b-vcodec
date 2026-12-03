@@ -108,7 +108,7 @@ decoder缩放接口接入完整标准链的内容与收益尚未验收。
 | 工作 | 跟踪 |
 | --- | --- |
 | AVS JiZhun 标准接口与微码移植（已记录拟议 FOURCC 和 AU 边界，三条裸流可作主机参考） | [#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18) |
-| RealVideo 8/9 接入与 RV10 边界（主线已有 `RV30`/`RV40`，待核实 RM 解析器输入和 RV8 LMEM 尺寸表） | [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27) |
+| RealVideo 8/9 接入与 RV10 边界（主线已有 `RV30`/`RV40`，已验证主机 RPR 选择，待核实 S805 的 FIFO 字节及 LMEM 表） | [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27) |
 | H.264 MVC双视图/参考及标准接口（核对 `vh264mvc.c` 需 `CPC_P=0xc00` 与双视图 DPB，FFmpeg 7.0.2 无 `h264_mvc` 包装） | [#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28) |
 | MPEG-4旧变体/DivX3.11的不同微码与输入接口（`5.15.79` UAPI 缺 `DIV3`，FFmpeg 7.0.2 无对应 M2M 解码器） | [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) |
 
