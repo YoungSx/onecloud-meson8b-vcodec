@@ -12,6 +12,7 @@ changed.
   requires real pictures, `LAST` and `EOS`; unset runs keep failing fast.
 - Report equal U and V plane capacities for planar YUV420 decoder capture.
 - Reject GE2D STREAMON while the engine is quarantined after a timeout.
+- Allow the GE2D source crop to be configured before the matching CAPTURE format.
 - Add a host tool that rebuilds the DivX 3.11 input framing used in S805 trials.
 
 ## v0.6.25 — 2026-12-02

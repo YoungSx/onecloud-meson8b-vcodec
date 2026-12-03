@@ -99,6 +99,20 @@ int main(void){
  assert(!ge2d_get_selection(NULL,&c.fh,&s)&&s.r.left==2&&s.r.width==800);
  s.target=V4L2_SEL_TGT_CROP_BOUNDS;assert(!ge2d_get_selection(NULL,&c.fh,&s)&&s.r.width==854);
  s.type=V4L2_BUF_TYPE_VIDEO_CAPTURE;assert(ge2d_get_selection(NULL,&c.fh,&s)==-EINVAL);
+ /* The small output needs a crop first: neither default resize is legal. */
+ struct v4l2_format small=f;
+ small.fmt.pix_mp.width=64;small.fmt.pix_mp.height=48;
+ small.fmt.pix_mp.plane_fmt[0].bytesperline=0;
+ assert(ge2d_set_fmt(NULL,&c.fh,&small)==-EINVAL);
+ s.type=V4L2_BUF_TYPE_VIDEO_OUTPUT;s.target=V4L2_SEL_TGT_CROP;
+ s.r=(struct v4l2_rect){.left=2,.top=4,.width=160,.height=96};
+ assert(!ge2d_set_selection(NULL,&c.fh,&s));
+ assert(c.output.width==640&&c.output.height==360);
+ small.fmt.pix_mp.width=38;
+ assert(ge2d_set_fmt(NULL,&c.fh,&small)==-EINVAL);
+ small.fmt.pix_mp.width=64;
+ assert(!ge2d_set_fmt(NULL,&c.fh,&small));
+ assert(c.output.width==64&&c.output.height==48);
  f.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;f.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_NV12;
  assert(!ge2d_set_fmt(NULL,&c.fh,&f));b.num_planes=1;b.planes[0].size=c.input.plane_fmt[0].sizeimage;
  b.planes[0].payload=b.planes[0].size;

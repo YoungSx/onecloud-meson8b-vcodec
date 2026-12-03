@@ -1330,22 +1330,17 @@ static int ge2d_set_selection(struct file *file, void *priv, struct v4l2_selecti
 		.format = in ? in->fmt : MESON8B_GE2D_FMT_GREY,
 	};
 	struct meson8b_ge2d_crop crop = ctx->crop;
-	u32 step, scale_w, scale_h;
-	bool pre;
 
 	crop.left = selection->r.left;
 	crop.top = selection->r.top;
 	crop.width = selection->r.width;
 	crop.height = selection->r.height;
 
-	meson8b_ge2d_target_size(ctx->crop.rotate, ctx->output.width,
-				 ctx->output.height, &scale_w, &scale_h);
+	/* CAPTURE may be configured after the crop. Check the ratio at stream start. */
 	if (selection->type != V4L2_BUF_TYPE_VIDEO_OUTPUT ||
 	    selection->target != V4L2_SEL_TGT_CROP ||
 	    (selection->flags & ~(V4L2_SEL_FLAG_GE | V4L2_SEL_FLAG_LE)) ||
-	    meson8b_ge2d_crop_valid(&input, &crop) ||
-	    meson8b_ge2d_phase(crop.width, scale_w, &step, &pre) ||
-	    meson8b_ge2d_phase(crop.height, scale_h, &step, &pre))
+	    meson8b_ge2d_crop_valid(&input, &crop))
 		return -EINVAL;
 	if (vb2_is_busy(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx)) ||
 	    vb2_is_busy(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx)))

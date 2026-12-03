@@ -39,6 +39,23 @@ static void checked(int result, const char *operation)
 	}
 }
 
+static void set_capture_format(int fd, struct v4l2_format *format,
+			       const struct v4l2_selection *crop)
+{
+	struct v4l2_selection selection;
+	int ret = ioctl(fd, VIDIOC_S_FMT, format);
+
+	if (!crop || (ret < 0 && errno != EINVAL)) {
+		checked(ret, "S_FMT CAPTURE");
+		return;
+	}
+	selection = *crop;
+	checked(ioctl(fd, VIDIOC_S_SELECTION, &selection), "S_SELECTION");
+	/* A small target can be out of range until the source crop is set. */
+	if (ret < 0)
+		checked(ioctl(fd, VIDIOC_S_FMT, format), "S_FMT CAPTURE after crop");
+}
+
 static unsigned int number(const char *text, unsigned int limit)
 {
 	char *end;
@@ -368,7 +385,7 @@ int main(int argc, char **argv)
 	enum v4l2_buf_type out = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
 	enum v4l2_buf_type cap = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	struct v4l2_selection selection = {
-		.type = out, .target = V4L2_SEL_TGT_CROP,
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT, .target = V4L2_SEL_TGT_CROP,
 	};
 	struct mapped src, dst;
 	u32 width, height, out_width, out_height, frames, out_fourcc;
@@ -426,6 +443,14 @@ int main(int argc, char **argv)
 	format.fmt.pix_mp.plane_fmt[2].bytesperline = src_plane2_stride;
 	checked(ioctl(fd, VIDIOC_S_FMT, &format), "S_FMT OUTPUT");
 	input = format.fmt.pix_mp;
+	selection.r.width = width;
+	selection.r.height = height;
+	if (argc == 12) {
+		selection.r.left = number(argv[8], width);
+		selection.r.top = number(argv[9], height);
+		selection.r.width = number(argv[10], width);
+		selection.r.height = number(argv[11], height);
+	}
 	format.type = cap;
 	format.fmt.pix_mp.width = out_width;
 	format.fmt.pix_mp.height = out_height;
@@ -433,7 +458,7 @@ int main(int argc, char **argv)
 	format.fmt.pix_mp.plane_fmt[0].bytesperline = 0;
 	format.fmt.pix_mp.plane_fmt[1].bytesperline = dst_uv_stride;
 	format.fmt.pix_mp.plane_fmt[2].bytesperline = 0;
-	checked(ioctl(fd, VIDIOC_S_FMT, &format), "S_FMT CAPTURE");
+	set_capture_format(fd, &format, argc == 12 ? &selection : NULL);
 	output = format.fmt.pix_mp;
 	if (input.width != width || input.height != height || input.pixelformat != fourcc ||
 	    output.width != out_width || output.height != out_height || output.pixelformat != out_fourcc ||
@@ -443,15 +468,6 @@ int main(int argc, char **argv)
 	    (dst_uv_stride && output.plane_fmt[1].bytesperline != dst_uv_stride)) {
 		fprintf(stderr, "unexpected negotiated layout\n");
 		return 1;
-	}
-	selection.r.width = width;
-	selection.r.height = height;
-	if (argc == 12) {
-		selection.r.left = number(argv[8], width);
-		selection.r.top = number(argv[9], height);
-		selection.r.width = number(argv[10], width);
-		selection.r.height = number(argv[11], height);
-		checked(ioctl(fd, VIDIOC_S_SELECTION, &selection), "S_SELECTION");
 	}
 	scale = output.width != (quarter_turn ? selection.r.height : selection.r.width) ||
 		output.height != (quarter_turn ? selection.r.width : selection.r.height);
@@ -475,7 +491,7 @@ int main(int argc, char **argv)
 		checked(ioctl(exporter, VIDIOC_S_FMT, &format), "exporter S_FMT OUTPUT");
 		format.type = cap;
 		format.fmt.pix_mp = output;
-		checked(ioctl(exporter, VIDIOC_S_FMT, &format), "exporter S_FMT CAPTURE");
+		set_capture_format(exporter, &format, argc == 12 ? &selection : NULL);
 	}
 	src = allocate(exporter >= 0 ? exporter : fd, out, input.num_planes);
 	dst = allocate(exporter >= 0 ? exporter : fd, cap, output.num_planes);

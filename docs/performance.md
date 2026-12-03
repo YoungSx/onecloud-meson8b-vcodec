@@ -157,7 +157,9 @@ GE2D_DMABUF=1 GE2D_ROTATE=90 GE2D_HFLIP=1 GE2D_DST_FORMAT=NV21M \
 
 输出可独立协商为裁剪区域的 1–1/4，使用厂商 bilinear 表与有界 phase/
 prescale 配置。`VIDIOC_S_SELECTION` 支持 OUTPUT crop，NV12 坐标/尺寸必须
-为偶数；排队后拒绝格式或 crop 修改。两种 NV12 内存布局可互转，保留色彩、
+为偶数。目标小于完整源图的 1/4 时，先设置 crop，再协商 CAPTURE 格式。
+STREAMON 检查最终比例，分配缓冲后拒绝格式或 crop 修改。两种 NV12
+内存布局可互转，保留色彩、
 量程与 transfer 信息，不进行色彩矩阵转换。输入/输出各平面验证容量、32位
 DMA范围、对齐及重叠；错误输出清零两个平面的 payload。
 
