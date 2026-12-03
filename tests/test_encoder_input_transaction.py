@@ -113,7 +113,11 @@ static void venc_amrisc_start(struct venc_core *c){(void)c;assert(!active);kicks
 ''' + canvas + layout + stage + encode + r'''
 static int venc_account_picture(struct venc_ctx *c,bool idr,u32 bytes,int ret){
  (void)idr;accounts++;
- return !ret&&!venc_rate_limit_accept(&c->limit,bytes)?-EOVERFLOW:ret;
+ if(bytes||!ret){
+  bool accepted=venc_rate_limit_accept(&c->limit,bytes);
+  if(!accepted&&!ret)return -EOVERFLOW;
+ }
+ return ret;
 }
 static void reset(void){
  waits=begins=ends=kicks=barriers=active=staging_requests=accounts=resets=0;
@@ -159,7 +163,7 @@ int main(void){
  } budget_cases[]={
   {true, true, true, false, 40, 80, 62, 2, 0},
   {true, true, true, false, 40, 80, 66, 2, -EOVERFLOW},
-  {true, true, true, true,  40, 80, 62, 2, -EOVERFLOW},
+  {true, true, true, true,  40, 80, 62, 2, -ETIMEDOUT},
   {true, true, true, false, 26, 80,  0, 1, -EOVERFLOW},
   {true, true, true, false, 40, 16,  0, 1, -EOVERFLOW},
   {true, false,true, false, 40, 80,  0, 1, -EOVERFLOW},

@@ -1490,11 +1490,8 @@ static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
 
 		ctx->quant = max_t(s32, qp + 1, venc_rc_qp_for(&ctx->rc, complexity, target));
 		ret = venc_encode_picture(ctx, idr, room);
-		if (ret < 0) {
-			/* Report the first attempt's confirmed budget violation. */
-			ctx->quant = qp;
-			return venc_account_picture(ctx, idr, hdr + size, 0);
-		}
+		if (ret < 0)
+			return venc_account_picture(ctx, idr, hdr + size, ret);
 		size = ret;
 	}
 	ret = venc_account_picture(ctx, idr, hdr + size, 0);
@@ -1825,11 +1822,13 @@ static int venc_account_picture(struct venc_ctx *ctx, bool idr, u32 bytes,
 	unsigned long flags;
 
 	mutex_lock(ctx->ctrl_handler.lock);
-	if (!result && !venc_rate_limit_accept(&ctx->limit, bytes)) {
+	/* A failed retry still has the first attempt's oversized AU to account for. */
+	if ((bytes || !result) && !venc_rate_limit_accept(&ctx->limit, bytes)) {
 		dev_err(core->dev,
 			"rate budget exceeded: %u bytes at %llu bps with %llu-byte CPB\n",
 			bytes, ctx->limit.peak_bps, ctx->limit.capacity_bits / 8);
-		result = -EOVERFLOW;
+		if (!result)
+			result = -EOVERFLOW;
 	}
 	if (result) {
 		ctx->gop_idx = 0;

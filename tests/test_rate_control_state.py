@@ -83,6 +83,11 @@ int main(void) {
     assert(venc_pick_picture(&c,false));
     assert(c.limit.terminal); /* Controls cannot revive a failed queue. */
     assert(venc_pick_picture(&c,true) && c.limit.terminal);
+    memset(&c.limit, 0, sizeof(c.limit));
+    c.cpb_size = 1;
+    assert(venc_pick_picture(&c,true));
+    assert(venc_account_picture(&c,true,1025,-ETIMEDOUT) == -ETIMEDOUT);
+    assert(c.limit.terminal && c.limit.violations == 1 && !core.rc_stats.frames);
     memset(&c.recovery, 0, sizeof(c.recovery));
     memset(&c.limit, 0, sizeof(c.limit));
     memset(&c.rc_measure, 0, sizeof(c.rc_measure));
