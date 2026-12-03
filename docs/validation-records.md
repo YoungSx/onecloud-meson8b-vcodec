@@ -3018,6 +3018,19 @@ SHA-256 为 `3cd289734f05960b9e4b5e23e43d3fb7606f2628f07f24135b11968727e53849`�
 v0.6.10，帧池归零，五项 HTTP 检查通过。见
 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)。
 
+### 12-03 独立 GE2D 裁剪协商
+
+OneCloud S805 / Linux 5.15.79-meson 上，在役 v0.6.25 的独立 GE2D
+通过 854×480 原尺寸纹理复制，但拒绝将源先裁至 160×96、再将
+CAPTURE 设为 64×48。候选模块 SHA-256 为
+`af0cb71fca797963bf2b61d3793cbb1c63e7f0fb94935c6c81fcb4c3a995c2c4`。
+候选在左上偏移 (2, 4) 的同一裁剪下，MMAP 和 DMA-BUF 各交付 3/3 幅，
+所有可见 Y/UV 与预期常量值一致，时间戳通过。160×96 原比例纹理裁剪
+的全部可见像素也通过，38×48 的超限缩放返回 `EINVAL`。
+在役模块、默认 NEON、空解码帧池和测试前服务状态均已恢复。原件仅在
+本地归档。该记录覆盖独立 GE2D，解码器 CAPTURE 缩放见
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
+
 在 WMV3 序列头出口增加一条观测写入后，正式版 640×480 流记录
 `RES_RTM_FLAG=1`，两条早期流记录为 0。三组帧数、PTS 和像素
 均与原版微码一致。原版在后续基本块中覆盖读取该位的寄存器，
