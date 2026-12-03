@@ -45,6 +45,75 @@ int main(void){struct venc_core c={0};struct firmware f={image};struct venc_ctx 
                             str(path / 'check.c'), '-o', str(path / 'check')], check=True)
             subprocess.run([str(path / 'check')], check=True)
 
+    def test_meson8b_reset_follows_memory_power_on(self):
+        source = (ROOT / 'vdec/vdec_1.c').read_text()
+        begin = source.index('static int vdec_1_start(')
+        body = source[begin:source.index('\nstruct amvdec_ops vdec_1_ops', begin)]
+        code = r"""
+#include <assert.h>
+#include <stdint.h>
+typedef uint32_t u32;
+#define BIT(n) (1u<<(n))
+#define VDEC_REVISION_SM1 1
+#define VDEC_REVISION_MESON8B 2
+#define V4L2_PIX_FMT_NV12M 3
+#define AO_RTI_GEN_PWR_SLEEP0 0
+#define AO_RTI_GEN_PWR_ISO0 1
+#define GEN_PWR_VDEC_1_SM1 1
+#define GEN_PWR_VDEC_1 2
+#define dev_err(...) ((void)0)
+enum {DOS_SW_RESET0,DOS_GCLK_EN0,DOS_MEM_PD_VDEC,DOS_VDEC_MCRCC_STALL_CTRL,GCLK_EN,
+ MDEC_PIC_DC_CTRL,ASSIST_MBOX1_CLR_REG,ASSIST_MBOX1_MASK,MPSR};
+struct platform {int revision;u32 ao_sysctrl_offset;unsigned long vdec_1_rate;};
+struct amvdec_core {struct platform *platform;void *vdec_1_clk,*regmap_ao,*dev;};
+struct amvdec_session;
+struct amvdec_codec_ops {int (*start)(struct amvdec_session *);};
+struct format {struct amvdec_codec_ops *codec_ops;const char *firmware_path;};
+struct amvdec_session {struct amvdec_core *core;struct format *fmt_out;u32 pixfmt_cap;};
+static int powered,full_resets,post_power_resets,loaded,clock_ready;
+static int vdec_1_set_rate(struct amvdec_core *c,unsigned long rate){(void)c;assert(rate);return 0;}
+static int clk_prepare_enable(void *c){(void)c;return 0;}
+static void clk_disable_unprepare(void *c){(void)c;}
+static int regmap_update_bits(void *map,u32 reg,u32 mask,u32 value){(void)map;(void)reg;(void)mask;(void)value;return 0;}
+static void usleep_range(unsigned low,unsigned high){assert(low==10&&high==20);}
+static u32 amvdec_read_dos(struct amvdec_core *c,int reg){(void)c;(void)reg;return 0;}
+static void amvdec_write_dos(struct amvdec_core *c,int reg,u32 value){
+ (void)c;
+ if(reg==DOS_MEM_PD_VDEC){assert(!value&&full_resets==1);powered=1;}
+ if(reg==DOS_SW_RESET0&&value==0xfffffffc){full_resets++;if(powered){post_power_resets++;clock_ready=0;}}
+ if(reg==MPSR){assert(value==1&&powered&&loaded);}
+}
+static void amvdec_write_dos_bits(struct amvdec_core *c,int reg,u32 value){
+ (void)c;if(reg==DOS_GCLK_EN0){assert(value==0x3ff);clock_ready=1;}
+}
+static void amvdec_clear_dos_bits(struct amvdec_core *c,int reg,u32 value){(void)c;(void)reg;(void)value;}
+static int vdec_1_stbuf_power_up(struct amvdec_session *s){(void)s;return 0;}
+static int vdec_1_load_firmware(struct amvdec_session *s,const char *path){
+ (void)path;assert(powered&&clock_ready);
+ assert(post_power_resets==(s->core->platform->revision==VDEC_REVISION_MESON8B));loaded++;return 0;
+}
+static int vdec_1_stop(struct amvdec_session *s){(void)s;return 0;}
+static int codec_start(struct amvdec_session *s){(void)s;assert(loaded);return 0;}
+""" + body + r"""
+int main(void){
+ for(int revision=0;revision<=2;revision++){
+  powered=full_resets=post_power_resets=loaded=clock_ready=0;
+  struct platform platform={.revision=revision};struct amvdec_core core={.platform=&platform};
+  struct amvdec_codec_ops ops={.start=codec_start};struct format format={&ops,"test"};
+  struct amvdec_session session={&core,&format,V4L2_PIX_FMT_NV12M};
+  assert(!vdec_1_start(&session)&&loaded==1);
+ }
+ return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / 'test.c').write_text(code)
+            subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                            str(root / 'test.c'), '-o', str(root / 'test')], check=True)
+            subprocess.run([str(root / 'test')], check=True)
+
     def test_ordering_and_timeout_cancel(self):
         for name in ["vdec_1", "vdec_hevc"]:
             with self.subTest(engine=name):

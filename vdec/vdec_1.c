@@ -160,6 +160,10 @@ static int vdec_1_stop(struct amvdec_session *sess)
 				10, 1000000, false, core, IMEM_DMA_CTRL);
 	if (ret)
 		dev_warn(core->dev_dec, "IMEM DMA still busy at stop\n");
+	ret = read_poll_timeout(amvdec_read_dos, val, !(val & BIT(15)),
+				10, 1000000, false, core, DCAC_DMA_CTRL);
+	if (ret)
+		dev_warn(core->dev_dec, "DCAC DMA still busy at stop\n");
 
 	/* CBUS dummy reads for timing control, as in the vendor sequence. */
 	amvdec_read_dos(core, DOS_SW_RESET0);
@@ -259,6 +263,14 @@ static int vdec_1_start(struct amvdec_session *sess)
 
 	/* enable VDEC Memories */
 	amvdec_write_dos(core, DOS_MEM_PD_VDEC, 0);
+	/* Meson8b predictor state needs reset after the SRAM is powered. */
+	if (core->platform->revision == VDEC_REVISION_MESON8B) {
+		usleep_range(10, 20);
+		amvdec_write_dos(core, DOS_SW_RESET0, 0xfffffffc);
+		amvdec_write_dos(core, DOS_SW_RESET0, 0);
+		amvdec_write_dos_bits(core, DOS_GCLK_EN0, 0x3ff);
+	}
+
 	/* Remove VDEC1 Isolation */
 	if (core->platform->revision == VDEC_REVISION_SM1)
 		ret = regmap_update_bits(core->regmap_ao, iso_reg,
