@@ -233,16 +233,34 @@ AVS JiZhun 的 S805 固件和厂商帧协议存在，不属于已证明的硬件
 [`b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f`](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/include/uapi/linux/videodev2.h)，
 均没有 AVS 压缩 FOURCC；官方 FFmpeg 固定提交
 [`4155ce3d4a18cfa01112db57bcfcac6e1db8de30`](https://github.com/FFmpeg/FFmpeg/blob/4155ce3d4a18cfa01112db57bcfcac6e1db8de30/libavcodec/v4l2_fmt.c)
-的格式映射和 M2M decoder 表也没有 AVS。继续推进需单独定义可维护的
-标准 UAPI/应用落点，不能借用 MPEG4/VC1 标识，不能把 AVS2/AVS3 当成 AVS
-JiZhun。当前不开放该格式，完整追平目标仍未完成。
+的格式映射和 M2M decoder 表也没有 AVS。拟议 `AVS1` FOURCC 在上述
+固定内核与 v4l-utils 1.22.1 中未占用。后续 driver 可用这个值验证
+stateful 接口，正式枚举和原版 FFmpeg M2M 映射仍待接入。
 
 固定的原版 FFmpeg [`f45a79f`](https://github.com/FFmpeg/FFmpeg/commit/f45a79f62997ee2ee23611a121ec67325e8a7395)
 可严格软解 [FATE 样片库](https://fate-suite.ffmpeg.org/cavs/)的
 `jizhun-lowdelay-broadcom.avs` 5 帧和 `jizhun-field-cesi.avs` 7 帧。
 `bunny.mp4` 经 `dump_extra` 导出裸流后，60 帧的解码 CRC 与容器输入一致。
-厂商固件使用四个 NV21 槽，SD 和 HD 的画布几何及色度偏移不同。
-实机还需核对画布端序、场输出的槽位寿命和尾帧交付。
+原版 8.1.3 对前两条样片均输出 0 帧。见
+[AVS 主机复验](validation-records.md#avs-jizhun-帧边界与软解复验)。
+
+拟议接口每个 OUTPUT 缓冲提交一个编码图像访问单元。B0 序列头随下一幅
+提交，B3 和 B6 开始 I 或 P/B 图像，B2 用户数据和 B5 扩展保留原始字节，
+B1 序列结束码可随末幅发送。工作机工具按这些起始码报告字节范围和散列，
+供驱动接入时核对输入和 PTS。AEC slice 的补前缀需要硬件输入证据。
+
+```sh
+python3 scripts/avs-au.py input.avs --json
+```
+
+固定厂商 `vavs.c` 用 `AV_SCRATCH_9` 报告图片和 1–4 号槽。
+`AV_SCRATCH_C` 提供偏移，厂商播放器直接采纳匹配的 I 图 PTS，
+P/B 图可使用按帧周期推算的时间戳。接入时须实测偏移基准和 P/B 对应关系。
+隔行通知可从同一画布交付两场，厂商在两场归还之后才回收槽。
+现有帧池可候选采用单幅隔行 CAPTURE 缓冲，需先验证画布行布局、场顺序、
+两场槽位寿命和末帧排空。SD/HD 的画布几何与色度偏移需分别核对。
+[厂商实现](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/vavs.c#L257) ·
+[#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18)
 
 主线 Linux 已通过 [`ec9aa62a1e4d`](https://github.com/torvalds/linux/commit/ec9aa62a1e4d151e9f14b7bda0b13438a901f904)
 定义 `RV30` 和 `RV40`，可作为 5.15.79 的 UAPI 回移植依据。S805

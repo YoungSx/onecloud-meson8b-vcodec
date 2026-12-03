@@ -4332,3 +4332,25 @@ CAPTURE 映射由 AVFrame 直接引用，编码端会复制到 OUTPUT 映射。
 为测量存储影响，可用相同输入、HLS 参数及分段数比较普通存储与 tmpfs，
 并核对负载、完整帧数、分段散列和音视频时间线。更换 muxer 需要另做对照。
 见 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)。
+
+## AVS JiZhun 帧边界与软解复验
+
+工作机用两份原版 FFmpeg 对相同裸流执行
+`-v error -xerror -err_detect explode -threads 1 -f cavsvideo -i input.avs -fps_mode passthrough -f framecrc output.crc`。
+两条短样片来自 [FATE](https://fate-suite.ffmpeg.org/cavs/)，`bunny.es` 从
+`bunny.mp4` 用 `dump_extra` 导出。主机分段工具的 AU 范围覆盖全部输入字节。
+
+| 样片 | 输入 SHA-256 | AU 数 | `f45a79f` 输出 | 8.1.3 输出 |
+| --- | --- | ---: | ---: | ---: |
+| `jizhun-lowdelay-broadcom.avs` | `7528a2156ce70896ce7c0184084bb0e9cc4698736d373fb702006a600d78ef5e` | 5 | 5 | 0 |
+| `jizhun-field-cesi.avs` | `d2be07b5afd527dd2ee2a5db1e18619aa1181a079e33c8265aab844f346a4984` | 7 | 7 | 0 |
+| `bunny.es` | `aa6fcbfe3213416060a44502d16a23f4139d321a739bb9b5e8b950ded6a46fe4` | 60 | 60 | 60 |
+
+短样片的 `f45a79f` 帧 CRC 与归档逐帧一致。8.1.3 两轮输出为空，
+进程退出码均为 0。两版各自的 `bunny.es` 和 `bunny.mp4` 图像 CRC
+均匹配 60/60，跨版本仅 9/60 匹配。重建的 `f45a79f` 和 8.1.3 二进制 SHA-256 分别为
+`9ea80f36b7c4f853150215ffc8bb9052d1ffa4c733bb9a72d35ce311484275b7`
+和 `80956571cdbf4768ae64c77d0754a65e87d4d42ba25baa16d23cc9d0373fdb4c`。
+这轮在工作机执行。S805 的硬件内容、场生命周期和排空尚待验收。
+[接口提案](codec-parity.md#avs-接口缺口与旧格式边界) ·
+[#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18)
