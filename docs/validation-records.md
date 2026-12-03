@@ -3888,6 +3888,17 @@ PTS 与输入一致，均收到最终 LAST 和一次 EOS。每轮 GE2D 直写及
 尚未确定。见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)、
 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)。
 
+同一组 `fc1da61` 模块补测 H.264 1920×1080 → 480×270 和带左上
+偏移裁剪的 HEVC 1920×1088 → 948×532，后者可见源为 1896×1064，
+输入 SHA-256 为
+`68cd3641c0fa284761c043cbafa8121dbedbec5944a81f48191398b384377dd9`。
+两组均交付 12/12，PTS、LAST 和单次 EOS 通过。GE2D 直写与编码器
+直接读入各增加 12，复制计数无增量。原版 FFmpeg 独立解码后与
+软解和缩放参考比较，最低逐帧 Y/U/V PSNR 分别为
+37.90/38.82/35.75 和 37.99/42.13/41.08 dB。最低采样空闲 CMA
+分别为 192 和 60 KiB。试验后恢复 v0.6.25 默认 NEON，帧池归零，
+服务探测与试验前一致。原件仅在本地归档。
+
 ### 12-03 独立 GE2D 裁剪协商
 
 OneCloud S805 / Linux 5.15.79-meson 上，在役 v0.6.25 的独立 GE2D
