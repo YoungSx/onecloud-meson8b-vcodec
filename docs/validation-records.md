@@ -3018,19 +3018,6 @@ SHA-256 为 `3cd289734f05960b9e4b5e23e43d3fb7606f2628f07f24135b11968727e53849`�
 v0.6.10，帧池归零，五项 HTTP 检查通过。见
 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)。
 
-### 12-03 独立 GE2D 裁剪协商
-
-OneCloud S805 / Linux 5.15.79-meson 上，在役 v0.6.25 的独立 GE2D
-通过 854×480 原尺寸纹理复制，但拒绝将源先裁至 160×96、再将
-CAPTURE 设为 64×48。候选模块 SHA-256 为
-`af0cb71fca797963bf2b61d3793cbb1c63e7f0fb94935c6c81fcb4c3a995c2c4`。
-候选在左上偏移 (2, 4) 的同一裁剪下，MMAP 和 DMA-BUF 各交付 3/3 幅，
-所有可见 Y/UV 与预期常量值一致，时间戳通过。160×96 原比例纹理裁剪
-的全部可见像素也通过，38×48 的超限缩放返回 `EINVAL`。
-在役模块、默认 NEON、空解码帧池和测试前服务状态均已恢复。原件仅在
-本地归档。该记录覆盖独立 GE2D，解码器 CAPTURE 缩放见
-[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
-
 在 WMV3 序列头出口增加一条观测写入后，正式版 640×480 流记录
 `RES_RTM_FLAG=1`，两条早期流记录为 0。三组帧数、PTS 和像素
 均与原版微码一致。原版在后续基本块中覆盖读取该位的寄存器，
@@ -3770,6 +3757,27 @@ Simple/Main 档次检查拒绝，不交付图像，符合当前能力边界。�
 早期样片的解码结果仍待对照。
 [固定 Hardkernel 实现](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/vvc1.c#L823)
 
+### 12-03 WMV3 四运动矢量补偿与尾帧复验
+
+对 320×240 的早期 WMV3 Main 样片 `niceday`，在 TTBLK 改写上
+补偿正式版四运动矢量预测与原预测的差值。日志定位 33 个块，其中
+25 个有显式 MVD，6 个经 CBPCY 隐含运动，2 个在压缩 SKIPMB 平面
+中标记为跳过。改写后用原版 FFmpeg 7.0.2 解码，前 480 幅可见 NV12
+与原流软解逐字节相同，SHA-256 为
+`31422e18ffd4c7606c304edcc9dc214e2b27702370d880b733572555954997b5`。
+
+OneCloud S805 / Linux 5.15.79-meson 用在役 v0.6.25 解码模块
+（`eafd44fc92c76ce29a661fcd086353f212e74958dda71f5a3ee052769dc68096`）
+以单 CAPTURE、两个 OUTPUT 缓冲解码。截到第 480 包的输入交付 479 幅，
+第 480 包已出队但对应 PTS 未交付，随后收到空 LAST 和一次 EOS。
+加入同一源的后续 9 包后交付 489/489，PTS 全部匹配，收到 LAST 和一次
+EOS。两次硬解前 478 幅的可见像素散列一致。489 包输入 SHA-256 为
+`f34557be7d94404d82583d484ff3001e37afcf131e2002b65cf10d8754b5e99d`。
+第 155–170 幅可见 Y/U/V 与软件参考的误差均通过，16×16 亮度块
+最大 MAD 为 0.320。试验前后服务检查一致，默认 NEON，帧池归零。
+全片硬件像素及截断边界的尾帧仍需验证，通用早期语法兼容尚未实现。
+改写工具和原件仅在本地归档。见 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)。
+
 ## 12-01 并行转换与编码预拷贝候选
 
 OneCloud S805 / Linux 5.15.79-meson 临时加载基于 `a2d5a84` 的工作区候选。
@@ -3879,6 +3887,19 @@ PTS 与输入一致，均收到最终 LAST 和一次 EOS。每轮 GE2D 直写及
 所查内核日志无新增分配失败、看门狗或 GE2D 命令错误。SSH 波动原因
 尚未确定。见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)、
 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)。
+
+### 12-03 独立 GE2D 裁剪协商
+
+OneCloud S805 / Linux 5.15.79-meson 上，在役 v0.6.25 的独立 GE2D
+通过 854×480 原尺寸纹理复制。目标为 64×48 时，旧模块拒绝对
+854×480 先设 CAPTURE，也拒绝先将源裁至 160×96。候选模块 SHA-256 为
+`af0cb71fca797963bf2b61d3793cbb1c63e7f0fb94935c6c81fcb4c3a995c2c4`。
+候选在左上偏移 (2, 4) 的同一裁剪下，MMAP 和 DMA-BUF 各交付 3/3 幅，
+所有可见 Y/UV 与预期常量值一致，时间戳通过。160×96 原比例纹理裁剪
+的全部可见像素也通过，38×48 的超限缩放返回 `EINVAL`。
+在役模块、默认 NEON、空解码帧池和测试前服务状态均已恢复。原件仅在
+本地归档。该轮验证独立 GE2D，解码器 CAPTURE 缩放另见
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)。
 
 ## GE2D 导入 DMA-BUF 重新排队
 
@@ -4000,12 +4021,10 @@ RV8 字和 3310 个 RV9 字。下表比较完整声明数组的 ARM 小端字节
 [FATE 样片](https://fate-suite.ffmpeg.org/real/)
 
 固定厂商 `rmparser.c` 将用户态 RM 字节提交给 `PARSER_FETCH`，
-将 `PARSER_SEARCH_MASK` 设为 0，并设置音视频 stream ID。该路径
-中 RM 容器拆包后的 VIFIFO 字节仍未取得，FFmpeg 的切片表布局也
-未验证为 S805 固件输入。厂商 RV8 另将重排后的尺寸表送入 LMEM，
-写入 COUNT=10 和 CTRL=0xd978，COUNT 的单位与尺寸表的用户态传递
-方式仍待核实。当前未注册 RV30/RV40，仍需取得有效的流内尺寸切换
-样片并验证实机输出与排空。
+将 `PARSER_SEARCH_MASK` 设为 0，并设置音视频 stream ID。VIFIFO
+里的字节仍未直接观测。厂商 RV8 另将重排后的尺寸表送入 LMEM，
+写入 COUNT=10 和 CTRL=0xd978。尺寸表的用户态传递见下一节。当前
+未注册 RV30/RV40，仍需有效的流内尺寸切换样片和实机输出与排空验证。
 [固定 RM 解析器](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/rmparser.c) ·
 [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)
 
@@ -4456,6 +4475,23 @@ FFmpeg 6.1.1 严格软解通过。
 试验后复核 v0.6.25 编码模块 build ID、默认 NEON、解码池归零、原容器和
 五项本机 HTTP 通过。原件仅在本地归档。
 见 [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)。
+
+## 12-03 H.264 IDR 峰值预算重试
+
+OneCloud S805 / Linux 5.15.79-meson 以在役 v0.6.25 对照临时编码模块
+（SHA-256 `598792a307071b361a29f22cedd04322608abdc1570ca243204e77247abf2bc4`）。
+640×360 NV12 运动图案为 30 fps、目标 500 kbps、GOP 30，在第 2、7 幅
+强制 IDR；第 3 幅起将测试用峰值提回 6 Mbps。24 KiB CPB 与 563,280 bps
+的峰值给第二幅 14,866 字节额度。原模块的第二幅为 14,867 字节，
+按预算结束队列；候选重试后为 13,564 字节，交付 12/12 幅，PTS、
+LAST/EOS 及原版 FFmpeg 6.1.1 严格软解均通过。
+
+不启用峰值预算时，两版各 12 幅的输出逐字节相同。预算组最低逐帧
+Y/U/V PSNR 为 36.73/44.33/37.21 dB。1 KiB CPB 反例仍返回 `EIO`，
+没有 EOS；同一文件描述符 STREAMOFF/ON 后恢复，交付完整图像和
+LAST/EOS。原模块及测试前服务状态均已恢复。原件仅在本地归档。
+此轮验证显式峰值预算下的 IDR 重试。普通 500 kbps 平均码率可达性与
+严格 CBR 继续由 [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) 跟踪。
 
 ## 12-02 正式客户端的转换失败验收入口
 
