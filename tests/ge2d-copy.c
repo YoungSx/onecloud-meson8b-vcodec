@@ -2,8 +2,8 @@
 /* Standard V4L2 copy/crop/content test for GREY and 4:2:0 formats.
  * GE2D_CHROMA_PATTERN=1 checks exact moving UV stripes during 3:2 scaling.
  * GE2D_SRC_UV_STRIDE / GE2D_DST_UV_STRIDE request exact chroma strides.
- * GE2D_SRC_PLANE2_STRIDE sets the third stride for planar input.
- * GE2D_DST_FORMAT selects the semiplanar destination format.
+ * GE2D_SRC_PLANE2_STRIDE / GE2D_DST_PLANE2_STRIDE set the third planar stride.
+ * GE2D_DST_FORMAT selects the destination pixel format.
  * GE2D_ROTATE, GE2D_HFLIP and GE2D_VFLIP check exact transforms at 1:1. */
 #include <errno.h>
 #include <fcntl.h>
@@ -208,10 +208,14 @@ static void dequeue(int fd, struct mapped *mapping,
 static unsigned char *plane_data(struct mapped *mapping,
 				 const struct v4l2_pix_format_mplane *format, u32 plane)
 {
-	u32 offset = format->plane_fmt[0].bytesperline * format->height;
+	u32 stride = format->plane_fmt[0].bytesperline;
+	u32 offset = stride * format->height;
 
-	return plane && format->num_planes == 1 ? (unsigned char *)mapping->data[0] + offset :
-		mapping->data[plane];
+	if (!plane || format->num_planes > 1)
+		return mapping->data[plane];
+	if (plane == 2)
+		offset += (stride / 2) * (format->height / 2);
+	return (unsigned char *)mapping->data[0] + offset;
 }
 
 static unsigned char pixel(u32 x, u32 y, u32 plane, u32 frame, int scale)
@@ -228,13 +232,14 @@ static unsigned char pixel(u32 x, u32 y, u32 plane, u32 frame, int scale)
 
 static int planar(u32 fourcc)
 {
-	return fourcc == V4L2_PIX_FMT_YUV420M || fourcc == V4L2_PIX_FMT_YVU420M;
+	return fourcc == V4L2_PIX_FMT_YUV420 || fourcc == V4L2_PIX_FMT_YUV420M ||
+	       fourcc == V4L2_PIX_FMT_YVU420 || fourcc == V4L2_PIX_FMT_YVU420M;
 }
 
 static int vu_order(u32 fourcc)
 {
 	return fourcc == V4L2_PIX_FMT_NV21 || fourcc == V4L2_PIX_FMT_NV21M ||
-	       fourcc == V4L2_PIX_FMT_YVU420M;
+	       fourcc == V4L2_PIX_FMT_YVU420 || fourcc == V4L2_PIX_FMT_YVU420M;
 }
 
 static u32 parse_fourcc(const char *name)
@@ -249,8 +254,12 @@ static u32 parse_fourcc(const char *name)
 		return V4L2_PIX_FMT_NV21;
 	if (!strcmp(name, "NV21M"))
 		return V4L2_PIX_FMT_NV21M;
+	if (!strcmp(name, "YUV420"))
+		return V4L2_PIX_FMT_YUV420;
 	if (!strcmp(name, "YUV420M"))
 		return V4L2_PIX_FMT_YUV420M;
+	if (!strcmp(name, "YVU420"))
+		return V4L2_PIX_FMT_YVU420;
 	if (!strcmp(name, "YVU420M"))
 		return V4L2_PIX_FMT_YVU420M;
 	fprintf(stderr, "unsupported format: %s\n", name);
@@ -259,8 +268,17 @@ static u32 parse_fourcc(const char *name)
 
 static u32 plane_count(u32 fourcc)
 {
-	return planar(fourcc) ? 3 : (fourcc == V4L2_PIX_FMT_NV12M ||
-				     fourcc == V4L2_PIX_FMT_NV21M) ? 2 : 1;
+	return (fourcc == V4L2_PIX_FMT_YUV420M || fourcc == V4L2_PIX_FMT_YVU420M) ? 3 :
+		(fourcc == V4L2_PIX_FMT_NV12M || fourcc == V4L2_PIX_FMT_NV21M) ? 2 : 1;
+}
+
+static u32 plane_stride_bytes(const struct v4l2_pix_format_mplane *format, u32 plane)
+{
+	if (format->num_planes > 1)
+		return format->plane_fmt[plane].bytesperline;
+	return (plane && planar(format->pixelformat)) ?
+		format->plane_fmt[0].bytesperline / 2 :
+		format->plane_fmt[0].bytesperline;
 }
 
 static void fill_frame(struct mapped *mapping, const struct v4l2_pix_format_mplane *format,
@@ -275,7 +293,7 @@ static void fill_frame(struct mapped *mapping, const struct v4l2_pix_format_mpla
 	for (plane = 0; plane < planes; plane++) {
 		unsigned char *data = plane_data(mapping, format, plane);
 		u32 rows = plane ? format->height / 2 : format->height;
-		u32 stride = format->plane_fmt[format->num_planes == 1 ? 0 : plane].bytesperline;
+		u32 stride = plane_stride_bytes(format, plane);
 		int separate_chroma = plane && planar_input;
 		u32 columns = separate_chroma ? format->width / 2 : format->width;
 		u32 swap = plane && vu_order(format->pixelformat);
@@ -342,31 +360,42 @@ static void source_position(u32 x, u32 y, u32 width, u32 height, u32 *sx, u32 *s
 static int check_frame(struct mapped *mapping, const struct v4l2_pix_format_mplane *format,
 		       const struct v4l2_rect *crop, u32 frame, int scale)
 {
-	u32 planes = format->pixelformat == V4L2_PIX_FMT_GREY ? 1 : 2;
+	int planar_out = planar(format->pixelformat);
+	u32 planes = planar_out ? 3 : format->pixelformat == V4L2_PIX_FMT_GREY ? 1 : 2;
 	u32 plane, x, y;
 
 	for (plane = 0; plane < planes; plane++) {
 		const unsigned char *data = plane_data(mapping, format, plane);
 		u32 rows = plane ? format->height / 2 : format->height;
 		u32 top = plane ? crop->top / 2 : crop->top;
-		u32 stride = format->plane_fmt[format->num_planes == 1 ? 0 : plane].bytesperline;
+		u32 stride = plane_stride_bytes(format, plane);
+		int separate_chroma = plane && planar_out;
+		u32 columns = separate_chroma ? format->width / 2 : format->width;
 		u32 swap = plane && vu_order(format->pixelformat);
 
 		for (y = 0; y < rows; y++)
-			for (x = 0; x < format->width; x++) {
+			for (x = 0; x < columns; x++) {
 				u32 sx = x, sy = y, expected;
 
 				if (rotation || hflip || vflip) {
-					source_position(x >> !!plane, y, crop->width >> !!plane,
+					source_position(separate_chroma ? x : x >> !!plane,
+							y, crop->width >> !!plane,
 							crop->height >> !!plane, &sx, &sy);
-					if (plane)
+					if (plane && !separate_chroma)
 						sx = 2 * sx + (x & 1);
 				}
-				expected = pixel((sx ^ swap) + crop->left, sy + top,
-						 plane, frame, scale);
+				expected = pixel(separate_chroma ?
+						 ((2 * sx + (plane - 1)) ^ swap) + crop->left :
+						 (sx ^ swap) + crop->left,
+						 sy + top, plane != 0, frame, scale);
 				if (chroma_pattern && plane)
-					expected = chroma_reference(x / 2, crop->width / 2,
-							    format->width / 2, (x ^ swap) & 1, frame);
+					expected = chroma_reference(separate_chroma ? x : x / 2,
+								    crop->width / 2,
+								    format->width / 2,
+								    separate_chroma ?
+								    ((plane - 1) ^ swap) :
+								    ((x ^ swap) & 1),
+								    frame);
 				if (abs((int)data[y * stride + x] - (int)expected) >
 				    (chroma_pattern ? 3 : 0)) {
 					fprintf(stderr, "frame %u plane %u byte (%u,%u): got %u, expected %u\n",
@@ -394,12 +423,13 @@ int main(int argc, char **argv)
 	u32 src_uv_stride = env_number("GE2D_SRC_UV_STRIDE", 8192);
 	u32 src_plane2_stride = env_number("GE2D_SRC_PLANE2_STRIDE", 8192);
 	u32 dst_uv_stride = env_number("GE2D_DST_UV_STRIDE", 8192);
+	u32 dst_plane2_stride = env_number("GE2D_DST_PLANE2_STRIDE", 8192);
 	u32 i;
 	int scale, quarter_turn, fd, exporter = -1;
 
 	if (argc != 5 && argc != 7 && argc != 8 && argc != 12) {
 		fprintf(stderr, "usage: %s DEVICE WIDTH HEIGHT FRAMES [OUT_WIDTH OUT_HEIGHT "
-			"[GREY|NV12|NV12M|NV21|NV21M|YUV420M|YVU420M "
+			"[GREY|NV12|NV12M|NV21|NV21M|YUV420|YUV420M|YVU420|YVU420M "
 			"[LEFT TOP CROP_WIDTH CROP_HEIGHT]]]\n", argv[0]);
 		return 2;
 	}
@@ -424,12 +454,12 @@ int main(int argc, char **argv)
 	dst_planes = plane_count(out_fourcc);
 	src_planes = plane_count(fourcc);
 	if (!width || !height || !out_width || !out_height || !frames ||
-	    planar(out_fourcc) ||
 	    ((fourcc == V4L2_PIX_FMT_GREY) != (out_fourcc == V4L2_PIX_FMT_GREY)) ||
 	    (fourcc == V4L2_PIX_FMT_GREY && (width % 32 || out_width % 32)) ||
 	    (fourcc != V4L2_PIX_FMT_GREY && ((width | height | out_width | out_height) & 1)) ||
 	    (src_planes == 1 && src_uv_stride) || (dst_planes == 1 && dst_uv_stride) ||
-	    (src_planes != 3 && src_plane2_stride)) {
+	    (src_planes != 3 && src_plane2_stride) ||
+	    (dst_planes != 3 && dst_plane2_stride)) {
 		fprintf(stderr, "invalid plane geometry\n");
 		return 2;
 	}
@@ -457,7 +487,7 @@ int main(int argc, char **argv)
 	format.fmt.pix_mp.pixelformat = out_fourcc;
 	format.fmt.pix_mp.plane_fmt[0].bytesperline = 0;
 	format.fmt.pix_mp.plane_fmt[1].bytesperline = dst_uv_stride;
-	format.fmt.pix_mp.plane_fmt[2].bytesperline = 0;
+	format.fmt.pix_mp.plane_fmt[2].bytesperline = dst_plane2_stride;
 	set_capture_format(fd, &format, argc == 12 ? &selection : NULL);
 	output = format.fmt.pix_mp;
 	if (input.width != width || input.height != height || input.pixelformat != fourcc ||
@@ -465,7 +495,8 @@ int main(int argc, char **argv)
 	    input.num_planes != src_planes || output.num_planes != dst_planes ||
 	    (src_uv_stride && input.plane_fmt[1].bytesperline != src_uv_stride) ||
 	    (src_plane2_stride && input.plane_fmt[2].bytesperline != src_plane2_stride) ||
-	    (dst_uv_stride && output.plane_fmt[1].bytesperline != dst_uv_stride)) {
+	    (dst_uv_stride && output.plane_fmt[1].bytesperline != dst_uv_stride) ||
+	    (dst_plane2_stride && output.plane_fmt[2].bytesperline != dst_plane2_stride)) {
 		fprintf(stderr, "unexpected negotiated layout\n");
 		return 1;
 	}

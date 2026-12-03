@@ -89,6 +89,18 @@ int main(void)
 	assert(meson8b_ge2d_format_has_alpha(MESON8B_GE2D_FMT_RGBA32));
 	assert(meson8b_ge2d_format_has_alpha(MESON8B_GE2D_FMT_ARGB32));
 	assert(!meson8b_ge2d_format_has_alpha(MESON8B_GE2D_FMT_XRGB32));
+	assert(meson8b_ge2d_needs_chroma_downsample(MESON8B_GE2D_FMT_RGB24,
+						    MESON8B_GE2D_FMT_YUV420));
+	assert(meson8b_ge2d_needs_chroma_downsample(MESON8B_GE2D_FMT_UYVY,
+						    MESON8B_GE2D_FMT_YVU420));
+	assert(!meson8b_ge2d_needs_chroma_downsample(MESON8B_GE2D_FMT_NV12,
+						     MESON8B_GE2D_FMT_YUV420));
+	assert(!meson8b_ge2d_needs_chroma_downsample(MESON8B_GE2D_FMT_YUV420,
+						     MESON8B_GE2D_FMT_YVU420));
+	assert(!meson8b_ge2d_needs_chroma_downsample(MESON8B_GE2D_FMT_RGB24,
+						     MESON8B_GE2D_FMT_NV12));
+	assert(!meson8b_ge2d_needs_chroma_downsample(MESON8B_GE2D_FMT_RGB24,
+						     MESON8B_GE2D_FMT_UYVY));
 	crop.blend = MESON8B_GE2D_BLEND_OVER;
 	assert(!meson8b_ge2d_crop_valid(&rgb, &crop));
 	crop.blend = MESON8B_GE2D_BLEND_OVER + 1;

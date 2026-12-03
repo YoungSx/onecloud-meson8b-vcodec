@@ -95,5 +95,9 @@ int main(void)
 
 		assert(((value >> 16) & 255) + ((value >> 8) & 255) == 128);
 	}
+	assert(!meson8b_ge2d_phases_valid(640, 480, 160, 120, false));
+	assert(!meson8b_ge2d_phases_valid(640, 480, 320, 240, true));
+	assert(meson8b_ge2d_phases_valid(640, 480, 318, 240, true) == -EINVAL);
+	assert(meson8b_ge2d_phases_valid(640, 480, 320, 238, true) == -EINVAL);
 	return 0;
 }

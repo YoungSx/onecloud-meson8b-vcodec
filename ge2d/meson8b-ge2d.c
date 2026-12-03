@@ -334,7 +334,129 @@ enum ge2d_pass {
 	GE2D_PASS_ALL,
 	GE2D_PASS_LUMA,
 	GE2D_PASS_CHROMA,
+	GE2D_PASS_CB,
+	GE2D_PASS_CR,
 };
+
+struct ge2d_pass_cfg {
+	struct ge2d_hw_fmt src_hw;
+	struct ge2d_hw_fmt dst_hw;
+	u32 src_plane;
+	u32 dst_plane;
+	u32 dst_mode_8b;
+	u32 left;
+	u32 top;
+	u32 width;
+	u32 height;
+	u32 out_width;
+	u32 out_height;
+	u32 scale_w;
+	u32 scale_h;
+	u32 hstep;
+	u32 vstep;
+	bool preh;
+	bool prev;
+	bool chroma_filter;
+	bool chroma_phase;
+};
+
+static u32 ge2d_planar_chroma_plane(enum meson8b_ge2d_format fmt,
+				    enum ge2d_pass pass)
+{
+	return (pass == GE2D_PASS_CB) == (fmt == MESON8B_GE2D_FMT_YVU420) ?
+	       2u : 1u;
+}
+
+static int ge2d_prepare_pass(enum meson8b_ge2d_format src_fmt,
+			     enum meson8b_ge2d_format dst_fmt,
+			     const struct ge2d_hw_fmt *s,
+			     const struct ge2d_hw_fmt *d,
+			     const struct meson8b_ge2d_image *dst,
+			     const struct meson8b_ge2d_crop *crop,
+			     bool swap, enum ge2d_pass pass,
+			     struct ge2d_pass_cfg *cfg)
+{
+	bool src_420 = meson8b_ge2d_format_is_420(src_fmt);
+	bool src_planar3 = meson8b_ge2d_format_is_planar3(src_fmt);
+	bool dst_planar3 = meson8b_ge2d_format_is_planar3(dst_fmt);
+	bool dst_semi = meson8b_ge2d_format_is_semiplanar(dst_fmt);
+
+	if (pass == GE2D_PASS_ALL && dst_planar3)
+		return -EINVAL;
+	if (pass != GE2D_PASS_ALL && crop->blend != MESON8B_GE2D_BLEND_COPY)
+		return -EINVAL;
+	if (pass == GE2D_PASS_LUMA && !((src_420 && dst_semi) || dst_planar3))
+		return -EINVAL;
+	if (pass == GE2D_PASS_CHROMA && !(src_420 && dst_semi))
+		return -EINVAL;
+	if ((pass == GE2D_PASS_CB || pass == GE2D_PASS_CR) && !dst_planar3)
+		return -EINVAL;
+
+	*cfg = (struct ge2d_pass_cfg){
+		.src_hw = *s,
+		.dst_hw = *d,
+		.left = crop->left,
+		.top = crop->top,
+		.width = crop->width,
+		.height = crop->height,
+		.out_width = dst->width,
+		.out_height = dst->height,
+		.scale_w = swap ? dst->height : dst->width,
+		.scale_h = swap ? dst->width : dst->height,
+	};
+	if (meson8b_ge2d_phases_valid(cfg->width, cfg->height, cfg->scale_w,
+				      cfg->scale_h,
+				      meson8b_ge2d_needs_chroma_downsample(src_fmt,
+									   dst_fmt)))
+		return -EINVAL;
+
+	if (pass == GE2D_PASS_LUMA) {
+		if (src_420)
+			cfg->src_hw = (struct ge2d_hw_fmt){ 0 };
+		cfg->dst_hw = (struct ge2d_hw_fmt){ 0 };
+	} else if (pass != GE2D_PASS_ALL) {
+		cfg->out_width /= 2;
+		cfg->out_height /= 2;
+		cfg->scale_w /= 2;
+		cfg->scale_h /= 2;
+		cfg->chroma_phase = true;
+		if (dst_planar3) {
+			cfg->dst_plane = ge2d_planar_chroma_plane(dst_fmt, pass);
+			cfg->dst_hw = (struct ge2d_hw_fmt){ 0 };
+		}
+		if (src_planar3 && dst_planar3) {
+			cfg->src_plane = ge2d_planar_chroma_plane(src_fmt, pass);
+			cfg->src_hw = (struct ge2d_hw_fmt){ 0 };
+		} else if (!src_420) {
+			cfg->dst_mode_8b = pass == GE2D_PASS_CB ? 1u : 2u;
+			return meson8b_ge2d_phase(cfg->width, cfg->scale_w,
+						  &cfg->hstep, &cfg->preh) ||
+			       meson8b_ge2d_phase(cfg->height, cfg->scale_h,
+						  &cfg->vstep, &cfg->prev) ?
+			       -EINVAL : 0;
+		} else {
+			cfg->src_hw.x_yc_ratio = false;
+			cfg->src_hw.y_yc_ratio = false;
+			cfg->dst_mode_8b = pass == GE2D_PASS_CB ? 1u :
+					   pass == GE2D_PASS_CR ? 2u : 0u;
+		}
+		cfg->left /= 2;
+		cfg->top /= 2;
+		cfg->width /= 2;
+		cfg->height /= 2;
+		cfg->chroma_filter = true;
+		meson8b_ge2d_chroma_axis(cfg->width, cfg->scale_w,
+					 &cfg->hstep, &cfg->preh);
+		meson8b_ge2d_chroma_axis(cfg->height, cfg->scale_h,
+					 &cfg->vstep, &cfg->prev);
+		return 0;
+	}
+
+	return meson8b_ge2d_phase(cfg->width, cfg->scale_w,
+				  &cfg->hstep, &cfg->preh) ||
+	       meson8b_ge2d_phase(cfg->height, cfg->scale_h,
+				  &cfg->vstep, &cfg->prev) ? -EINVAL : 0;
+}
 
 /* Source and destination remain held until command completion or reset. */
 static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
@@ -347,21 +469,16 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 	enum meson8b_ge2d_format dst_fmt = meson8b_ge2d_resolved_format(dst);
 	const struct ge2d_hw_fmt *s = ge2d_find_hw_fmt(src_fmt);
 	const struct ge2d_hw_fmt *d = ge2d_find_hw_fmt(dst_fmt);
-	struct ge2d_hw_fmt source_plane, destination_plane;
-	u32 left = crop->left, top = crop->top;
-	u32 width = crop->width, height = crop->height;
-	u32 out_width = dst->width, out_height = dst->height;
-	u32 scale_w, scale_h;
-	u32 x = crop->left + width - 1, y = crop->top + height - 1;
-	u32 hstep, vstep, misc, phase, advance = 0;
+	struct ge2d_pass_cfg cfg;
+	u32 x, y, misc, phase, advance = 0;
 	u32 src_cmap, dst_cmap, cb_canvas = 0, cr_canvas = 0, dst2_canvas = 0;
 	u32 src2_canvas = 0, src2_ctrl = 0, src2_fill = 0;
 	u32 x_start_ex, x_end_ex, y_start_ex, y_end_ex;
-	bool preh, prev, swap, x_rev, y_rev;
+	bool scaled, swap, x_rev, y_rev;
 	int ret;
 
-	if (!s || !d || meson8b_ge2d_format_is_planar3(dst_fmt) ||
-	    dst_fmt == MESON8B_GE2D_FMT_UYVY ||
+	/* S805 DST1 16-bit cmap=0 writes [0x00, Cr] rather than packed UYVY. */
+	if (!s || !d || dst_fmt == MESON8B_GE2D_FMT_UYVY ||
 	    meson8b_ge2d_grey_mismatch(src_fmt, dst_fmt) ||
 	    meson8b_ge2d_image_valid(src) || meson8b_ge2d_image_valid(dst) ||
 	    meson8b_ge2d_crop_valid(src, crop) || meson8b_ge2d_images_overlap(src, dst))
@@ -370,61 +487,37 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 	    (!meson8b_ge2d_format_is_rgb(dst_fmt) || d->dst2_en))
 		return -EINVAL;
 	ge2d_resolve_dir(crop, &swap, &x_rev, &y_rev);
-	scale_w = swap ? out_height : out_width;
-	scale_h = swap ? out_width : out_height;
-	if (meson8b_ge2d_phase(width, scale_w, &hstep, &preh) ||
-	    meson8b_ge2d_phase(height, scale_h, &vstep, &prev))
-		return -EINVAL;
 	/* Each plane keeps its sampling grid, without rounding an odd UV extent. */
-	if (pass != GE2D_PASS_ALL) {
-		if (!meson8b_ge2d_format_is_420(src_fmt) ||
-		    !meson8b_ge2d_format_is_semiplanar(dst_fmt) ||
-		    crop->blend != MESON8B_GE2D_BLEND_COPY)
-			return -EINVAL;
-		source_plane = *s;
-		destination_plane = *d;
-		if (pass == GE2D_PASS_LUMA) {
-			source_plane = (struct ge2d_hw_fmt){ 0 };
-			destination_plane = (struct ge2d_hw_fmt){ 0 };
-		} else {
-			/* UV is full-rate on its own grid: no expansion or output discard. */
-			source_plane.x_yc_ratio = false;
-			source_plane.y_yc_ratio = false;
-			left /= 2;
-			top /= 2;
-			width /= 2;
-			height /= 2;
-			out_width /= 2;
-			out_height /= 2;
-			scale_w /= 2;
-			scale_h /= 2;
-			x = left + width - 1;
-			y = top + height - 1;
-			meson8b_ge2d_chroma_axis(width, scale_w, &hstep, &preh);
-			meson8b_ge2d_chroma_axis(height, scale_h, &vstep, &prev);
-		}
-		s = &source_plane;
-		d = &destination_plane;
-	}
+	ret = ge2d_prepare_pass(src_fmt, dst_fmt, s, d, dst, crop, swap,
+				pass, &cfg);
+	if (ret)
+		return ret;
+	s = &cfg.src_hw;
+	d = &cfg.dst_hw;
+	x = cfg.left + cfg.width - 1;
+	y = cfg.top + cfg.height - 1;
+	scaled = cfg.width != cfg.scale_w || cfg.height != cfg.scale_h;
 	if (do_reset) {
 		ret = ge2d_reset(core);
 		if (ret)
 			return ge2d_stop_on_error(core, ret);
 	}
-	ret = meson_canvas_config(core->canvas, core->src_canvas, src->address[0],
-				  meson8b_ge2d_plane_stride(src, 0),
-				  meson8b_ge2d_plane_rows(src, 0),
+	ret = meson_canvas_config(core->canvas, core->src_canvas,
+				  src->address[cfg.src_plane],
+				  meson8b_ge2d_plane_stride(src, cfg.src_plane),
+				  meson8b_ge2d_plane_rows(src, cfg.src_plane),
 				  MESON_CANVAS_WRAP_NONE, MESON_CANVAS_BLKMODE_LINEAR, 0);
 	if (ret)
 		return ret;
-	ret = meson_canvas_config(core->canvas, core->dst_canvas, dst->address[0],
-				  meson8b_ge2d_plane_stride(dst, 0),
-				  meson8b_ge2d_plane_rows(dst, 0),
+	ret = meson_canvas_config(core->canvas, core->dst_canvas,
+				  dst->address[cfg.dst_plane],
+				  meson8b_ge2d_plane_stride(dst, cfg.dst_plane),
+				  meson8b_ge2d_plane_rows(dst, cfg.dst_plane),
 				  MESON_CANVAS_WRAP_NONE, MESON_CANVAS_BLKMODE_LINEAR, 0);
 	if (ret)
 		return ret;
 
-	if (meson8b_ge2d_format_is_420(src_fmt) && pass != GE2D_PASS_LUMA) {
+	if (meson8b_ge2d_format_is_420(src_fmt) && s->sep_en) {
 		ret = meson_canvas_config(core->canvas, core->src_uv_canvas, src->address[1],
 					  meson8b_ge2d_plane_stride(src, 1),
 					  src->height / 2, MESON_CANVAS_WRAP_NONE,
@@ -473,7 +566,8 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 		src2_ctrl = BIT(15) | (2u << 11) | (3u << 8);
 		src2_fill = BIT(9);
 	}
-	ge2d_write(core, GEN_CTRL0, (s->sep_en ? BIT(0) : 0) |
+	ge2d_write(core, GEN_CTRL0, (cfg.dst_mode_8b << 24) |
+		   (s->sep_en ? BIT(0) : 0) |
 		   (s->y_yc_ratio ? BIT(10) : 0) | (s->x_yc_ratio ? BIT(11) : 0));
 	ge2d_write(core, GEN_CTRL1, (3 << 22) | (0x3f << 16) | crop->global_alpha |
 		   (core->irq_enabled ? COMMAND_DONE_IRQ : 0));
@@ -486,25 +580,25 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 	ge2d_write(core, SRC_CANVAS, ((u32)core->src_canvas << 24) |
 		   (cb_canvas << 16) | (cr_canvas << 8));
 	ge2d_write(core, DST_CANVAS, core->dst_canvas | (src2_canvas << 8) | (dst2_canvas << 16));
-	ge2d_write(core, SRC_CLIPX, (left << 16) | x);
-	ge2d_write(core, SRC_CLIPY, (top << 16) | y);
-	ge2d_write(core, DST_CLIPX, out_width - 1);
-	ge2d_write(core, DST_CLIPY, out_height - 1);
-	ge2d_write(core, SRC2_CLIPX, out_width - 1);
-	ge2d_write(core, SRC2_CLIPY, out_height - 1);
+	ge2d_write(core, SRC_CLIPX, (cfg.left << 16) | x);
+	ge2d_write(core, SRC_CLIPY, (cfg.top << 16) | y);
+	ge2d_write(core, DST_CLIPX, cfg.out_width - 1);
+	ge2d_write(core, DST_CLIPY, cfg.out_height - 1);
+	ge2d_write(core, SRC2_CLIPX, cfg.out_width - 1);
+	ge2d_write(core, SRC2_CLIPY, cfg.out_height - 1);
 	x_start_ex = s->x_yc_ratio ? (x_rev ? 3u : 2u) : 0;
 	x_end_ex = s->x_yc_ratio ? (x_rev ? 2u : 3u) : 0;
 	y_start_ex = s->y_yc_ratio ? (y_rev ? 3u : 2u) : 0;
 	y_end_ex = s->y_yc_ratio ? (y_rev ? 2u : 3u) : 0;
-	ge2d_write(core, SRC_X, (left << 16) | x |
+	ge2d_write(core, SRC_X, (cfg.left << 16) | x |
 		   (x_start_ex << 30) | (x_end_ex << 14));
 	/* Vendor command extends the read region; clipping retains the image. */
-	ge2d_write(core, SRC_Y, (top << 16) | (y_rev ? y : y + 1) |
+	ge2d_write(core, SRC_Y, (cfg.top << 16) | (y_rev ? y : y + 1) |
 		   (y_start_ex << 30) | (y_end_ex << 14));
-	ge2d_write(core, SRC2_X, out_width - 1);
-	ge2d_write(core, SRC2_Y, out_height - 1);
-	ge2d_write(core, DST_X, out_width - 1);
-	ge2d_write(core, DST_Y, out_height - 1);
+	ge2d_write(core, SRC2_X, cfg.out_width - 1);
+	ge2d_write(core, SRC2_Y, cfg.out_height - 1);
+	ge2d_write(core, DST_X, cfg.out_width - 1);
+	ge2d_write(core, DST_Y, cfg.out_height - 1);
 	ge2d_write(core, SRC_FMT,
 		   (s->x_yc_ratio ? (BIT(18) | (8u << 8)) : 0) |
 		   (s->y_yc_ratio ? (BIT(16) | 0x4cu) : 0));
@@ -513,41 +607,41 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 	ge2d_write(core, ANTIFLICK, 0);
 	ge2d_write(core, DP_ONOFF, 0);
 	misc = (4 << 4) | 4;
-	misc |= (preh ? BIT(14) : 0) | (prev ? BIT(13) : 0);
-	misc |= (width != scale_w || height != scale_h ? BIT(11) : 0) |
-		(height != scale_h ? BIT(12) : 0);
-	if (width != scale_w || height != scale_h) {
-		u32 length = meson8b_ge2d_div_length(hstep, s->x_yc_ratio);
+	misc |= (cfg.preh ? BIT(14) : 0) | (cfg.prev ? BIT(13) : 0);
+	misc |= (scaled ? BIT(11) : 0) |
+		(cfg.height != cfg.scale_h ? BIT(12) : 0);
+	if (scaled) {
+		u32 length = meson8b_ge2d_div_length(cfg.hstep, s->x_yc_ratio);
 
 		/* Divide horizontal reads to fit the scaler's 128-pixel line buffer. */
 		misc |= BIT(28) | (length << 15);
-		advance = hstep * length;
+		advance = cfg.hstep * length;
 	}
-	if (width != scale_w || height != scale_h) {
+	if (scaled) {
 		ge2d_write(core, SCALE_IDX, 0);
 		for (phase = 0; phase < 33; phase++)
-			ge2d_write(core, SCALE_COEF, pass == GE2D_PASS_CHROMA ?
-				   meson8b_ge2d_chroma_filter(vstep, prev, phase) :
+			ge2d_write(core, SCALE_COEF, cfg.chroma_filter ?
+				   meson8b_ge2d_chroma_filter(cfg.vstep, cfg.prev, phase) :
 				   meson8b_ge2d_bilinear(phase));
 		ge2d_write(core, SCALE_IDX, 0x100);
 		for (phase = 0; phase < 33; phase++)
-			ge2d_write(core, SCALE_COEF, pass == GE2D_PASS_CHROMA ?
-				   meson8b_ge2d_chroma_filter(hstep, preh, phase) :
+			ge2d_write(core, SCALE_COEF, cfg.chroma_filter ?
+				   meson8b_ge2d_chroma_filter(cfg.hstep, cfg.preh, phase) :
 				   meson8b_ge2d_bilinear(phase));
 	}
 	ge2d_write(core, SC_MISC, misc);
-	ge2d_write(core, HSC_STEP, hstep);
-	ge2d_write(core, VSC_STEP, vstep);
+	ge2d_write(core, HSC_STEP, cfg.hstep);
+	ge2d_write(core, VSC_STEP, cfg.vstep);
 	ge2d_write(core, HSC_SLOPE, 0);
 	ge2d_write(core, VSC_SLOPE, 0);
 	/* Vendor stretchblt repeats the first sample for the four-tap bank. */
-	ge2d_write(core, HSC_INI, (width != scale_w || height != scale_h ? BIT(29) : 0) |
-		   (pass == GE2D_PASS_CHROMA ? meson8b_ge2d_chroma_phase(hstep) : 0));
+	ge2d_write(core, HSC_INI, (scaled ? BIT(29) : 0) |
+		   (cfg.chroma_phase ? meson8b_ge2d_chroma_phase(cfg.hstep) : 0));
 	ge2d_write(core, VSC_INI,
-		   (pass == GE2D_PASS_CHROMA && prev ? BIT(30) :
-		    height != scale_h ? BIT(29) : 0) |
-		   (pass == GE2D_PASS_CHROMA ? meson8b_ge2d_chroma_phase(vstep) +
-		    (prev ? 1u << 23 : 0) : 0));
+		   (cfg.chroma_filter && cfg.prev ? BIT(30) :
+		    cfg.height != cfg.scale_h ? BIT(29) : 0) |
+		   (cfg.chroma_phase ? meson8b_ge2d_chroma_phase(cfg.vstep) +
+		    (cfg.chroma_filter && cfg.prev ? 1u << 23 : 0) : 0));
 	ge2d_write(core, HSC_ADV, advance);
 	ge2d_write_alu(core, src_fmt, crop);
 	if (core->irq_enabled)
@@ -600,6 +694,18 @@ static int ge2d_blit(struct meson8b_ge2d *core,
 		return -EIO;
 
 	meson8b_ge2d_target_size(crop->rotate, dst->width, dst->height, &scale_w, &scale_h);
+	if (meson8b_ge2d_format_is_planar3(dst_fmt) &&
+	    crop->blend == MESON8B_GE2D_BLEND_COPY) {
+		int ret;
+
+		ret = ge2d_blit_one_cmd(core, src, dst, crop, true, GE2D_PASS_LUMA);
+		if (ret)
+			return ret;
+		ret = ge2d_blit_one_cmd(core, src, dst, crop, false, GE2D_PASS_CB);
+		if (ret)
+			return ret;
+		return ge2d_blit_one_cmd(core, src, dst, crop, false, GE2D_PASS_CR);
+	}
 	if (meson8b_ge2d_format_is_420(src_fmt) &&
 	    meson8b_ge2d_format_is_semiplanar(dst_fmt) &&
 	    crop->blend == MESON8B_GE2D_BLEND_COPY &&
@@ -832,10 +938,10 @@ static const struct ge2d_v4l2_fmt ge2d_v4l2_formats[] = {
 	{ V4L2_PIX_FMT_NV12M, MESON8B_GE2D_FMT_NV12, 2, true },
 	{ V4L2_PIX_FMT_NV21, MESON8B_GE2D_FMT_NV21, 1, true },
 	{ V4L2_PIX_FMT_NV21M, MESON8B_GE2D_FMT_NV21, 2, true },
-	{ V4L2_PIX_FMT_YUV420, MESON8B_GE2D_FMT_YUV420, 1, false },
-	{ V4L2_PIX_FMT_YUV420M, MESON8B_GE2D_FMT_YUV420, 3, false },
-	{ V4L2_PIX_FMT_YVU420, MESON8B_GE2D_FMT_YVU420, 1, false },
-	{ V4L2_PIX_FMT_YVU420M, MESON8B_GE2D_FMT_YVU420, 3, false },
+	{ V4L2_PIX_FMT_YUV420, MESON8B_GE2D_FMT_YUV420, 1, true },
+	{ V4L2_PIX_FMT_YUV420M, MESON8B_GE2D_FMT_YUV420, 3, true },
+	{ V4L2_PIX_FMT_YVU420, MESON8B_GE2D_FMT_YVU420, 1, true },
+	{ V4L2_PIX_FMT_YVU420M, MESON8B_GE2D_FMT_YVU420, 3, true },
 	{ V4L2_PIX_FMT_UYVY, MESON8B_GE2D_FMT_UYVY, 1, false },
 	{ V4L2_PIX_FMT_RGB24, MESON8B_GE2D_FMT_RGB24, 1, true },
 	{ V4L2_PIX_FMT_BGR24, MESON8B_GE2D_FMT_BGR24, 1, true },
@@ -1070,17 +1176,20 @@ static void ge2d_return_buffers(struct vb2_queue *queue, enum vb2_buffer_state s
 static int ge2d_start(struct vb2_queue *queue, unsigned int count)
 {
 	struct ge2d_ctx *ctx = vb2_get_drv_priv(queue);
+	const struct ge2d_v4l2_fmt *in = ge2d_find_v4l2_fmt(ctx->input.pixelformat);
 	const struct ge2d_v4l2_fmt *out = ge2d_find_v4l2_fmt(ctx->output.pixelformat);
-	u32 step, scale_w, scale_h;
-	bool pre;
+	u32 scale_w, scale_h;
 
+	if (!in || !out || !out->cap_supported ||
+	    meson8b_ge2d_grey_mismatch(in->fmt, out->fmt))
+		goto invalid;
 	if (ctx->crop.blend != MESON8B_GE2D_BLEND_COPY &&
-	    (!out || !meson8b_ge2d_format_is_rgb(out->fmt)))
+	    !meson8b_ge2d_format_is_rgb(out->fmt))
 		goto invalid;
 	meson8b_ge2d_target_size(ctx->crop.rotate, ctx->output.width,
 				 ctx->output.height, &scale_w, &scale_h);
-	if (meson8b_ge2d_phase(ctx->crop.width, scale_w, &step, &pre) ||
-	    meson8b_ge2d_phase(ctx->crop.height, scale_h, &step, &pre))
+	if (meson8b_ge2d_phases_valid(ctx->crop.width, ctx->crop.height, scale_w, scale_h,
+				      meson8b_ge2d_needs_chroma_downsample(in->fmt, out->fmt)))
 		goto invalid;
 	if (V4L2_TYPE_IS_CAPTURE(queue->type))
 		ctx->sequence = 0;
@@ -1284,15 +1393,16 @@ static int ge2d_set_fmt(struct file *file, void *priv, struct v4l2_format *forma
 		const struct ge2d_v4l2_fmt *in = ge2d_find_v4l2_fmt(ctx->input.pixelformat);
 		const struct ge2d_v4l2_fmt *out =
 			ge2d_find_v4l2_fmt(format->fmt.pix_mp.pixelformat);
-		u32 step, scale_w, scale_h;
-		bool pre;
+		u32 scale_w, scale_h;
 
 		meson8b_ge2d_target_size(ctx->crop.rotate, format->fmt.pix_mp.width,
 					 format->fmt.pix_mp.height, &scale_w, &scale_h);
 		if (!in || !out || !out->cap_supported ||
 		    meson8b_ge2d_grey_mismatch(in->fmt, out->fmt) ||
-		    meson8b_ge2d_phase(ctx->crop.width, scale_w, &step, &pre) ||
-		    meson8b_ge2d_phase(ctx->crop.height, scale_h, &step, &pre))
+		    meson8b_ge2d_phases_valid(ctx->crop.width, ctx->crop.height,
+					      scale_w, scale_h,
+					      meson8b_ge2d_needs_chroma_downsample(in->fmt,
+										   out->fmt)))
 			return -EINVAL;
 		ctx->output = format->fmt.pix_mp;
 	}

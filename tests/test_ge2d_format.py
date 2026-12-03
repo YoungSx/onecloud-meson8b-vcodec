@@ -174,7 +174,7 @@ int main(void){
  f.fmt.pix_mp.width=854;f.fmt.pix_mp.height=480;f.fmt.pix_mp.plane_fmt[0].bytesperline=0;
  assert(!ge2d_set_fmt(NULL,&c.fh,&f)&&c.input.num_planes==3);
  assert(c.input.plane_fmt[0].bytesperline==896&&c.input.plane_fmt[1].bytesperline==448);
- assert(c.output.pixelformat==V4L2_PIX_FMT_NV12M);
+ assert(c.output.pixelformat==V4L2_PIX_FMT_YUV420M&&c.output.num_planes==3);
  struct v4l2_fmtdesc desc={.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE};
  assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_GREY);
  desc.index=4;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_NV21M);
@@ -186,12 +186,16 @@ int main(void){
  desc.index=20;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_BGRX32);
  desc.index=21;assert(ge2d_enum_fmt(NULL,NULL,&desc)==-EINVAL);
  desc.type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;desc.index=5;
- assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_RGB24);
- desc.index=12;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_ARGB32);
- desc.index=13;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_RGB565);
- desc.index=14;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_BGRA32);
- desc.index=15;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_BGRX32);
- desc.index=16;assert(ge2d_enum_fmt(NULL,NULL,&desc)==-EINVAL);
+ assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_YUV420);
+ desc.index=6;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_YUV420M);
+ desc.index=7;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_YVU420);
+ desc.index=8;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_YVU420M);
+ desc.index=9;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_RGB24);
+ desc.index=16;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_ARGB32);
+ desc.index=17;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_RGB565);
+ desc.index=18;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_BGRA32);
+ desc.index=19;assert(!ge2d_enum_fmt(NULL,NULL,&desc)&&desc.pixelformat==V4L2_PIX_FMT_BGRX32);
+ desc.index=20;assert(ge2d_enum_fmt(NULL,NULL,&desc)==-EINVAL);
  assert(!ge2d_get_fmt(NULL,&c.fh,&f));
  f=(struct v4l2_format){.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
  .fmt.pix_mp={.width=854,.height=480,.pixelformat=V4L2_PIX_FMT_NV12M,
@@ -221,6 +225,36 @@ int main(void){
  f.type=capture_type;f.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_BGRX32;
  assert(!ge2d_set_fmt(NULL,&c.fh,&f)&&c.output.pixelformat==V4L2_PIX_FMT_BGRX32);
  assert(c.output.num_planes==1&&c.output.plane_fmt[0].sizeimage==288*33);
+ /* Planar 3-plane CAPTURE strides, single-plane YUV420 offsets and UYVY negotiation. */
+ f=(struct v4l2_format){.type=output_type,.fmt.pix_mp={.width=640,.height=480,.pixelformat=V4L2_PIX_FMT_RGB24}};
+ assert(!ge2d_set_fmt(NULL,&c.fh,&f));
+ f=(struct v4l2_format){.type=capture_type,.fmt.pix_mp={.width=320,.height=240,.pixelformat=V4L2_PIX_FMT_YUV420M,
+ .plane_fmt={{},{.bytesperline=224},{.bytesperline=256}}}};
+ assert(!ge2d_set_fmt(NULL,&c.fh,&f));
+ assert(c.output.num_planes==3&&c.output.plane_fmt[0].bytesperline==320);
+ assert(c.output.plane_fmt[1].bytesperline==224&&c.output.plane_fmt[2].bytesperline==256);
+ b=(struct vb2_buffer){.type=capture_type,.num_planes=3,.vb2_queue=&m.dst,
+ .planes={{.size=320*240,.address=0x1000000},{.size=224*120,.address=0x2000000},{.size=256*120,.address=0x3000000}}};
+ assert(!ge2d_prepare(&b));
+ image=ge2d_buffer_image(&b,&c.output);
+ assert(image.plane_stride[1]==224&&image.plane_stride[2]==256);
+ /* Non-420 -> planar 4:2:0 rejects >2:1 luma downscale; NV12M allows up to 4:1, UYVY dst stays unsupported. */
+ f.fmt.pix_mp.width=200;f.fmt.pix_mp.height=160;f.fmt.pix_mp.plane_fmt[0].bytesperline=0;f.fmt.pix_mp.plane_fmt[1].bytesperline=0;f.fmt.pix_mp.plane_fmt[2].bytesperline=0;
+ assert(ge2d_set_fmt(NULL,&c.fh,&f)==-EINVAL);
+ f.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_UYVY;
+ assert(ge2d_set_fmt(NULL,&c.fh,&f)==-EINVAL);
+ f.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_NV12M;f.fmt.pix_mp.plane_fmt[0].bytesperline=0;
+ assert(!ge2d_set_fmt(NULL,&c.fh,&f)&&c.output.num_planes==2&&c.output.plane_fmt[0].bytesperline==224);
+ f.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_YVU420;f.fmt.pix_mp.width=640;f.fmt.pix_mp.height=480;
+ assert(!ge2d_set_fmt(NULL,&c.fh,&f)&&c.output.plane_fmt[0].bytesperline==640&&c.output.plane_fmt[0].sizeimage==640*480*3/2);
+ b=(struct vb2_buffer){.type=capture_type,.num_planes=1,.vb2_queue=&m.dst,.planes={{.size=640*480*3/2,.address=0x4000000}}};
+ image=ge2d_buffer_image(&b,&c.output);
+ assert(image.address[1]==0x4000000+640*480&&image.address[2]==0x4000000+640*480*5/4);
+ /* UYVY OUTPUT remains valid, defaulting CAPTURE to NV12M and allowing planar 3-plane CAPTURE. */
+ f=(struct v4l2_format){.type=output_type,.fmt.pix_mp={.width=640,.height=480,.pixelformat=V4L2_PIX_FMT_UYVY}};
+ assert(!ge2d_set_fmt(NULL,&c.fh,&f)&&c.output.pixelformat==V4L2_PIX_FMT_NV12M);
+ f=(struct v4l2_format){.type=capture_type,.fmt.pix_mp={.width=320,.height=240,.pixelformat=V4L2_PIX_FMT_YVU420M}};
+ assert(!ge2d_set_fmt(NULL,&c.fh,&f)&&c.output.pixelformat==V4L2_PIX_FMT_YVU420M);
  return 0;
 }
 '''

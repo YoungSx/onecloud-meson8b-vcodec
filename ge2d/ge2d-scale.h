@@ -15,6 +15,23 @@ static inline int meson8b_ge2d_phase(u32 input, u32 output, u32 *step, bool *pre
 	return 0;
 }
 
+static inline int meson8b_ge2d_phases_valid(u32 width, u32 height,
+					    u32 scale_w, u32 scale_h,
+					    bool chroma_half)
+{
+	u32 step;
+	bool pre;
+
+	if (meson8b_ge2d_phase(width, scale_w, &step, &pre) ||
+	    meson8b_ge2d_phase(height, scale_h, &step, &pre))
+		return -EINVAL;
+	if (chroma_half &&
+	    (meson8b_ge2d_phase(width, scale_w / 2, &step, &pre) ||
+	     meson8b_ge2d_phase(height, scale_h / 2, &step, &pre)))
+		return -EINVAL;
+	return 0;
+}
+
 /* Keep exact-phase 4:2:0 segments on even source and destination pixels. */
 static inline u32 meson8b_ge2d_div_length(u32 step, bool subsampled)
 {

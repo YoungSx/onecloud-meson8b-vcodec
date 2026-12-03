@@ -82,6 +82,14 @@ static inline bool meson8b_ge2d_format_is_planar3(enum meson8b_ge2d_format fmt)
 	return fmt == MESON8B_GE2D_FMT_YUV420 || fmt == MESON8B_GE2D_FMT_YVU420;
 }
 
+static inline bool
+meson8b_ge2d_needs_chroma_downsample(enum meson8b_ge2d_format src,
+				     enum meson8b_ge2d_format dst)
+{
+	return !meson8b_ge2d_format_is_420(src) &&
+	       meson8b_ge2d_format_is_planar3(dst);
+}
+
 static inline bool meson8b_ge2d_format_is_yuv(enum meson8b_ge2d_format fmt)
 {
 	return meson8b_ge2d_format_is_420(fmt) || fmt == MESON8B_GE2D_FMT_UYVY;

@@ -112,6 +112,30 @@ int main(void){
   dst_data[128+x*16+2*(3-y)+1]=pixel(2*x+2,y+2,1,7,0);
  }
  assert(!check_frame(&dst,&output,&crop,7,0));
+ /* Verify 3-plane YUV420M/YVU420M and 1-plane YUV420/YVU420 destination checks. */
+ rotation=0;vflip=0;
+ unsigned char py[32*8],pu[16*4],pv[24*4];
+ output=(struct v4l2_pix_format_mplane){.width=16,.height=8,.num_planes=3,
+ .pixelformat=V4L2_PIX_FMT_YVU420M,.plane_fmt={{.bytesperline=32},{.bytesperline=16},{.bytesperline=24}}};
+ dst=(struct mapped){.data={py,pu,pv},.size={sizeof(py),sizeof(pu),sizeof(pv)},.nplanes=3};
+ for(u32 y=0;y<8;y++)for(u32 x=0;x<16;x++)py[y*32+x]=pixel(x+2,y+4,0,7,0);
+ for(u32 y=0;y<4;y++)for(u32 x=0;x<8;x++){
+  pu[y*16+x]=pixel(2*x+3,y+2,1,7,0);
+  pv[y*24+x]=pixel(2*x+2,y+2,1,7,0);
+ }
+ assert(!check_frame(&dst,&output,&crop,7,0));
+ pv[5]^=1;assert(check_frame(&dst,&output,&crop,7,0));pv[5]^=1;
+ unsigned char p1[64*8*3/2];
+ output=(struct v4l2_pix_format_mplane){.width=16,.height=8,.num_planes=1,
+ .pixelformat=V4L2_PIX_FMT_YUV420,.plane_fmt={{.bytesperline=64,.sizeimage=64*8*3/2}}};
+ dst=(struct mapped){.data={p1},.size={sizeof(p1)},.nplanes=1};
+ for(u32 y=0;y<8;y++)for(u32 x=0;x<16;x++)p1[y*64+x]=pixel(x+2,y+4,0,7,0);
+ for(u32 y=0;y<4;y++)for(u32 x=0;x<8;x++){
+  p1[64*8+y*32+x]=pixel(2*x+2,y+2,1,7,0);
+  p1[64*8+32*4+y*32+x]=pixel(2*x+3,y+2,1,7,0);
+ }
+ assert(!check_frame(&dst,&output,&crop,7,0));
+ p1[64*8+32*4+1]^=1;assert(check_frame(&dst,&output,&crop,7,0));
  return 0;
 }
 '''.replace("(u8 *)", "(unsigned char *)")

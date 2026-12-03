@@ -53,8 +53,9 @@ static void dma_free_coherent(void *dev,size_t sz,void *v,dma_addr_t dma) {(void
 static u32 registers[128];
 static unsigned resets, starts, canvas_calls, barriers;
 static u32 canvas_stride[256];
-struct command_snapshot {u32 gen0,gen2,gen3,src_x,src_y,dst_x,dst_y,hstep,vstep,hsc,canvas,hphase,vphase,read_y;};
-static struct command_snapshot history[2];
+static dma_addr_t canvas_addr[256];
+struct command_snapshot {u32 gen0,gen2,gen3,src_x,src_y,dst_x,dst_y,hstep,vstep,hsc,canvas,hphase,vphase,read_y,src_canvas,src_stride,dst_stride,matrix;dma_addr_t src_addr,dst_addr;};
+static struct command_snapshot history[6];
 static int reset_error, canvas_error, poll_error;
 static unsigned poll_error_at;
 static unsigned asserted;
@@ -75,11 +76,11 @@ static int reset_control_assert(void *r) {(void)r;asserted++;return 0;}
 static int ge2d_reset(struct meson8b_ge2d *c) {(void)c;resets++;return reset_error;}
 static void ge2d_write(struct meson8b_ge2d *c,u32 r,u32 v) {
  (void)c;registers[r/4]=v;if(r==CMD_CTRL){assert(barriers);
- history[starts%2]=(struct command_snapshot){registers[GEN_CTRL0/4],registers[GEN_CTRL2/4],registers[GEN_CTRL3/4],registers[SRC_CLIPX/4],registers[SRC_CLIPY/4],registers[DST_X/4],registers[DST_Y/4],registers[HSC_STEP/4],registers[VSC_STEP/4],registers[SC_MISC/4],registers[DST_CANVAS/4],registers[HSC_INI/4],registers[VSC_INI/4],registers[SRC_Y/4]};starts++;}
+ history[starts%6]=(struct command_snapshot){registers[GEN_CTRL0/4],registers[GEN_CTRL2/4],registers[GEN_CTRL3/4],registers[SRC_CLIPX/4],registers[SRC_CLIPY/4],registers[DST_X/4],registers[DST_Y/4],registers[HSC_STEP/4],registers[VSC_STEP/4],registers[SC_MISC/4],registers[DST_CANVAS/4],registers[HSC_INI/4],registers[VSC_INI/4],registers[SRC_Y/4],registers[SRC_CANVAS/4],canvas_stride[registers[DST_CANVAS/4]&0xff]?canvas_stride[registers[SRC_CANVAS/4]>>24]:0,canvas_stride[registers[DST_CANVAS/4]&0xff],registers[MATRIX_CTRL/4],canvas_addr[registers[SRC_CANVAS/4]>>24],canvas_addr[registers[DST_CANVAS/4]&0xff]};starts++;}
 }
 static int meson_canvas_config(void *c,unsigned i,dma_addr_t a,u32 s,u32 h,int w,int b,int e) {
- (void)c;(void)a;assert((s>=8 && s<=8192 && !(s&7)) && h&&h<=1088 && !w && !b && !e);
- assert(i<256);canvas_stride[i]=s;canvas_calls++;return canvas_error;
+ (void)c;assert((s>=8 && s<=8192 && !(s&7)) && h&&h<=1088 && !w && !b && !e);
+ assert(i<256);canvas_stride[i]=s;canvas_addr[i]=a;canvas_calls++;return canvas_error;
 }
 static u32 readl(void *r) {
  if (r!=(unsigned char *)registers+STATUS0)
@@ -271,10 +272,58 @@ int main(void) {
  input.format=MESON8B_GE2D_FMT_YUV420;
  assert(!ge2d_blit(&c,&input,&output,&crop));
  assert(registers[SRC_CANVAS/4]==((3u<<24)|(5u<<16)|(7u<<8)));
- /* Planar 3-plane output is rejected cleanly without hardware start. */
- output=input;output.address[0]=0x200000;output.address[1]=0x204000;output.address[2]=0x205000;
+ /* Planar 3-plane output runs 3 passes (LUMA, CB, CR) and routes swapped U/V planes. */
+ input=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.plane_stride={512,264,280},.address={0x100000,0x104000,0x107000},.little_endian=true,.format=MESON8B_GE2D_FMT_YUV420};
+ output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.plane_stride={512,288,272},.address={0x200000,0x204000,0x207000},.little_endian=true,.format=MESON8B_GE2D_FMT_YVU420};
+ starts_before=starts;unsigned p3_resets=resets;
+ assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(starts==starts_before+3&&resets==p3_resets+1);
+ for(unsigned p=0;p<3;p++)assert(!history[(starts_before+p)%6].gen0&&history[(starts_before+p)%6].gen3==BIT(0)&&!history[(starts_before+p)%6].matrix);
+ assert(history[starts_before%6].src_addr==0x100000&&history[starts_before%6].dst_addr==0x200000);
+ assert(history[(starts_before+1)%6].src_addr==0x104000&&history[(starts_before+1)%6].dst_addr==0x207000);
+ assert(history[(starts_before+1)%6].src_stride==264&&history[(starts_before+1)%6].dst_stride==272);
+ assert(history[(starts_before+2)%6].src_addr==0x107000&&history[(starts_before+2)%6].dst_addr==0x204000);
+ assert(history[(starts_before+2)%6].src_stride==280&&history[(starts_before+2)%6].dst_stride==288);
+ /* NV12/NV21 -> planar 3-plane routes sep_en source and dst_mode_8b_sel (1=Cb, 2=Cr). */
+ input=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.address={0x100000,0x104000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV21};
+ output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.address={0x200000,0x204000,0x205000},.little_endian=true,.format=MESON8B_GE2D_FMT_YVU420};
+ starts_before=starts;p3_resets=resets;
+ assert(!ge2d_blit(&c,&input,&output,&crop));
+ assert(starts==starts_before+3&&resets==p3_resets+1);
+ assert(!history[starts_before%6].gen0&&history[starts_before%6].gen3==BIT(0));
+ assert(history[(starts_before+1)%6].gen0==((1u<<24)|BIT(0))&&history[(starts_before+1)%6].gen3==BIT(0));
+ assert(history[(starts_before+1)%6].dst_addr==0x205000&&((history[(starts_before+1)%6].gen2>>3)&0xf)==14u);
+ assert(history[(starts_before+2)%6].gen0==((2u<<24)|BIT(0))&&history[(starts_before+2)%6].gen3==BIT(0));
+ assert(history[(starts_before+2)%6].dst_addr==0x204000);
+ /* Chroma pass failures leave the engine halted and offline without executing later passes. */
+ poll_error_at=starts+2;starts_before=starts;unsigned assert_p3=asserted;
+ assert(ge2d_blit(&c,&input,&output,&crop)==-ETIMEDOUT&&starts==starts_before+2&&c.offline&&asserted==assert_p3+1);
+ c.offline=false;poll_error_at=0;
+ /* RGB24/UYVY -> planar 3-plane enforces <=2:1 luma downscale so chroma stays within 4:1. */
+ input=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=1536,.address={0x100000},.little_endian=true,.format=MESON8B_GE2D_FMT_RGB24};
+ output=(struct meson8b_ge2d_image){.width=160,.height=16,.stride=192,.address={0x200000,0x202000,0x203000},.little_endian=true,.format=MESON8B_GE2D_FMT_YUV420};
+ starts_before=starts;p3_resets=resets;
+ assert(ge2d_blit(&c,&input,&output,&crop)==-EINVAL&&starts==starts_before&&resets==p3_resets);
+ output=(struct meson8b_ge2d_image){.width=256,.height=16,.stride=256,.address={0x200000,0x202000,0x203000},.little_endian=true,.format=MESON8B_GE2D_FMT_YUV420,.colorspace=MESON8B_GE2D_CS_BT709_LIM};
+ starts_before=starts;p3_resets=resets;
+ assert(!ge2d_blit(&c,&input,&output,&crop)&&starts==starts_before+3&&resets==p3_resets+1);
+ assert(!history[starts_before%6].gen0&&(history[starts_before%6].matrix&BIT(0)));
+ assert(history[(starts_before+1)%6].gen0==(1u<<24)&&history[(starts_before+1)%6].src_x==511&&history[(starts_before+1)%6].dst_x==127);
+ assert(history[(starts_before+1)%6].hstep==(2u<<24)&&history[(starts_before+1)%6].vstep==(2u<<24));
+ assert(history[(starts_before+1)%6].hphase==(BIT(29)|0x800000u)&&history[(starts_before+1)%6].vphase==(BIT(29)|0x800000u));
+ assert(history[(starts_before+2)%6].gen0==(2u<<24)&&history[(starts_before+2)%6].dst_addr==0x203000);
+ input.format=MESON8B_GE2D_FMT_UYVY;input.stride=1024;
+ starts_before=starts;
+ assert(!ge2d_blit(&c,&input,&output,&crop)&&starts==starts_before+3);
+ assert(!history[(starts_before+1)%6].matrix&&(history[(starts_before+1)%6].gen0==((1u<<24)|BIT(11))));
+ /* Packed UYVY CAPTURE and blending onto planar YUV420 fail cleanly without starts. */
+ output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=1024,.address={0x200000},.little_endian=true,.format=MESON8B_GE2D_FMT_UYVY};
  starts_before=starts;
  assert(ge2d_blit(&c,&input,&output,&crop)==-EINVAL&&starts==starts_before);
+ output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.address={0x200000,0x204000,0x205000},.little_endian=true,.format=MESON8B_GE2D_FMT_YUV420};
+ crop.blend=MESON8B_GE2D_BLEND_CONST;
+ assert(ge2d_blit(&c,&input,&output,&crop)==-EINVAL&&starts==starts_before);
+ crop.blend=MESON8B_GE2D_BLEND_COPY;
  /* RGB24 <-> NV12 enables BT.709 matrix and clears matrix for same-family copy. */
  input=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=1536,.address={0x100000},.little_endian=true,.format=MESON8B_GE2D_FMT_RGB24};
  output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,.address={0x200000,0x204000},.little_endian=true,.format=MESON8B_GE2D_FMT_NV12,.colorspace=MESON8B_GE2D_CS_BT709_LIM};
@@ -380,7 +429,7 @@ int main(void) {
   assert(!meson8b_ge2d_phase(input.height,output.height,&vs,&pv));
   unsigned begin=starts,rb=resets;
   assert(!ge2d_blit(&c,&input,&output,&crop)&&starts==begin+2&&resets==rb+1);
-  struct command_snapshot ypass=history[begin%2],uvpass=history[(begin+1)%2];
+  struct command_snapshot ypass=history[begin%6],uvpass=history[(begin+1)%6];
   assert(ypass.gen0==0&&ypass.gen3==BIT(0));
   assert(uvpass.gen0==BIT(0)&&!(uvpass.gen3&(BIT(0)|(15u<<10)))&&(uvpass.gen3&BIT(8)));
   assert(ypass.hstep==hs&&ypass.vstep==vs);
