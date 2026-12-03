@@ -15,8 +15,8 @@ class EncoderInputTransactionTests(unittest.TestCase):
         layout = source[source.index('static void venc_fill_out_fmt('):
                         source.index('/* Memory-plane layout')]
         stage = source[source.index('static void venc_copy_rows('):
-                       source.index('static void venc_frame_done(')]
-        encode = source[source.index('static int venc_encode_frame('):
+                       source.index('static int venc_account_picture(')]
+        encode = source[source.index('static int venc_account_picture('):
                         source.index('/* ---------------------------------------------------------------------\n * V4L2 / vb2 plumbing')]
         code = r'''
 #include <assert.h>
@@ -27,7 +27,13 @@ class EncoderInputTransactionTests(unittest.TestCase):
 #include <string.h>
 #include <linux/videodev2.h>
 typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
+typedef int32_t s32;typedef int64_t s64;
 typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
+#define div64_u64(a,b) ((a)/(b))
+#define div64_s64(a,b) ((a)/(s64)(b))
+#define max_t(t,a,b) ((t)(a)>(t)(b)?(t)(a):(t)(b))
+#include "rate-control.h"
+#include "rate-limit.h"
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define U32_MAX UINT32_MAX
 #define min(a,b) ((a)<(b)?(a):(b))
@@ -52,10 +58,14 @@ struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3],align;};
 struct venc_core {u64 copied_frames,direct_frames,copy_ns;u32 hw_status;int done;bool done_pending;};
 struct venc_ctx {struct venc_core *core;const struct venc_format *src;u32 src_fourcc,width,height,coded_width;
  struct {dma_addr_t paddr;u8 *vaddr;} buffers[2];dma_addr_t input[3];u32 quant,jpeg_quality;
+ u32 idr_pic_id,poc_lsb,frame_number,dblk_canvas,ref_canvas;
+ bool picture_rc;struct venc_rc rc;struct venc_rate_limit limit;
  bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps;struct {u32 bitstream_start;} mem;};
 struct vb2_buffer {unsigned num_planes;u8 *data[3];u32 size[3],payload[3];bool imported;};
-static unsigned waits,begins,ends,kicks,done,barriers,active,staging_requests;
+static unsigned waits,begins,ends,kicks,barriers,active,staging_requests,accounts,resets;
 static int wait_error,begin_fail=-1,end_fail=-1,staging_error;static bool direct;
+static u32 retry_size;
+static bool retry_error;
 static dma_addr_t imported_address=0x200000;
 static int venc_alloc_staging(struct venc_ctx *c){
  assert(c->buffers[VENC_INPUT].vaddr&&!active);staging_requests++;return staging_error;
@@ -79,13 +89,21 @@ static ktime_t ktime_sub(ktime_t a,ktime_t b){return a-b;}
 static u64 ktime_to_ns(ktime_t t){return t;}
 static void dma_wmb(void){assert(!active);barriers++;}
 static void dma_rmb(void){}
-static int venc_start_cmd(struct venc_ctx *c,u32 cmd){(void)c;assert(!active&&(cmd==ENCODER_IDR||cmd==ENCODER_NON_IDR));kicks++;return 0;}
-static int venc_wait_cmd(struct venc_core *c,u32 cmd){(void)c;(void)cmd;return 0;}
-static void venc_light_reset(struct venc_ctx *c){(void)c;assert(0);}
+static int venc_start_cmd(struct venc_ctx *c,u32 cmd){
+ assert(!active&&(cmd==ENCODER_IDR||cmd==ENCODER_NON_IDR));kicks++;
+ if(kicks==2){
+  assert(cmd==ENCODER_IDR&&c->quant==32);
+  assert(c->idr_pic_id==3&&c->frame_number==15&&c->poc_lsb==30);
+  assert(c->dblk_canvas==1&&c->ref_canvas==2&&!accounts);
+  memset(c->buffers[VENC_STREAM].vaddr,0x66,retry_size);
+ }
+ return 0;
+}
+static int venc_wait_cmd(struct venc_core *c,u32 cmd){(void)c;(void)cmd;return kicks==2&&retry_error?-ETIMEDOUT:0;}
+static void venc_light_reset(struct venc_ctx *c){(void)c;resets++;}
 static void venc_hw_stop(struct venc_ctx *c){(void)c;assert(0);}
-static u32 venc_read(struct venc_core *c,u32 reg){(void)c;return reg==VLC_TOTAL_BYTES?128:0x500000+128;}
+static u32 venc_read(struct venc_core *c,u32 reg){(void)c;return reg==VLC_TOTAL_BYTES?(kicks==2?retry_size:128):0x500000+128;}
 static void *venc_stream_vaddr(struct venc_ctx *c){return c->buffers[VENC_STREAM].vaddr;}
-static void venc_frame_done(struct venc_ctx *c,bool idr){(void)c;(void)idr;done++;}
 static void venc_amrisc_stop(struct venc_core *c){(void)c;assert(!active);}
 static void venc_set_input_format(struct venc_ctx *c){(void)c;assert(!active);}
 static void venc_jpeg_init(struct venc_ctx *c){(void)c;assert(!active);}
@@ -93,7 +111,14 @@ static void venc_write(struct venc_core *c,u32 reg,u32 v){(void)c;(void)reg;(voi
 static void reinit_completion(int *c){(void)c;}
 static void venc_amrisc_start(struct venc_core *c){(void)c;assert(!active);kicks++;}
 ''' + canvas + layout + stage + encode + r'''
-static void reset(void){waits=begins=ends=kicks=done=barriers=active=staging_requests=0;wait_error=staging_error=0;begin_fail=end_fail=-1;direct=false;}
+static int venc_account_picture(struct venc_ctx *c,bool idr,u32 bytes,int ret){
+ (void)idr;accounts++;
+ return !ret&&!venc_rate_limit_accept(&c->limit,bytes)?-EOVERFLOW:ret;
+}
+static void reset(void){
+ waits=begins=ends=kicks=barriers=active=staging_requests=accounts=resets=0;
+ wait_error=staging_error=0;begin_fail=end_fail=-1;direct=false;retry_size=0;retry_error=false;
+}
 int main(void){
  u8 y[2048],u[1024],v[1024],staging[2048],bitstream[1024],output[2048];
  memset(y,0x31,sizeof(y));memset(u,0x72,sizeof(u));memset(v,0x93,sizeof(v));memset(bitstream,0x55,sizeof(bitstream));bitstream[126]=0xff;bitstream[127]=0xd9;
@@ -111,7 +136,7 @@ int main(void){
    if(fault==0)end_fail=plane;else if(fault==1)begin_fail=plane;else wait_error=-ETIMEDOUT;
    int ret=jpeg?venc_encode_jpeg(&c,&src,&dst):venc_encode_frame(&c,&src,&dst,false);
    assert(ret==(fault==0?-EIO:fault==1?-EFAULT:-ETIMEDOUT));
-   assert(!kicks&&!done&&!core.copied_frames&&!core.direct_frames&&!active);
+   assert(!kicks&&!c.frame_number&&!core.copied_frames&&!core.direct_frames&&!active);
    assert(fault!=2||(!begins&&!ends&&!barriers));
    if(fault==0)assert(begins==plane+1&&ends==plane+1);
    if(fault==1)assert(begins==plane+1&&ends==plane);
@@ -123,6 +148,54 @@ int main(void){
    assert(!(jpeg?venc_encode_jpeg(&c,&src,&dst):venc_encode_frame(&c,&src,&dst,false)));
    assert(waits==1&&!staging_requests&&!begins&&!ends&&kicks==1&&core.direct_frames==1&&!core.copied_frames);
    assert(c.input[0]==0x200000&&c.input[1]==0x200000+(layout?0x10000:32*16));
+  }
+ }
+ /* The explicit CPB budget is checked before a picture can become a reference. */
+ struct {
+  bool idr,rc,active,timeout;
+  s32 qp_max;
+  u32 credit,retry_bytes,commands;
+  int result;
+ } budget_cases[]={
+  {true, true, true, false, 40, 80, 62, 2, 0},
+  {true, true, true, false, 40, 80, 66, 2, -EOVERFLOW},
+  {true, true, true, true,  40, 80, 62, 2, -EOVERFLOW},
+  {true, true, true, false, 26, 80,  0, 1, -EOVERFLOW},
+  {true, true, true, false, 40, 16,  0, 1, -EOVERFLOW},
+  {true, false,true, false, 40, 80,  0, 1, -EOVERFLOW},
+  {false,true, true, false, 40, 80,  0, 1, -EOVERFLOW},
+  {true, true, true, false, 40,144,  0, 1, 0},
+  {true, true, false,false, 40,  0,  0, 1, 0},
+ };
+ for(unsigned i=0;i<sizeof(budget_cases)/sizeof(budget_cases[0]);i++){
+  struct venc_core core={0};
+  u8 headers[16];
+  struct venc_ctx c={.core=&core,.src=&formats[0],.src_fourcc=V4L2_PIX_FMT_NV12M,
+   .width=32,.height=16,.coded_width=32,.buffers={{0x100000,staging},{0x500000,bitstream}},
+   .picture_rc=budget_cases[i].rc,.quant=26,.rc={.qp_min=20,.qp_max=budget_cases[i].qp_max},
+   .limit={.active=budget_cases[i].active,.credit_bits=budget_cases[i].credit*8},
+   .idr_pic_id=3,.frame_number=15,.poc_lsb=30,.dblk_canvas=1,.ref_canvas=2,
+   .sps_pps_valid=true,.sps_pps_size=sizeof(headers),.sps_pps=headers};
+  struct vb2_buffer src={.num_planes=2,.data={y,u},.size={512,256},.payload={512,256}};
+  struct vb2_buffer dst={.num_planes=1,.data={output},.size={sizeof(output)}};
+  reset();retry_size=budget_cases[i].retry_bytes;retry_error=budget_cases[i].timeout;
+  memset(output,0xa5,sizeof(output));memset(headers,0x11,sizeof(headers));
+  memset(bitstream,0x55,sizeof(bitstream));
+  assert(venc_encode_frame(&c,&src,&dst,budget_cases[i].idr)==budget_cases[i].result);
+  assert(kicks==budget_cases[i].commands&&waits==1&&accounts==1);
+  assert(c.limit.terminal==!!budget_cases[i].result&&resets==budget_cases[i].timeout);
+  if(budget_cases[i].result){
+   assert(!dst.payload[0]&&output[0]==0xa5);
+   assert(c.idr_pic_id==3&&c.frame_number==15&&c.poc_lsb==30);
+   assert(c.dblk_canvas==1&&c.ref_canvas==2);
+   assert(c.limit.violations==1&&c.limit.credit_bits==budget_cases[i].credit*8);
+  }else{
+   u32 bytes=kicks==2?retry_size:128;
+   assert(c.idr_pic_id==4&&c.frame_number==1&&c.poc_lsb==2);
+   assert(c.dblk_canvas==2&&c.ref_canvas==1);
+   assert(!memcmp(output,headers,sizeof(headers))&&dst.payload[0]==sizeof(headers)+bytes);
+   for(unsigned j=sizeof(headers);j<dst.payload[0];j++)assert(output[j]==(kicks==2?0x66:0x55));
+   assert(c.limit.credit_bits==(c.limit.active?(budget_cases[i].credit-dst.payload[0])*8:0));
   }
  }
   /* Exercise the single-plane and multi-plane fast paths at real DMA limits. */
@@ -183,5 +256,6 @@ int main(void){
             (root / 'test.c').write_text(code)
             subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                             '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
-                            str(root / 'test.c'), '-o', str(root / 'test')], check=True)
+                            '-I', str(ROOT / 'venc'), str(root / 'test.c'),
+                            '-o', str(root / 'test')], check=True)
             subprocess.run([str(root / 'test')], check=True)

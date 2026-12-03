@@ -69,19 +69,33 @@ S805 实机 `-p motion -r 30/1`（`NV12`）对照已观测到该饱和边界：`
 `60/60`（`current_bps=1232701`、`qp=32`、`saturated=57/60`），提至 `1600k` 时收敛为
 `1496926` bps（`qp=26`、`saturated=0`），`1920×1080 @ 1000k` 则饱和在 `11414056` bps
 （`qp=32`、`saturated=28/30`），三组均完成独立软解。
-超预算 AU 的 payload 清零，两个队列进入错误状态，后续已排队帧跳过硬件。
+开启帧码控且 IDR 超出显式预算时，驱动可以用更高 QP 重试一次。
+预算包含 SPS/PPS，只有符合预算的结果才会交付并成为下一幅的参考。
+预算仍无法满足时，AU 的 payload 清零，两个队列进入错误状态，后续已排队帧跳过硬件。
 进行中的 drain 被取消，后续 START 和 STOP 返回 `EIO`，不产生 LAST 或 EOS。
 客户端须报告失败。此处是 VBR 码量约束，没有严格 CBR、HRD signaling 或填充字节，
 也不会按网络发送时间限速。
 同时核对固定 `encoder.c`：S805 并无主机可控 `CBR` 微码路径（`ME_F_SKIP_SAD`/`WEIGHT` 已与 `me_mode != 3` 一致）。
+厂商驱动在图像完成后读出码量，单独的提交操作才更新帧号、POC 和参考画布。
+固定编码库中的 M8 Fast 源码也用 FULL 模式在提交前重发同一幅 IDR。
+[厂商提交操作](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/encoder.c#L2066) ·
+[M8 Fast 重试命令](https://github.com/khadas/libencoder/blob/bfee62dad4f7ebb6d1705df8522da871dcad861e/amvenc_264/bjunion_enc/enc/m8_enc_fast/m8venclib_fast.cpp#L309)
 
 Prediction may raise QP within the verified range. Hardware cannot reach every
-target for every scene. Exceeding the budget clears the access unit payload,
-fails both queues, and cancels any pending drain. Later queued pictures skip
+target for every scene. With frame rate control enabled, the driver can retry
+an IDR once at a higher QP when it exceeds the explicit budget. Only a result
+within budget, including SPS/PPS, is delivered and becomes the next reference.
+An unresolved budget violation clears the access unit payload, fails both
+queues, and cancels any pending drain. Later queued pictures skip
 hardware. START and STOP return `EIO` until stream reset, with no LAST or EOS
 for the failed drain. Clients must report the failure. This is a
 VBR output envelope. It does not implement strict CBR, HRD signaling, filler bytes or
 network-time pacing.
+The vendor driver reads picture size at completion. A separate submit operation
+advances the frame number, POC and reference canvas. The pinned M8 Fast source
+repeats the same IDR in FULL mode before submitting it.
+[Vendor submit operation](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/encoder.c#L2066) ·
+[M8 Fast retry command](https://github.com/khadas/libencoder/blob/bfee62dad4f7ebb6d1705df8522da871dcad861e/amvenc_264/bjunion_enc/enc/m8_enc_fast/m8venclib_fast.cpp#L309)
 
 官方 FFmpeg 是兼容目标，使用标准 `-b:v`、`-qmin/-qmax`、`-g` 和输出帧率；
 不依赖私有扩展。驱动 `BITRATE_PEAK`/`H264_CPB_SIZE` 仍供直接 V4L2 客户端

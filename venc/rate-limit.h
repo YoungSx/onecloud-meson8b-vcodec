@@ -46,20 +46,23 @@ static inline u64 venc_rate_limit_begin(struct venc_rate_limit *limit)
 	return limit->credit_bits;
 }
 
+static inline bool venc_rate_limit_fits(const struct venc_rate_limit *limit, u32 bytes)
+{
+	return !limit->active || (u64)bytes * 8 <= limit->credit_bits;
+}
+
 static inline bool venc_rate_limit_accept(struct venc_rate_limit *limit, u32 bytes)
 {
-	u64 bits = (u64)bytes * 8;
-
 	if (limit->terminal)
 		return false;
 	if (!limit->active)
 		return true;
-	if (bits > limit->credit_bits) {
+	if (!venc_rate_limit_fits(limit, bytes)) {
 		limit->terminal = true;
 		limit->violations++;
 		return false;
 	}
-	limit->credit_bits -= bits;
+	limit->credit_bits -= (u64)bytes * 8;
 	return true;
 }
 

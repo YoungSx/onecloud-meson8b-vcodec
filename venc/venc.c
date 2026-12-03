@@ -1417,18 +1417,16 @@ static void venc_frame_done(struct venc_ctx *ctx, bool idr)
 	ctx->ref_canvas = tmp;
 }
 
-/* Encode one picture of the type and ctx->quant the work picked. */
-static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
-			     struct vb2_buffer *dst, bool idr)
+static int venc_account_picture(struct venc_ctx *ctx, bool idr, u32 bytes, int result);
+
+/* Run one encode command without promoting its reconstruction to a reference. */
+static int venc_encode_picture(struct venc_ctx *ctx, bool idr, unsigned long room)
 {
 	struct venc_core *core = ctx->core;
 	u32 done_code = idr ? ENCODER_IDR_DONE : ENCODER_NON_IDR_DONE;
 	u32 es_size;
 	int ret;
 
-	ret = venc_stage_input(ctx, src);
-	if (ret)
-		return ret;
 	ret = venc_start_cmd(ctx, idr ? ENCODER_IDR : ENCODER_NON_IDR);
 	if (ret)
 		return ret;
@@ -1459,27 +1457,54 @@ static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
 		venc_light_reset(ctx);
 		return -EIO;
 	}
-	if (es_size > vb2_plane_size(dst, 0) ||
-	    (idr && ctx->sps_pps_valid &&
-	     ctx->sps_pps_size > vb2_plane_size(dst, 0) - es_size)) {
+	if (es_size > room) {
 		/* Never truncate a slice to make room for SPS/PPS. */
 		venc_light_reset(ctx);
 		return -ENOSPC;
 	}
+	return es_size;
+}
 
-	if (idr && ctx->sps_pps_valid) {
-		u32 hdr = ctx->sps_pps_size;
+static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
+			     struct vb2_buffer *dst, bool idr)
+{
+	u32 hdr = idr && ctx->sps_pps_valid ? ctx->sps_pps_size : 0;
+	unsigned long room = vb2_plane_size(dst, 0);
+	s32 qp = ctx->quant;
+	int size, ret;
 
-		memcpy(vb2_plane_vaddr(dst, 0), ctx->sps_pps, hdr);
-		memcpy(vb2_plane_vaddr(dst, 0) + hdr,
-		       venc_stream_vaddr(ctx), es_size);
-		vb2_set_plane_payload(dst, 0, hdr + es_size);
-	} else {
-		memcpy(vb2_plane_vaddr(dst, 0),
-		       venc_stream_vaddr(ctx), es_size);
-		vb2_set_plane_payload(dst, 0, es_size);
+	ret = venc_stage_input(ctx, src);
+	if (ret)
+		return venc_account_picture(ctx, idr, 0, ret);
+	room = hdr < room ? room - hdr : 0;
+	size = venc_encode_picture(ctx, idr, room);
+	if (size < 0)
+		return venc_account_picture(ctx, idr, 0, size);
+
+	/* An IDR can be repeated before advancing its picture number and reference. */
+	if (idr && ctx->picture_rc && qp < ctx->rc.qp_max &&
+	    !venc_rate_limit_fits(&ctx->limit, hdr + size) &&
+	    ctx->limit.credit_bits / 8 > hdr) {
+		u64 complexity = venc_rc_scale((u64)size * 8, qp - VENC_RC_REFERENCE_QP);
+		u64 target = ctx->limit.credit_bits - (u64)hdr * 8;
+
+		ctx->quant = max_t(s32, qp + 1, venc_rc_qp_for(&ctx->rc, complexity, target));
+		ret = venc_encode_picture(ctx, idr, room);
+		if (ret < 0) {
+			/* Report the first attempt's confirmed budget violation. */
+			ctx->quant = qp;
+			return venc_account_picture(ctx, idr, hdr + size, 0);
+		}
+		size = ret;
 	}
+	ret = venc_account_picture(ctx, idr, hdr + size, 0);
+	if (ret)
+		return ret;
 
+	if (hdr)
+		memcpy(vb2_plane_vaddr(dst, 0), ctx->sps_pps, hdr);
+	memcpy(vb2_plane_vaddr(dst, 0) + hdr, venc_stream_vaddr(ctx), size);
+	vb2_set_plane_payload(dst, 0, hdr + size);
 	venc_frame_done(ctx, idr);
 	return 0;
 }
@@ -1900,8 +1925,6 @@ static void venc_work(struct work_struct *work)
 		if (force_reset)
 			core->need_reset = true;
 		ret = venc_encode_frame(ctx, &src->vb2_buf, &dst->vb2_buf, idr);
-		ret = venc_account_picture(ctx, idr,
-				     vb2_get_plane_payload(&dst->vb2_buf, 0), ret);
 		if (ctx->recovery.terminal)
 			dev_err(core->dev, "bitstream overflow recovery exhausted after %u failures\n",
 				ctx->recovery.failures);

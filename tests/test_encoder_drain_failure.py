@@ -95,8 +95,6 @@ static void vb2_buffer_done(struct vb2_buffer *buf, enum vb2_buffer_state state)
 { assert(buf == &dst.vb2_buf); returned++; completed_state = state; }
 static void v4l2_m2m_buf_queue(struct v4l2_m2m_ctx *ctx, struct vb2_v4l2_buffer *buf)
 { (void)ctx; assert(buf == &dst); queued++; }
-static u32 vb2_get_plane_payload(struct vb2_buffer *buf, unsigned int plane)
-{ assert(!plane); return buf->payload; }
 static void vb2_set_plane_payload(struct vb2_buffer *buf, unsigned int plane, u32 bytes)
 { assert(!plane); buf->payload = bytes; }
 static void v4l2_m2m_buf_copy_metadata(struct vb2_v4l2_buffer *s, struct vb2_v4l2_buffer *d,
@@ -111,22 +109,17 @@ static int venc_activate(struct venc_ctx *ctx) { (void)ctx; return session_error
 static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *s,
                              struct vb2_buffer *d, bool idr)
 {
-    (void)ctx; assert(s == &src.vb2_buf && d == &dst.vb2_buf && idr);
+    assert(s == &src.vb2_buf && d == &dst.vb2_buf && idr);
     encoded++;
+    if (over_budget && !encode_error) {
+        ctx->limit.terminal = true;
+        return -EOVERFLOW;
+    }
     d->payload = 1025;
     return encode_error;
 }
 static int venc_encode_jpeg(struct venc_ctx *ctx, struct vb2_buffer *s, struct vb2_buffer *d)
 { return venc_encode_frame(ctx, s, d, true); }
-static int venc_account_picture(struct venc_ctx *ctx, bool idr, u32 bytes, int result)
-{
-    assert(idr && bytes == 1025);
-    if (over_budget && !result) {
-        ctx->limit.terminal = true;
-        return -EOVERFLOW;
-    }
-    return result;
-}
 static struct venc_ctx *venc_fh_to_ctx(struct file *file) { return file->ctx; }
 static int v4l2_m2m_encoder_cmd(struct file *file, struct v4l2_m2m_ctx *ctx,
                                 struct v4l2_encoder_cmd *cmd)
