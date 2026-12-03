@@ -96,7 +96,9 @@ python3 scripts/divx3-frame.py sample.avi build/reports/divx/sample
 生成的 `sample.es` 与 `sample.pts` 用于试验输入。5.15.79 无对应
 压缩 FOURCC，官方 FFmpeg 无 MSMPEG4 M2M 包装器。驱动已实现前缀
 空间及 VIFIFO 余量核算，并以标准 m2m 输入实测两条归档样片各
-50/50；错误恢复与两条合成流的画质边界仍未验收，见
+50/50。两种 STREAMOFF 顺序的同 fd 重开，以及含起始码非法包被拒绝后的
+新会话恢复已通过完整内容验收。损坏负载进入固件后的恢复与两条合成流
+的画质仍待验收，见
 [DivX 固件对照](validation-records.md#11-30-divx-固件对照)。
 [封装脚本](../scripts/divx3-frame.py) ·
 [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29)
