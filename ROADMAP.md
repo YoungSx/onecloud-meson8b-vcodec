@@ -98,7 +98,7 @@ decoder缩放接口接入完整标准链的内容与收益尚未验收。
 | MPEG-4 B 图内容 | v0.6.9 修复 B 帧视频包标记，候选 600 帧和正式包 180 帧通过像素、PTS 与 LAST/EOS。 | [#11](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/11)（已完成） |
 | WMV3 simple/main | 320×240 原始五帧和正式版语法 B 帧的尾部 PTS 通过。三条早期语法样片的预测帧存在像素损坏，已排查宽度对齐。官方 FFmpeg 缺 WMV3 M2M 映射。 | [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17) |
 | 码控 | v0.6.8 已部署目标切换与帧周期测量修复。640×360 运动流降到 500 kbps 时首幅与短段码量下降，复杂运动低目标仍受 QP32 饱和限制。继续评估 S805 严格 CBR。 | [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
-| 原厂对照 | 获取原厂配置及可恢复环境，按同输入/质量/内存分别比较播放、解码和转码 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33) |
+| 原厂对照 | 已校验网心云 V2.5.1 的内核、系统分区与播放器接口。等待可独立恢复的 S805 做同输入对照，迅雷消费版镜像另待核实。 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33) |
 
 ## 尚未移植的厂商路径与协议研究
 

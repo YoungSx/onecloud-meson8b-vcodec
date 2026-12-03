@@ -3429,6 +3429,41 @@ v0.6.15 正式 GE2D 模块与候选逐字节一致。正式包复跑同一矩阵
 六次拒绝结果及 JPEG 量程、RGB565、NV12M 的验收结果均与候选
 相同。恢复默认 NEON 后帧池归零，五项 HTTP 检查通过。
 
+### 网心云 V2.5.1 系统分区与播放器接口
+
+官网下载的 512 MiB ext4 `system` 分区 SHA-1
+`e5371a0f9acd0753354b66765c317ada36babb36` 与镜像内 `VERIFY system`
+一致，SHA-256 为
+`c5815b661194dd3f74a3aa1d3e4e898c7daf31504bf49d8ae12046ab669622e0`。
+只读提取确认 `/.sys_ver` 为 `V2.5.1`。播放器 `kplayer` 链接
+`libamplayer.so`、`libamcodec.so` 及 FFmpeg 53 系列的
+`libavcodec.so.53.16.0` 和 `libavformat.so.53.11.0`。
+
+| 组件 | SHA-256 |
+| --- | --- |
+| `kplayer` | `92147b3724c612fdc6f8ff2546c821948345ba811961efb2b840b0332626052f` |
+| `libamplayer.so` | `e850c759c592a5cbb99e92c2c1506c346d55c0b9e6538d6db0775cf685c6920c` |
+| `libamcodec.so` | `67dacf51ca691d6ff3e0daa997e73448a312c5ded253d70836b93be1d83edc45` |
+
+恢复包的 `libamcodec.so` 包含 `/dev/amstream_rm`、`/dev/amstream_vbuf`
+及 `/dev/amvideo` 接口，内核未启用 `CONFIG_V4L_MEM2MEM_DRIVERS`。
+对照时需分别使用恢复包播放器和当前 V4L2 客户端。同机帧内容与性能、
+运行时钟和内存占用，以及迅雷消费版的用户态仍待验证。
+[#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33)
+
+`libamplayer.so` 的 WMV3 分支在 `0x23f2c` 至 `0x23f3c` 检查
+`extradata[3] & 1`。有 extradata 且该位为 0 时，播放器打印
+`can only support wmv3 version number 1`，并清除视频有效标记。
+该检查与公开厂商源码一致。`niceday` 和 Halo 2 的原始头分别为
+`4f f9 18 00` 和 `4f f1 18 00`，都触发这项限制。该用户态路径
+无法作为这两条早期原流的硬件参考。
+[#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)
+
+同一库的 `video_codec_type_convert` 将 RV30（71）映射到硬件格式 8，
+RV40（72）映射到 9。播放器另拒绝 RealVideo 裸流，仍需在实机核对
+RM 解复用后的 FIFO 字节和 RV30 尺寸表。
+[#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)
+
 ## 12-01 GE2D 逐帧控制
 
 主机回归在 GE2D 作业中途改变翻转设置，核对当前作业各遍使用同一份
