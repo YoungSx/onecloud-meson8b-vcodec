@@ -224,7 +224,7 @@ RealVideo8/9的`vreal.c`（手册还列RV10）、`vh264mvc.c`多视图解码、
 [#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28)、
 [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29)、
 [#30](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/30)跟踪接口/协议和有界内容验收。
-GE2D目前GREY/NV12子集之外的矩阵、旋转/翻转、混合等由
+GE2D目前已补齐标准格式映射（含3平面4:2:0 CAPTURE、`UYVY`仅作OUTPUT）、BT.601/709矩阵、x/y翻转、旋转与alpha混合；更多边界由
 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)跟踪。源码存在不代表
 已确认全部S805微码/标准UAPI语义，更不等于迅雷出厂镜像或本项目已通过。
 

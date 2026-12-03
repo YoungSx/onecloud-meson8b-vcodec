@@ -18,6 +18,8 @@ changed.
 - Deliver both pending WMV3 Annex L references in order when a final I picture
   leaves two occupied firmware slots.
 - Add a host tool that rebuilds the DivX 3.11 input framing used in S805 trials.
+- Enable 3-pass planar 4:2:0 GE2D CAPTURE (`YUV420`, `YUV420M`, `YVU420`, `YVU420M`)
+  from `4:2:0`, `RGB*`, and `UYVY` inputs while keeping `UYVY` OUTPUT-only.
 
 ## v0.6.25 — 2026-12-02
 

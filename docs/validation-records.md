@@ -3790,7 +3790,10 @@ SHA-256 为 `55c8a4c50e3b966581ec13bd799bed69e8cb0b0099339517f292ed4448756760`�
 沿用旧槽、新槽的交付顺序。模块 SHA-256 为
 `53ba2535a85a8f697f4a0f65b641a668a4fd7b326ceeb7c6007f35d42c3ffcd1`。
 单 CAPTURE 缓冲下，5 包和 14 包均全数交付，短组散列和 PTS 与长组
-对应图像一致，两组均收到 LAST 和一次 EOS。既有 320×240 与 640×480
+对应图像一致，两组均收到 LAST 和一次 EOS；随后以同一 `53ba2535...` 模块
+补测该长段完整 480 包输入，实际交付 `EOS frames=480 resolutions=1`，
+仅收到 1 次 `DQEVENT type=2`，480 帧 NV12 散列与 PTS 均与参考组逐帧一致，
+`dmesg` 无新增异常。既有 320×240 与 640×480
 Main、同一会话排空后续播、Advanced 样片分别交付 5、10、20、15 幅，
 整组 NV12 散列均匹配归档。试验后恢复在役 v0.6.25，帧池归零，服务
 状态一致。通用早期语法支持继续由 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)
@@ -4631,3 +4634,11 @@ v0.4.0 解码模块没有 `capture_ge2d` 参数，原恢复脚本会在该节点
 这轮在工作机执行。S805 的硬件内容、场生命周期和排空尚待验收。
 [接口提案](codec-parity.md#avs-接口缺口与旧格式边界) ·
 [#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18)
+
+### 12-03 GE2D 启用 3 平面 4:2:0 CAPTURE 与 DST1 UYVY 实机排除
+
+为 [meson8b-ge2d.c](../ge2d/meson8b-ge2d.c) 补齐 `YUV420`/`YUV420M`/`YVU420`/`YVU420M` 的三遍（`GE2D_PASS_LUMA`/`CB`/`CR`）`CAPTURE` 路径，并通过实机排除打包 16-bit `UYVY` 作为 `DST1` 输出：
+
+- **三平面 4:2:0 CAPTURE**：在 `ge2d/ge2d-layout.h`、`ge2d/ge2d-scale.h` 与 `ge2d/meson8b-ge2d.c` 中统一校验色度降采样 2:1 缩放上限（非 4:2:0 输入写入 3 平面 4:2:0 时），对 4:2:0 `planar3` 输入使用 8-bit `GREY->GREY`、对 `NV12`/`NV21` 使用 `sep_en=1`（`dst_mode_8b=1/2`）、对 `RGB*`/`UYVY` 使用全源双线性+`chroma_phase`，并拒绝指向 3 平面 4:2:0 `CAPTURE` 的双源混合；
+- **S805 `DST1` `UYVY` 实机核对**：使用独立仅保留 GE2D 的 volatile DT overlay 在 WanOS S805（`c1106280.blitter`）实测 `DST1` 16-bit `YUV422`（`dst_format=1, dst_cmap=0, LE=1`）：无论 `RGB24`、`NV12M`、`YUV420M` 还是 `UYVY` 输入，每像素只写出 `[0x00, Cr]` 而非打包 `[U0, Y0, V0, Y1]`，与 Hardkernel `amlvideo.c` 及主线 `meson-ge2d` 不把 `UYVY` 作为 `DST1` 输出一致，故保留 `UYVY` 仅用于 `OUTPUT`（`cap_supported = false`），`enum_fmt` 对外暴露 `out=21 / cap=20`；
+- **WanOS S805 有界实机结果**：临时卸载 `vdec`/`venc` 并通过 volatile overlay 加载 `meson8b-ge2d.ko`（SHA-256 `75be838cc43f0e52d7847c4c6199ad65020bc0b9bb48ad0d80bbd3c49a70e416`、`meson8b-runtime.ko` `e88dd31947056dcc416357ac25cfdbd1eb99a43d53d5c4e65a6be3e1b28c1b02`），自检通过并注册 `/dev/video0`。`ge2d-copy` 全 16 组 3 平面 4:2:0 测试全部 `PASS`（`NV12M`/`NV21M`/`YUV420`/`YUV420M`→`YUV420`/`YUV420M`/`YVU420`/`YVU420M`、自定义 `U/V` 跨距 `512/576`、裁剪、`384x96 -> 256x64` 移动彩条、`ROT90+HFLIP`、`ROT270+VFLIP` 与 `DMA-BUF` 导出）；自研 `RGB`/`UYVY` 探针验证 `enum_fmt` 数量与 `UYVY CAPTURE` 拒绝、非 `3 平面 4:2:0` 混合保护、`RGB24`/`BGRA32 -> NV12M/YUV420M/YVU420/YVU420M`（未缩放及 `ROT90`：`max_yd=1, max_cd=3..4`；2:1 缩小：`max_yd=1, max_cd=9`）以及 `UYVY -> YUV420M/YVU420M/YUV420`（`max_yd=0`, `max_cd=2..6`）；`dmesg` 增量无报错，试验结束后恢复原 `v0.6.25` 正式服务（`1c61fb49d47830eb40960606502d60bb55123250`、`pool_bytes=0`、`capture_ge2d=N`，五项容器及 HTTP `200` 正常），原始日志与校验和已在工作区外归档。
