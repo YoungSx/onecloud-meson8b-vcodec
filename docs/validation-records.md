@@ -4389,6 +4389,20 @@ overlay 两次结果相差 9.605 秒，首轮的整机 I/O 等待也明显较高
 容器及 LAN 探测结果一致，解码帧池归零。原件校验后留在本地归档。
 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)
 
+### v0.4.0 整包回退预检
+
+工作机核对已归档的 v0.4.0 运行包（`89dd558cd7cd1c8dc757ab9ec7e6f63b805e201f`）。
+运行归档与发行来源文件的散列、解包后的 54 项清单均通过。三个模块的
+vermagic 为 `5.15.79-meson SMP mod_unload ARMv7 p2v8`，包内 unit
+与 v0.6.25 的 unit 逐字节一致。
+
+v0.4.0 解码模块没有 `capture_ge2d` 参数，原恢复脚本会在该节点读取失败。
+修复后，节点缺失时通过 `modinfo` 核对包内模块声明。主机回归分别验证
+旧版缺参可通过、新版缺参拒绝、GE2D 已启用或模块仍加载时拒绝。
+实机冷启动、异常重启和 v0.4.0 整包降级仍待验收。
+[v0.4.0 发行包](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.4.0) ·
+[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)
+
 ## AVS JiZhun 帧边界与软解复验
 
 工作机用两份原版 FFmpeg 对相同裸流执行

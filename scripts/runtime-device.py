@@ -192,11 +192,22 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
     subprocess.run(['systemctl', 'is-active', '--quiet', unit.name], check=True, timeout=45)
     subprocess.run(['systemctl', 'is-enabled', '--quiet', unit.name], check=True, timeout=45)
     names = {p.read_text().strip() for p in (sysfs / 'class/video4linux').glob('*/name')}
-    if (not set(MODULES) <= loaded() or 'meson8b_ge2d' in loaded() or
+    modules = loaded()
+    if (not set(MODULES) <= modules or 'meson8b_ge2d' in modules or
             not {'meson-video-decoder', 'meson-video-encoder'} <= names or
-            (sysfs / 'module/meson_vdec/parameters/capture_ge2d').read_text().strip() != 'N' or
             (sysfs / 'kernel/debug/meson-vdec/pool_bytes').read_text().strip() != '0'):
         raise ValueError('installed codec default state was not restored')
+    try:
+        ge2d_disabled = (sysfs / 'module/meson_vdec/parameters/capture_ge2d').read_text().strip() == 'N'
+    except FileNotFoundError:
+        # Older decoders predate GE2D. A missing declared parameter is a failure.
+        parameters = subprocess.run(
+            ['modinfo', '-F', 'parmtype', str(package / 'modules/meson-vdec.ko')],
+            check=True, capture_output=True, text=True, timeout=45)
+        ge2d_disabled = not any(line.startswith('capture_ge2d:')
+                                for line in parameters.stdout.splitlines())
+    if not ge2d_disabled:
+        raise ValueError('installed decoder GE2D capture default was not restored')
     if checked_package(package) != files:
         raise ValueError('installed package changed during restore')
 

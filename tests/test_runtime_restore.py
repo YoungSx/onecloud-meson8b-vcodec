@@ -15,7 +15,8 @@ SPEC.loader.exec_module(RUNTIME)
 class RuntimeRestoreTests(unittest.TestCase):
     def scenario(self, failure=None, overrides='', wrong_unit=False, changed_package=False,
                  missing_module=False, ge2d=False, enabled='N', pool='0', missing_node=False,
-                 wrong_fragment=False, stale=False):
+                 wrong_fragment=False, stale=False, ge2d_parameter=True,
+                 declares_ge2d=True):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             package, sysfs = root / 'package', root / 'sys'
@@ -36,6 +37,12 @@ class RuntimeRestoreTests(unittest.TestCase):
                     raise subprocess.CalledProcessError(1, args)
                 if failure and (args[0] if args[0] == 'rmmod' else args[1]) == failure:
                     raise subprocess.CalledProcessError(1, args)
+                if args[0] == 'modinfo':
+                    self.assertEqual(args[1:], ['-F', 'parmtype', str(package / 'modules/meson-vdec.ko')])
+                    parameters = 'h264_extra_buffers:uint\n'
+                    if declares_ge2d:
+                        parameters += 'capture_ge2d:bool\n'
+                    return subprocess.CompletedProcess(args, 0, parameters, '')
                 if args[:2] == ['systemctl', 'show']:
                     properties = ('FragmentPath=' + (str(root / 'other.service') if wrong_fragment
                                                      else str(unit)) + '\nDropInPaths=' + overrides +
@@ -56,6 +63,8 @@ class RuntimeRestoreTests(unittest.TestCase):
                             'class/video4linux/video1/name': 'meson-video-encoder'}.items():
                         if missing_node and relative.endswith('video1/name'):
                             continue
+                        if not ge2d_parameter and relative.endswith('capture_ge2d'):
+                            continue
                         p = sysfs / relative
                         p.parent.mkdir(parents=True, exist_ok=True)
                         p.write_text(value)
@@ -67,7 +76,9 @@ class RuntimeRestoreTests(unittest.TestCase):
                     patch.object(RUNTIME, 'check_target'), \
                     patch.object(RUNTIME, 'loaded', side_effect=lambda: modules.copy()), \
                     patch.object(RUNTIME.subprocess, 'run', side_effect=run):
-                if failure or overrides or wrong_unit or changed_package or missing_module or ge2d or enabled != 'N' or pool != '0' or missing_node or wrong_fragment or stale:
+                if (failure or overrides or wrong_unit or changed_package or missing_module or
+                        ge2d or enabled != 'N' or pool != '0' or missing_node or wrong_fragment or
+                        stale or (not ge2d_parameter and declares_ge2d)):
                     with self.assertRaises((ValueError, subprocess.CalledProcessError,
                                             subprocess.TimeoutExpired)):
                         RUNTIME.restore_autoload(package, unit, sysfs)
@@ -103,6 +114,11 @@ class RuntimeRestoreTests(unittest.TestCase):
                         {'pool': '3145728'}, {'missing_node': True}, {'changed_package': True}]:
             with self.subTest(changes=changes):
                 self.scenario(**changes)
+
+    def test_only_a_decoder_without_the_ge2d_parameter_may_omit_it_from_sysfs(self):
+        self.scenario(ge2d_parameter=False, declares_ge2d=False)
+        self.scenario(ge2d_parameter=False, declares_ge2d=False, ge2d=True)
+        self.scenario(ge2d_parameter=False)
 
     def test_modified_service_never_unloads_or_starts_anything(self):
         for changes in [{'wrong_unit': True}, {'overrides': '/run/systemd/system/override.conf'},
