@@ -4639,7 +4639,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_mpeg4.c
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,430 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -4657,6 +4657,7 @@
 +#include "esparser.h"
 +#include "vdec_helpers.h"
 +#include "vdec-input.h"
++#include "divx3-header.h"
 +#include "h263-vlc.h"
 +
 +/*
@@ -4712,7 +4713,13 @@
 +	bool draining;
 +	u8 *h263_output;
 +	struct h263_context h263;
++	struct divx3_input divx3;
 +};
++
++static bool mpeg4_is_part2(u32 pixfmt)
++{
++	return pixfmt == V4L2_PIX_FMT_MPEG4 || pixfmt == V4L2_PIX_FMT_XVID;
++}
 +
 +static const u8 eos_sequence[SZ_1K] = {
 +	0x00, 0x00, 0x01, 0xB1, 0x00, 0x00, 0x01, 0xB6,
@@ -4743,18 +4750,38 @@
 +				     u32 offset)
 +{
 +	struct codec_mpeg4 *mpeg4 = sess->priv;
++	u32 pixfmt = sess->fmt_out->pixfmt;
 +	u32 capacity;
 +	int ret;
 +
 +	(void)offset;
-+	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 && amvdec_has_pool(sess)) {
++	if (mpeg4_is_part2(pixfmt) && amvdec_has_pool(sess)) {
 +		struct amvdec_vb2_buffer *buf =
 +			container_of(to_vb2_v4l2_buffer(vb), struct amvdec_vb2_buffer, vb);
 +		const u8 *data = amvdec_input_data(vb);
 +
 +		buf->timestamp_kind = mpeg4_input_kind(data, amvdec_input_size(vb));
++		return 0;
 +	}
-+	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263)
++	if (pixfmt == V4L2_PIX_FMT_DIV3) {
++		ret = divx3_prepare_packet(amvdec_input_data(vb),
++					   amvdec_input_size(vb),
++					   amvdec_input_capacity(vb),
++					   sess->width, sess->height,
++					   &mpeg4->divx3);
++		if (ret < 0)
++			return ret;
++		amvdec_input_set_size(vb, ret);
++		if (amvdec_has_pool(sess)) {
++			struct amvdec_vb2_buffer *buf =
++				container_of(to_vb2_v4l2_buffer(vb),
++					     struct amvdec_vb2_buffer, vb);
++
++			buf->timestamp_kind = AMVDEC_TS_REFERENCE;
++		}
++		return 0;
++	}
++	if (pixfmt != V4L2_PIX_FMT_H263)
 +		return 0;
 +	capacity = min_t(unsigned long, SZ_1M, amvdec_input_capacity(vb));
 +	if (capacity < 4608)
@@ -4883,6 +4910,7 @@
 +		amvdec_read_dos(core, DOS_SW_RESET0);
 +		amvdec_write_dos(core, MREG_BUFFERIN, 0);
 +		amvdec_write_dos(core, MREG_BUFFEROUT, 0);
++		mpeg4->divx3.sequence_sent = false;
 +		amvdec_write_dos(core, MPSR, 1);
 +	}
 +}
@@ -5003,7 +5031,7 @@
 +	}
 +	buffer_index--;
 +	offset = amvdec_read_dos(core, MP4_OFFSET_REG);
-+	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263)
++	if (mpeg4_is_part2(sess->fmt_out->pixfmt))
 +		amvdec_set_par_from_ratio(sess, amvdec_read_dos(core, MP4_PIC_RATIO), 6);
 +
 +	if (reg & INTERLACE_FLAG)
@@ -5011,9 +5039,12 @@
 +			V4L2_FIELD_INTERLACED_BT :
 +			V4L2_FIELD_INTERLACED_TB;
 +
-+	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 && amvdec_has_pool(sess))
++	if (mpeg4_is_part2(sess->fmt_out->pixfmt) && amvdec_has_pool(sess))
 +		codec_mpeg4_complete(sess, buffer_index, offset, field,
 +				     mpeg4_timestamp_kind((reg >> 3) & 7));
++	else if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_DIV3 && amvdec_has_pool(sess))
++		codec_mpeg4_complete(sess, buffer_index, offset, field,
++				     AMVDEC_TS_REFERENCE);
 +	else
 +		amvdec_dst_buf_done_idx(sess, buffer_index, offset, field);
 +
@@ -7827,6 +7858,83 @@
 +
 +#endif
 --- /dev/null
++++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/divx3-header.h
+@@ -0,0 +1,74 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#ifndef MESON8B_DIVX3_HEADER_H
++#define MESON8B_DIVX3_HEADER_H
++
++#define DIVX3_SESSION_PREFIX_SIZE	10
++#define DIVX3_CHUNK_PREFIX_SIZE		16
++#define DIVX3_MAX_PACKET_GROWTH		(DIVX3_SESSION_PREFIX_SIZE + \
++					 DIVX3_CHUNK_PREFIX_SIZE)
++
++struct divx3_input {
++	bool sequence_sent;
++};
++
++static inline bool divx3_has_start_code(const u8 *data, u32 length)
++{
++	u32 i;
++
++	for (i = 0; i + 2 < length; i++)
++		if (!data[i] && !data[i + 1] && data[i + 2] == 1)
++			return true;
++	return false;
++}
++
++/*
++ * Amlogic vmpeg4_mc_311 consumes a session size header once per decoder reset,
++ * then DIVX3.11 chunk headers with big-endian picture lengths.
++ */
++static inline int divx3_prepare_packet(u8 *data, u32 length, u32 capacity,
++				       u32 width, u32 height,
++				       struct divx3_input *input)
++{
++	u8 header[DIVX3_MAX_PACKET_GROWTH];
++	u8 *chunk;
++	u32 prefix;
++
++	if (!data || !input || !length || length > capacity ||
++	    !width || !height || width >= 4096 || height >= 4096 ||
++	    divx3_has_start_code(data, length))
++		return -EINVAL;
++	prefix = input->sequence_sent ?
++		 DIVX3_CHUNK_PREFIX_SIZE : DIVX3_MAX_PACKET_GROWTH;
++	if (capacity < prefix || length > capacity - prefix)
++		return -ENOSPC;
++	if (prefix > DIVX3_CHUNK_PREFIX_SIZE) {
++		u32 size = (width << 12) | height;
++
++		header[0] = 0x00;
++		header[1] = 0x00;
++		header[2] = 0x01;
++		header[3] = 0x20;
++		header[4] = size >> 16;
++		header[5] = size >> 8;
++		header[6] = size;
++		header[7] = 0x00;
++		header[8] = 0x00;
++		header[9] = 0x00;
++	}
++	chunk = header + prefix - DIVX3_CHUNK_PREFIX_SIZE;
++	chunk[0] = 0x00;
++	chunk[1] = 0x00;
++	chunk[2] = 0x01;
++	chunk[3] = 0xb6;
++	memcpy(chunk + 4, "DIVX3.11", 8);
++	chunk[12] = length >> 24;
++	chunk[13] = length >> 16;
++	chunk[14] = length >> 8;
++	chunk[15] = length;
++	memmove(data + prefix, data, length);
++	memcpy(data, header, prefix);
++	input->sequence_sent = true;
++	return prefix + length;
++}
++
++#endif
+--- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/dos_regs.h
 @@ -0,0 +1,119 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
@@ -7976,7 +8084,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/esparser.c
-@@ -0,0 +1,568 @@
+@@ -0,0 +1,571 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -8004,6 +8112,7 @@
 +#include "vdec-input.h"
 +#include "vdec_helpers.h"
 +#include "esparser-padding.h"
++#include "divx3-header.h"
 +#include "wmv3-header.h"
 +
 +/* PARSER REGS (CBUS) */
@@ -8372,6 +8481,8 @@
 +	} else if (esparser_vififo_get_free_space(sess) < payload_size +
 +		   (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L ?
 +		    WMV3_MAX_PACKET_GROWTH :
++		    sess->fmt_out->pixfmt == V4L2_PIX_FMT_DIV3 ?
++		    DIVX3_MAX_PACKET_GROWTH :
 +		    sess->fmt_out->pixfmt == V4L2_PIX_FMT_JPEG ?
 +		    ESPARSER_PAD_SPAN(2) : 0)) {
 +		return -EAGAIN;
@@ -11347,7 +11458,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,1881 @@
+@@ -0,0 +1,1885 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -12119,6 +12230,8 @@
 +	    codec_ops->firmware_eos || !codec_ops->drain ||
 +	    !codec_ops->resume || sess->status != STATUS_RUNNING ||
 +	    (sess->fmt_out->pixfmt != V4L2_PIX_FMT_MPEG4 &&
++	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_XVID &&
++	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_DIV3 &&
 +	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_G))
 +		return;
 +
@@ -12464,6 +12577,8 @@
 +		fmt_out = &platform->formats[f->index];
 +		f->pixelformat = fmt_out->pixfmt;
 +		f->flags = fmt_out->flags;
++		if (f->pixelformat == V4L2_PIX_FMT_DIV3)
++			strscpy(f->description, "DivX 3.11", sizeof(f->description));
 +	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 +		fmt_out = sess->fmt_out;
 +		if (f->index >= 4 || !fmt_out->pixfmts_cap[f->index])
@@ -13231,7 +13346,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,420 @@
+@@ -0,0 +1,424 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -13248,6 +13363,10 @@
 +#include <media/v4l2-ctrls.h>
 +#include <media/v4l2-device.h>
 +#include <linux/soc/amlogic/meson-canvas.h>
++
++#ifndef V4L2_PIX_FMT_DIV3
++#define V4L2_PIX_FMT_DIV3 v4l2_fourcc('D', 'I', 'V', '3')
++#endif
 +
 +#include "vdec_platform.h"
 +#include "meson8b-pool.h"
@@ -13997,7 +14116,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_helpers.c
-@@ -0,0 +1,935 @@
+@@ -0,0 +1,937 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -14822,6 +14941,8 @@
 +	amvdec_write_dos(core, MDB_ADDR_REG, 0x52);
 +	kind = amvdec_read_dos(core, MDB_DATA_REG);
 +	if (kind == 1 && (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 ||
++			  sess->fmt_out->pixfmt == V4L2_PIX_FMT_XVID ||
++			  sess->fmt_out->pixfmt == V4L2_PIX_FMT_DIV3 ||
 +			  two_tail_references)) {
 +		amvdec_write_dos(core, MDB_ADDR_REG, 0x53);
 +		reference_mask = amvdec_read_dos(core, MDB_DATA_REG);
@@ -15372,7 +15493,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_platform.c
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,440 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -15457,6 +15578,28 @@
 +		.pixfmts_cap = { V4L2_PIX_FMT_NV12M, 0 },
 +		.flags = V4L2_FMT_FLAG_COMPRESSED,
 +	}, {
++		.pixfmt = V4L2_PIX_FMT_XVID,
++		.min_buffers = 4,
++		.max_buffers = 4,
++		.max_width = 1920,
++		.max_height = 1080,
++		.vdec_ops = &vdec_1_ops,
++		.codec_ops = &codec_mpeg4_ops,
++		.firmware_path = "meson/vdec/meson8b_mpeg4.bin",
++		.pixfmts_cap = { V4L2_PIX_FMT_NV12M, 0 },
++		.flags = V4L2_FMT_FLAG_COMPRESSED,
++	}, {
++		.pixfmt = V4L2_PIX_FMT_DIV3,
++		.min_buffers = 4,
++		.max_buffers = 4,
++		.max_width = 1920,
++		.max_height = 1080,
++		.vdec_ops = &vdec_1_ops,
++		.codec_ops = &codec_mpeg4_ops,
++		.firmware_path = "meson/vdec/meson8b_mpeg4_3.bin",
++		.pixfmts_cap = { V4L2_PIX_FMT_NV12M, 0 },
++		.flags = V4L2_FMT_FLAG_COMPRESSED,
++	}, {
 +		.pixfmt = V4L2_PIX_FMT_H263,
 +		.min_buffers = 4,
 +		.max_buffers = 4,
@@ -15531,6 +15674,7 @@
 +MODULE_FIRMWARE("meson/vdec/meson8b_hevc.bin");
 +MODULE_FIRMWARE("meson/vdec/meson8b_mpeg12.bin");
 +MODULE_FIRMWARE("meson/vdec/meson8b_mpeg4.bin");
++MODULE_FIRMWARE("meson/vdec/meson8b_mpeg4_3.bin");
 +MODULE_FIRMWARE("meson/vdec/meson8b_h263.bin");
 +MODULE_FIRMWARE("meson/vdec/meson8b_vc1.bin");
 +MODULE_FIRMWARE("meson/vdec/meson8b_mjpeg.bin");

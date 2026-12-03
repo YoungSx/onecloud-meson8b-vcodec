@@ -327,6 +327,8 @@ typedef uint32_t u32;
 #define V4L2_FIELD_NONE 0
 #define V4L2_PIX_FMT_MPEG4 1
 #define V4L2_PIX_FMT_VC1_ANNEX_L 2
+#define V4L2_PIX_FMT_XVID 3
+#define V4L2_PIX_FMT_DIV3 4
 #include "dos_regs.h"
 struct device { int unused; };
 struct vdec_platform { int revision; };
@@ -418,6 +420,8 @@ int main(void) {
         { V4L2_PIX_FMT_MPEG4, 0x8, 3, 1 },
         { V4L2_PIX_FMT_MPEG4, 0x2, 1, 1 },
         { V4L2_PIX_FMT_MPEG4, 0x2, 0xff, 1 },
+        { V4L2_PIX_FMT_XVID, 0xa, 3, 2 },
+        { V4L2_PIX_FMT_DIV3, 0xa, 3, 2 },
         { 0, 0xa, 3, 1 },
     };
     for (unsigned int i = 0; i < ARRAY_SIZE(i_cases); i++) {

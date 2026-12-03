@@ -29,6 +29,8 @@ int main(void) {
     check(V4L2_PIX_FMT_MPEG4,0xb6,0,0,1,1);
     check(V4L2_PIX_FMT_MPEG4,0x20,0,0,1,0);
     check(V4L2_PIX_FMT_MPEG4,0xb1,0,0,0,0);
+    check(V4L2_PIX_FMT_XVID,0xb6,0,0,1,1);
+    check(V4L2_PIX_FMT_XVID,0xb0,0,0,1,0);
     check(V4L2_PIX_FMT_VC1_ANNEX_G,0x0d,0,0,1,1);
     check(V4L2_PIX_FMT_VC1_ANNEX_G,0x0c,0,0,0,0);
     check(V4L2_PIX_FMT_VC1_ANNEX_G,0x0e,0,0,1,0);

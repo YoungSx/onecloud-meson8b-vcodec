@@ -25,6 +25,7 @@
 #include "vdec-input.h"
 #include "vdec_helpers.h"
 #include "esparser-padding.h"
+#include "divx3-header.h"
 #include "wmv3-header.h"
 
 /* PARSER REGS (CBUS) */
@@ -393,6 +394,8 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 	} else if (esparser_vififo_get_free_space(sess) < payload_size +
 		   (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L ?
 		    WMV3_MAX_PACKET_GROWTH :
+		    sess->fmt_out->pixfmt == V4L2_PIX_FMT_DIV3 ?
+		    DIVX3_MAX_PACKET_GROWTH :
 		    sess->fmt_out->pixfmt == V4L2_PIX_FMT_JPEG ?
 		    ESPARSER_PAD_SPAN(2) : 0)) {
 		return -EAGAIN;

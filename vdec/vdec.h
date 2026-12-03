@@ -15,6 +15,10 @@
 #include <media/v4l2-device.h>
 #include <linux/soc/amlogic/meson-canvas.h>
 
+#ifndef V4L2_PIX_FMT_DIV3
+#define V4L2_PIX_FMT_DIV3 v4l2_fourcc('D', 'I', 'V', '3')
+#endif
+
 #include "vdec_platform.h"
 #include "meson8b-pool.h"
 #include "capture-geometry.h"

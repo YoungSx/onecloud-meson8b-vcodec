@@ -105,5 +105,13 @@
     "sha256": "062ffabaafc800b912696a26ff01519bdbbae77d4c41675440a1729858aae9ad",
     "output_sha256": "70476be8dd48d02a9f72f6f9a5a2c79b9c035f7160c32cfcd9b80922ad31d8ce",
     "sentinel": false
+  },
+  "divx3": {
+    "path": "drivers/amlogic/amports/m8/ucode/mpeg4/vmpeg4_mc.c",
+    "words": 1752,
+    "array": "vmpeg4_mc_311",
+    "sha256": "062ffabaafc800b912696a26ff01519bdbbae77d4c41675440a1729858aae9ad",
+    "output_sha256": "6dd985d9124b070db985c72d122df61154f71f7ffee33e1c10fdf157ed029b3f",
+    "sentinel": false
   }
 }

@@ -62,12 +62,13 @@ def checked_package(package):
         'firmware/meson/venc/meson8b_jpeg_enc.bin',
     }
     firmware_files = {n for n in files if n.startswith('firmware/')}
-    # Older packages predate H.263 / standalone JPEG; all three remain valid.
-    if firmware_files not in (
-            expected_fw,
-            expected_fw | {'firmware/meson/vdec/meson8b_h263.bin'},
-            expected_fw | {'firmware/meson/vdec/meson8b_h263.bin',
-                           'firmware/meson/vdec/meson8b_jpeg.bin'}):
+    optional_fw = {
+        'firmware/meson/vdec/meson8b_h263.bin',
+        'firmware/meson/vdec/meson8b_jpeg.bin',
+        'firmware/meson/vdec/meson8b_mpeg4_3.bin',
+    }
+    # Older packages predate H.263, standalone JPEG and DivX 3.11.
+    if not (expected_fw <= firmware_files <= (expected_fw | optional_fw)):
         raise ValueError('unexpected firmware payload')
     return files
 

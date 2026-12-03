@@ -82,6 +82,28 @@ static const struct amvdec_format vdec_formats_meson8b[] = {
 		.pixfmts_cap = { V4L2_PIX_FMT_NV12M, 0 },
 		.flags = V4L2_FMT_FLAG_COMPRESSED,
 	}, {
+		.pixfmt = V4L2_PIX_FMT_XVID,
+		.min_buffers = 4,
+		.max_buffers = 4,
+		.max_width = 1920,
+		.max_height = 1080,
+		.vdec_ops = &vdec_1_ops,
+		.codec_ops = &codec_mpeg4_ops,
+		.firmware_path = "meson/vdec/meson8b_mpeg4.bin",
+		.pixfmts_cap = { V4L2_PIX_FMT_NV12M, 0 },
+		.flags = V4L2_FMT_FLAG_COMPRESSED,
+	}, {
+		.pixfmt = V4L2_PIX_FMT_DIV3,
+		.min_buffers = 4,
+		.max_buffers = 4,
+		.max_width = 1920,
+		.max_height = 1080,
+		.vdec_ops = &vdec_1_ops,
+		.codec_ops = &codec_mpeg4_ops,
+		.firmware_path = "meson/vdec/meson8b_mpeg4_3.bin",
+		.pixfmts_cap = { V4L2_PIX_FMT_NV12M, 0 },
+		.flags = V4L2_FMT_FLAG_COMPRESSED,
+	}, {
 		.pixfmt = V4L2_PIX_FMT_H263,
 		.min_buffers = 4,
 		.max_buffers = 4,
@@ -156,6 +178,7 @@ MODULE_FIRMWARE("meson/vdec/meson8b_h264.bin");
 MODULE_FIRMWARE("meson/vdec/meson8b_hevc.bin");
 MODULE_FIRMWARE("meson/vdec/meson8b_mpeg12.bin");
 MODULE_FIRMWARE("meson/vdec/meson8b_mpeg4.bin");
+MODULE_FIRMWARE("meson/vdec/meson8b_mpeg4_3.bin");
 MODULE_FIRMWARE("meson/vdec/meson8b_h263.bin");
 MODULE_FIRMWARE("meson/vdec/meson8b_vc1.bin");
 MODULE_FIRMWARE("meson/vdec/meson8b_mjpeg.bin");

@@ -92,11 +92,14 @@ class RuntimeDeviceTests(unittest.TestCase):
                 manifest.write(runtime.sha(root / ge2d) + '  ' + ge2d + '\n')
             names.append(ge2d)
             self.assertEqual(len(runtime.checked_package(root)), len(names))
-            h263 = 'firmware/meson/vdec/meson8b_h263.bin'
-            (root / h263).write_bytes(b'H.263 firmware')
-            with (root / 'SHA256SUMS').open('a') as manifest:
-                manifest.write(runtime.sha(root / h263) + '  ' + h263 + '\n')
-            self.assertEqual(len(runtime.checked_package(root)), len(names) + 1)
+            for extra_fw in ('firmware/meson/vdec/meson8b_h263.bin',
+                             'firmware/meson/vdec/meson8b_jpeg.bin',
+                             'firmware/meson/vdec/meson8b_mpeg4_3.bin'):
+                (root / extra_fw).write_bytes(b'optional firmware')
+                with (root / 'SHA256SUMS').open('a') as manifest:
+                    manifest.write(runtime.sha(root / extra_fw) + '  ' + extra_fw + '\n')
+                names.append(extra_fw)
+                self.assertEqual(len(runtime.checked_package(root)), len(names))
             extra = 'firmware/meson/vdec/unexpected.bin'
             (root / extra).write_bytes(b'unexpected firmware')
             with (root / 'SHA256SUMS').open('a') as manifest:

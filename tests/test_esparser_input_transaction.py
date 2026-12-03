@@ -60,11 +60,13 @@ int main(void){struct format f={.flags=V4L2_FMT_FLAG_DYN_RESOLUTION};struct amvd
 #include <stdbool.h>
 #include <string.h>
 typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t dma_addr_t;
+#include "divx3-header.h"
 #include "wmv3-header.h"
 #define V4L2_PIX_FMT_VP9 1
 #define V4L2_PIX_FMT_H263 2
 #define V4L2_PIX_FMT_VC1_ANNEX_L 3
 #define V4L2_PIX_FMT_JPEG 5
+#define V4L2_PIX_FMT_DIV3 6
 #define ESPARSER_PAD_SPAN(n) (((n) < 4096 ? 4096 : (n)) + 512)
 #define SZ_1M (1024u*1024)
 #define VB2_BUF_STATE_ERROR 1
@@ -101,7 +103,8 @@ static void vb2_set_plane_payload(struct vb2_buffer *b,int p,u32 n){(void)p;b->s
 #include "vdec-input.h"
 static dma_addr_t vb2_dma_contig_plane_dma_addr(struct vb2_buffer *b,int p){(void)b;(void)p;return 0x1000;}
 static u32 v4l2_m2m_num_dst_bufs_ready(void *p){(void)p;return 16;}
-static u32 esparser_vififo_get_free_space(struct amvdec_session *s){(void)s;return 2*SZ_1M;}
+static u32 free_space=2*SZ_1M;
+static u32 esparser_vififo_get_free_space(struct amvdec_session *s){(void)s;return free_space;}
 static void v4l2_m2m_src_buf_remove_by_buf(void *p,struct vb2_v4l2_buffer *b){(void)p;(void)b;taken++;}
 static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,int state){(void)b;assert(!cpu_access);if(state==VB2_BUF_STATE_DONE)done++;else error++;}
 static int atomic_read(int *p){return *p;}
@@ -151,6 +154,10 @@ int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvde
  assert(!esparser_queue(&s,&b)&&eos_calls==1&&kicks==5&&done==5&&aborted==aborted_before);
  eos_result=-EIO;b.vb2_buf.size=16;
  assert(esparser_queue(&s,&b)==-EIO&&eos_calls==2&&kicks==6&&aborted==aborted_before+1&&removed==1);
+ f.pixfmt=V4L2_PIX_FMT_DIV3;free_space=16+DIVX3_MAX_PACKET_GROWTH-1;b.vb2_buf.size=16;
+ assert(esparser_queue(&s,&b)==-EAGAIN&&kicks==6);
+ free_space=16+DIVX3_MAX_PACKET_GROWTH;pad_result=16;
+ assert(!esparser_queue(&s,&b)&&kicks==7&&done==6);
  return 0;}
 '''
         with tempfile.TemporaryDirectory() as directory:

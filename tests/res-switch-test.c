@@ -44,6 +44,9 @@
 #include <drm/drm_mode.h>
 typedef uint8_t u8;
 typedef uint32_t u32;
+#ifndef V4L2_PIX_FMT_DIV3
+#define V4L2_PIX_FMT_DIV3 v4l2_fourcc('D', 'I', 'V', '3')
+#endif
 #include "../vdec/wmv3-header.h"
 
 #define N_OUT 4
@@ -999,7 +1002,7 @@ static int access_unit_start(const unsigned char *p, unsigned int fourcc,
 		*picture = code == 0;
 		return *picture || code == 0xb3 || code == 0xb8;
 	}
-	if (fourcc == V4L2_PIX_FMT_MPEG4) {
+	if (fourcc == V4L2_PIX_FMT_MPEG4 || fourcc == V4L2_PIX_FMT_XVID) {
 		*picture = code == 0xb6;
 		return *picture || code == 0xb0 || code == 0xb3 ||
 		       (code >= 0x20 && code <= 0x2f);
@@ -1272,6 +1275,37 @@ int main(int argc, char **argv)
 				}
 				chunks[nchunks++] = frame + 8 + size - pos;
 				pos = frame + 8 + size;
+			}
+		} else if (out_fourcc == V4L2_PIX_FMT_DIV3) {
+			long out = 0;
+
+			if (eslen < 10 || esbuf[0] || esbuf[1] ||
+			    esbuf[2] != 1 || esbuf[3] != 0x20) {
+				fprintf(stderr, "expected DivX 3.11 session header\n");
+				return 2;
+			}
+			pos = 10;
+			while (pos < eslen) {
+				uint32_t size;
+
+				if (pos + 16 > eslen || esbuf[pos] || esbuf[pos + 1] ||
+				    esbuf[pos + 2] != 1 || esbuf[pos + 3] != 0xb6 ||
+				    memcmp(esbuf + pos + 4, "DIVX3.11", 8)) {
+					fprintf(stderr, "invalid DivX 3.11 chunk header\n");
+					return 2;
+				}
+				size = (uint32_t)esbuf[pos + 12] << 24 |
+				       (uint32_t)esbuf[pos + 13] << 16 |
+				       (uint32_t)esbuf[pos + 14] << 8 |
+				       (uint32_t)esbuf[pos + 15];
+				if (!size || size > (uint32_t)(eslen - pos - 16)) {
+					fprintf(stderr, "truncated DivX 3.11 chunk\n");
+					return 2;
+				}
+				memmove(esbuf + out, esbuf + pos + 16, size);
+				out += size;
+				chunks[nchunks++] = size;
+				pos += 16 + size;
 			}
 		} else if (out_fourcc == V4L2_PIX_FMT_H263) {
 			while (pos < eslen) {

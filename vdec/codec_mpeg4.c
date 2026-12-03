@@ -15,6 +15,7 @@
 #include "esparser.h"
 #include "vdec_helpers.h"
 #include "vdec-input.h"
+#include "divx3-header.h"
 #include "h263-vlc.h"
 
 /*
@@ -70,7 +71,13 @@ struct codec_mpeg4 {
 	bool draining;
 	u8 *h263_output;
 	struct h263_context h263;
+	struct divx3_input divx3;
 };
+
+static bool mpeg4_is_part2(u32 pixfmt)
+{
+	return pixfmt == V4L2_PIX_FMT_MPEG4 || pixfmt == V4L2_PIX_FMT_XVID;
+}
 
 static const u8 eos_sequence[SZ_1K] = {
 	0x00, 0x00, 0x01, 0xB1, 0x00, 0x00, 0x01, 0xB6,
@@ -101,18 +108,38 @@ static int codec_mpeg4_inspect_input(struct amvdec_session *sess, struct vb2_buf
 				     u32 offset)
 {
 	struct codec_mpeg4 *mpeg4 = sess->priv;
+	u32 pixfmt = sess->fmt_out->pixfmt;
 	u32 capacity;
 	int ret;
 
 	(void)offset;
-	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 && amvdec_has_pool(sess)) {
+	if (mpeg4_is_part2(pixfmt) && amvdec_has_pool(sess)) {
 		struct amvdec_vb2_buffer *buf =
 			container_of(to_vb2_v4l2_buffer(vb), struct amvdec_vb2_buffer, vb);
 		const u8 *data = amvdec_input_data(vb);
 
 		buf->timestamp_kind = mpeg4_input_kind(data, amvdec_input_size(vb));
+		return 0;
 	}
-	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263)
+	if (pixfmt == V4L2_PIX_FMT_DIV3) {
+		ret = divx3_prepare_packet(amvdec_input_data(vb),
+					   amvdec_input_size(vb),
+					   amvdec_input_capacity(vb),
+					   sess->width, sess->height,
+					   &mpeg4->divx3);
+		if (ret < 0)
+			return ret;
+		amvdec_input_set_size(vb, ret);
+		if (amvdec_has_pool(sess)) {
+			struct amvdec_vb2_buffer *buf =
+				container_of(to_vb2_v4l2_buffer(vb),
+					     struct amvdec_vb2_buffer, vb);
+
+			buf->timestamp_kind = AMVDEC_TS_REFERENCE;
+		}
+		return 0;
+	}
+	if (pixfmt != V4L2_PIX_FMT_H263)
 		return 0;
 	capacity = min_t(unsigned long, SZ_1M, amvdec_input_capacity(vb));
 	if (capacity < 4608)
@@ -241,6 +268,7 @@ static void codec_mpeg4_resume(struct amvdec_session *sess)
 		amvdec_read_dos(core, DOS_SW_RESET0);
 		amvdec_write_dos(core, MREG_BUFFERIN, 0);
 		amvdec_write_dos(core, MREG_BUFFEROUT, 0);
+		mpeg4->divx3.sequence_sent = false;
 		amvdec_write_dos(core, MPSR, 1);
 	}
 }
@@ -361,7 +389,7 @@ static irqreturn_t codec_mpeg4_threaded_isr(struct amvdec_session *sess)
 	}
 	buffer_index--;
 	offset = amvdec_read_dos(core, MP4_OFFSET_REG);
-	if (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H263)
+	if (mpeg4_is_part2(sess->fmt_out->pixfmt))
 		amvdec_set_par_from_ratio(sess, amvdec_read_dos(core, MP4_PIC_RATIO), 6);
 
 	if (reg & INTERLACE_FLAG)
@@ -369,9 +397,12 @@ static irqreturn_t codec_mpeg4_threaded_isr(struct amvdec_session *sess)
 			V4L2_FIELD_INTERLACED_BT :
 			V4L2_FIELD_INTERLACED_TB;
 
-	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 && amvdec_has_pool(sess))
+	if (mpeg4_is_part2(sess->fmt_out->pixfmt) && amvdec_has_pool(sess))
 		codec_mpeg4_complete(sess, buffer_index, offset, field,
 				     mpeg4_timestamp_kind((reg >> 3) & 7));
+	else if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_DIV3 && amvdec_has_pool(sess))
+		codec_mpeg4_complete(sess, buffer_index, offset, field,
+				     AMVDEC_TS_REFERENCE);
 	else
 		amvdec_dst_buf_done_idx(sess, buffer_index, offset, field);
 

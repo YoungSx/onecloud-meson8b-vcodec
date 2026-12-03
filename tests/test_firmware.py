@@ -56,18 +56,21 @@ class FirmwareTests(unittest.TestCase):
 
     def test_h263_microcode_matches_the_independent_vendor_array(self):
         source = ROOT / 'sources/vendor/drivers/amlogic/amports/m8/ucode/mpeg4/vmpeg4_mc.c'
-        code = '#include <stdint.h>\n#include <stdio.h>\ntypedef uint32_t u32;\n'
-        code += f'#include "{source}"\n'
-        code += ('int main(void) { unsigned i; for(i=0;i<sizeof(h263_mc)/sizeof(u32);i++) '
-                 'for(unsigned b=0;b<4;b++) putchar((h263_mc[i]>>(8*b))&255); '
-                 'for(i=sizeof(h263_mc);i<16384;i++) putchar(0); return ferror(stdout); }\n')
-        with tempfile.TemporaryDirectory() as directory:
-            path = pathlib.Path(directory)
-            (path / 'check.c').write_text(code)
-            subprocess.run(['cc', '-Wall', '-Werror', str(path / 'check.c'),
-                            '-o', str(path / 'check')], check=True)
-            data = subprocess.check_output([str(path / 'check')])
-        self.assertEqual(data, (ROOT / 'firmware/meson/vdec/meson8b_h263.bin').read_bytes())
+        for array, firmware in (('h263_mc', 'meson8b_h263.bin'),
+                                ('vmpeg4_mc_311', 'meson8b_mpeg4_3.bin')):
+            with self.subTest(array=array):
+                code = '#include <stdint.h>\n#include <stdio.h>\ntypedef uint32_t u32;\n'
+                code += f'#include "{source}"\n'
+                code += (f'int main(void) {{ unsigned i; for(i=0;i<sizeof({array})/sizeof(u32);i++) '
+                         f'for(unsigned b=0;b<4;b++) putchar(({array}[i]>>(8*b))&255); '
+                         f'for(i=sizeof({array});i<16384;i++) putchar(0); return ferror(stdout); }}\n')
+                with tempfile.TemporaryDirectory() as directory:
+                    path = pathlib.Path(directory)
+                    (path / 'check.c').write_text(code)
+                    subprocess.run(['cc', '-Wall', '-Werror', str(path / 'check.c'),
+                                    '-o', str(path / 'check')], check=True)
+                    data = subprocess.check_output([str(path / 'check')])
+                self.assertEqual(data, (ROOT / 'firmware/meson/vdec' / firmware).read_bytes())
 
     def test_mpeg4_b_vop_marker_branches_select_the_larger_code(self):
         source = ROOT / 'sources/vendor/drivers/amlogic/amports/m8/ucode/mpeg4/vmpeg4_mc.c'

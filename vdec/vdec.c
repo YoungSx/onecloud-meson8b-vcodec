@@ -769,6 +769,8 @@ static void vdec_restart_legacy_decoder(struct amvdec_session *sess)
 	    codec_ops->firmware_eos || !codec_ops->drain ||
 	    !codec_ops->resume || sess->status != STATUS_RUNNING ||
 	    (sess->fmt_out->pixfmt != V4L2_PIX_FMT_MPEG4 &&
+	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_XVID &&
+	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_DIV3 &&
 	     sess->fmt_out->pixfmt != V4L2_PIX_FMT_VC1_ANNEX_G))
 		return;
 
@@ -1114,6 +1116,8 @@ static int vdec_enum_fmt(struct file *file, void *fh, struct v4l2_fmtdesc *f)
 		fmt_out = &platform->formats[f->index];
 		f->pixelformat = fmt_out->pixfmt;
 		f->flags = fmt_out->flags;
+		if (f->pixelformat == V4L2_PIX_FMT_DIV3)
+			strscpy(f->description, "DivX 3.11", sizeof(f->description));
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		fmt_out = sess->fmt_out;
 		if (f->index >= 4 || !fmt_out->pixfmts_cap[f->index])

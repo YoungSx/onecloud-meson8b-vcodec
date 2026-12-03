@@ -30,6 +30,8 @@ typedef uint32_t u32;typedef int irqreturn_t;
 #define GENMASK(h,l) ((~0u<<(l))&(~0u>>(31-(h))))
 #define IRQ_HANDLED 1
 #define V4L2_PIX_FMT_H263 1
+#define V4L2_PIX_FMT_DIV3 3
+#define V4L2_PIX_FMT_XVID 4
 #define V4L2_FIELD_NONE 0
 #define V4L2_FIELD_INTERLACED_TB 1
 #define V4L2_FIELD_INTERLACED_BT 2
@@ -66,6 +68,8 @@ static void amvdec_pool_picture_done_typed(struct amvdec_session *s,u32 i,u32 of
     amvdec_dst_buf_done_idx(s,i,offset,field);
 }
 '''
+                    code += source[source.index("static bool mpeg4_is_part2("):
+                                   source.index("static const u8 eos_sequence")]
                     type_start = source.index("static enum amvdec_timestamp_kind mpeg4_timestamp_kind(")
                     code += source[type_start:source.index("static enum amvdec_timestamp_kind mpeg4_input_kind(")]
                     code += source[source.index("static void codec_mpeg4_complete("):start]

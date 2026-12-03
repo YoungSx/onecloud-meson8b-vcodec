@@ -822,6 +822,8 @@ int amvdec_flush_lmem_tail(struct amvdec_session *sess, bool two_tail_references
 	amvdec_write_dos(core, MDB_ADDR_REG, 0x52);
 	kind = amvdec_read_dos(core, MDB_DATA_REG);
 	if (kind == 1 && (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG4 ||
+			  sess->fmt_out->pixfmt == V4L2_PIX_FMT_XVID ||
+			  sess->fmt_out->pixfmt == V4L2_PIX_FMT_DIV3 ||
 			  two_tail_references)) {
 		amvdec_write_dos(core, MDB_ADDR_REG, 0x53);
 		reference_mask = amvdec_read_dos(core, MDB_DATA_REG);

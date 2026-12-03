@@ -167,6 +167,12 @@ def main():
         raise ValueError("H.263 firmware output checksum or layout mismatch")
     outputs.append((blob, ROOT / "firmware/meson/vdec/meson8b_h263.bin"))
 
+    divx3 = manifest["divx3"]
+    blob = _load_vendor(divx3, manifest["commit"]).ljust(16 * 1024, b"\0")
+    if hashlib.sha256(blob).hexdigest() != divx3["output_sha256"]:
+        raise ValueError("DivX 3.11 firmware output checksum or layout mismatch")
+    outputs.append((blob, ROOT / "firmware/meson/vdec/meson8b_mpeg4_3.bin"))
+
     # VC-1: the MicroCode[] body of the wrapper header (vc1_mc.c's
     # #define MicroCode vc1_mc include), zero-padded to one 16K image.
     vc1 = manifest["vc1"]

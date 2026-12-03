@@ -20,6 +20,8 @@ class H263FormatTests(unittest.TestCase):
         source = (ROOT / "vdec/codec_mpeg4.c").read_text()
         inspect = source[source.index("static int codec_mpeg4_inspect_input("):
                          source.index("static int codec_mpeg4_can_recycle(")]
+        part2 = source[source.index("static bool mpeg4_is_part2("):
+                       source.index("static const u8 eos_sequence")]
         helper = (ROOT / "vdec/vdec_helpers.c").read_text()
         ratio = helper[helper.index("void amvdec_set_par_from_ratio("):
                        helper.index("\nvoid amvdec_set_par_from_dar(")]
@@ -41,6 +43,8 @@ typedef uint32_t u32;typedef uint16_t u16;typedef uint8_t u8;typedef uint64_t u6
 #define V4L2_PIX_FMT_VC1_ANNEX_G 9
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define V4L2_PIX_FMT_H263 1
+#define V4L2_PIX_FMT_DIV3 10
+#define V4L2_PIX_FMT_XVID 11
 #define min(a,b) ((a)<(b)?(a):(b))
 #define max(a,b) ((a)>(b)?(a):(b))
 #define V4L2_FRMSIZE_TYPE_STEPWISE 3
@@ -58,9 +62,10 @@ typedef uint32_t u32;typedef uint16_t u16;typedef uint8_t u8;typedef uint64_t u6
 #define max_t(t,a,b) ((t)(a)>(t)(b)?(t)(a):(t)(b))
 #define min_t(t,a,b) ((t)(a)<(t)(b)?(t)(a):(t)(b))
 #include "h263-vlc.h"
+#include "divx3-header.h"
 struct v4l2_fract {u32 numerator,denominator;};
 #include "codec-par.h"
-struct codec_mpeg4 {u8 *h263_output;struct h263_context h263;};
+struct codec_mpeg4 {u8 *h263_output;struct h263_context h263;struct divx3_input divx3;};
 struct amvdec_format {u32 pixfmt,max_width,max_height,pixfmts_cap[3];};
 struct platform {const struct amvdec_format *formats;u32 num_formats;};
 struct core {struct platform *platform;void *ge2d_dev;};
@@ -78,6 +83,7 @@ struct v4l2_frmsizeenum {u32 pixel_format,index,type;struct {u32 width,height;} 
 struct vb2_buffer {u8 *data;u32 size,capacity;struct {u32 data_offset;}planes[1];};
 struct amvdec_vb2_buffer {struct vb2_buffer vb;unsigned int timestamp_kind;};
 #define amvdec_has_pool(s) false
+enum amvdec_timestamp_kind {AMVDEC_TS_UNSPECIFIED,AMVDEC_TS_REFERENCE,AMVDEC_TS_B_PICTURE};
 #define to_vb2_v4l2_buffer(vb) (vb)
 #define mpeg4_input_kind(data, size) ((void)(data), (void)(size), assert(false), 0u)
 struct v4l2_plane_pix_format {u32 reserved[1],sizeimage,bytesperline;};
@@ -92,7 +98,7 @@ static u32 vb2_get_plane_payload(struct vb2_buffer *b,int plane){assert(!plane);
 static u32 vb2_plane_size(struct vb2_buffer *b,int plane){assert(!plane);return b->capacity;}
 static void vb2_set_plane_payload(struct vb2_buffer *b,int plane,u32 n){assert(!plane);b->size=n;}
 #include "vdec-input.h"
-''' + ratio + negotiate + getter + setter + enum + inspect + r'''
+''' + ratio + part2 + negotiate + getter + setter + enum + inspect + r'''
 int main(int argc,char **argv){
  assert(argc==3);
  struct amvdec_format formats[]={{1,1920,1080,{3,0}},{2,1920,1080,{3,0}},{5,1920,1080,{3,0}},{6,1920,1088,{3,0}},{9,1920,1080,{3,0}}};struct platform p={formats,5};

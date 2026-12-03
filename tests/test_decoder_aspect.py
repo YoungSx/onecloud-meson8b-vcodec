@@ -23,9 +23,13 @@ class DecoderAspectTests(unittest.TestCase):
                                    if line.lstrip().startswith("#define"))
                 header_state_check = ""
                 if codec == "mpeg4":
-                    header_state_check = "fmt.pixfmt=V4L2_PIX_FMT_H263;s.pixelaspect=(struct v4l2_fract){17,13};check(&s,2,17,13);fmt.pixfmt=2;"
+                    header_state_check = "fmt.pixfmt=V4L2_PIX_FMT_H263;s.pixelaspect=(struct v4l2_fract){17,13};check(&s,2,17,13);fmt.pixfmt=V4L2_PIX_FMT_MPEG4;"
                 start = source.index(f"static irqreturn_t codec_{codec}_threaded_isr(")
                 end = source.index(f"static irqreturn_t codec_{codec}_isr(", start)
+                part2 = ""
+                if codec == "mpeg4":
+                    part2 = source[source.index("static bool mpeg4_is_part2("):
+                                   source.index("static const u8 eos_sequence")]
                 code = r'''
 #include <assert.h>
 #include <errno.h>
@@ -34,6 +38,7 @@ class DecoderAspectTests(unittest.TestCase):
 #include <stdbool.h>
 #include <time.h>
 #include <linux/videodev2.h>
+#define V4L2_PIX_FMT_DIV3 v4l2_fourcc('D','I','V','3')
 typedef uint32_t u32;typedef uint64_t u64;typedef int irqreturn_t;
 #include "capture-geometry.h"
 #define BIT(n) (1u<<(n))
@@ -57,7 +62,7 @@ static void amvdec_dst_buf_done_idx(struct amvdec_session *s,u32 i,u32 offset,u3
                 registrations = "\n".join(line for line in core.splitlines()
                                             if line.strip().startswith((".vidioc_g_selection =", ".vidioc_g_pixelaspect =")))
                 if codec == "mpeg4":
-                    code += """
+                    code += part2 + """
 static bool amvdec_has_pool(struct amvdec_session *s) {(void)s;return false;}
 #define codec_mpeg4_complete(...) assert(false)
 """
@@ -83,7 +88,7 @@ static void check(struct amvdec_session *s,u32 ratio,u32 num,u32 den){
  }
  assert(!registers[MAILBOX/4]&&!aborted);
 }
-int main(void){struct amvdec_core core={0};struct format fmt={2};
+int main(void){struct amvdec_core core={0};struct format fmt={V4L2_PIX_FMT_MPEG4};
  struct amvdec_session s={.core=&core,.fmt_out=&fmt,.pixelaspect={1,1},.width=720,.height=576};
  check(&s,2,12,11);check(&s,3,10,11);check(&s,4,16,11);check(&s,5,40,33);
  check(&s,0x0b0c,11,12);check(&s,0x0302,3,2);
