@@ -3836,6 +3836,37 @@ ERROR；调回 100 ms 后新作业仍返回 ERROR。卸载并重载 GE2D 后，
 主机回归覆盖两种队列的隔离检查。真实 DMA 停滞后的恢复仍待验证。
 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)
 
+### 12-03 连续 CAPTURE 导出与共享转码复验
+
+OneCloud S805 / Linux 5.15.79-meson 临时加载 `fc1da61` 的模块，启用
+`capture_ge2d=1 capture_contiguous=1`。解码、编码、GE2D 模块的
+SHA-256 分别为
+`dd007ef0b2eda0c23aed660a13c3c0207bd2380719b6056f2846b773664c1f2c`、
+`88c77911baf6db9251f2f463ab31c10acf3b59c0bbef1147603e35a14165d9ea` 和
+`bb869d31ee099e3c712a0a921d2d665e086aed7a0b709b523d4a2fd6325889bd`。
+固定 1920×1080 H.264 和 HEVC 输入的 SHA-256 分别为
+`049b4623279834caeeadb6e92c4c633331f7f96e4bf5df091afff0e4b9a3828c` 和
+`f83e96552d14d4dee3bf359093c8a481e42fd96b8e94e07901b158ee99703b36`。
+
+直接 V4L2 客户端以两组 CAPTURE 缓冲交替出队，延迟 10 ms 归还。
+解码 CAPTURE 以 `EXPBUF` 导出 NV12M 两平面，编码器以 DMA-BUF 导入。
+H.264 和 HEVC 分别复验 1280×720 与非等比 768×576。两种 STREAMOFF
+顺序各在第三幅停止 H.264，再重新打开设备。六轮完整会话各通过 12/12，
+PTS 与输入一致，均收到最终 LAST 和一次 EOS。每轮 GE2D 直写及编码直读
+均增加 12，解码中转复制耗时和编码复制计数无增量。
+
+工作机按设备记录的 SHA-256 核对码流，再用原版 FFmpeg 完整软解。
+最低逐帧 Y/U/V PSNR 分别为 40.08/41.49/40.78 dB。四组首次完成耗时
+0.479–0.568 秒，两次重开为 0.477 和 1.488 秒，两轮最低采样
+`CmaFree=0`。这些是有界 V4L2 链路数据，完整应用吞吐、持续负载余量
+及实际 DMA 停滞恢复仍需证据。
+
+试验中间歇出现 SSH 超时。分批取回的日志确认试验和独立回退均完成，
+恢复在役 v0.6.25 默认 NEON、帧池归零，设备端试验前后服务检查相同。
+所查内核日志无新增分配失败、看门狗或 GE2D 命令错误。SSH 波动原因
+尚未确定。见 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)、
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)。
+
 ## GE2D 导入 DMA-BUF 重新排队
 
 在 OneCloud S805、Linux 5.15.79-meson 上用一个 DRM DMA-BUF CAPTURE
