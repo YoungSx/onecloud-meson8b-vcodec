@@ -3825,6 +3825,17 @@ ERROR；调回 100 ms 后新作业仍返回 ERROR。卸载并重载 GE2D 后，
 五项 HTTP 检查通过。真实 DMA 停滞的停机和恢复仍待验证。
 见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
 
+### 12-03 GE2D 隔离后拒绝启动新队列
+
+在 WanOS 上临时加载候选 GE2D 模块（SHA-256
+`bb869d31ee099e3c712a0a921d2d665e086aed7a0b709b523d4a2fd6325889bd`），
+先验证 1920×1088 NV12 原尺寸复制 3/3。将命令等待阈值设为 1 µs 后触发
+`-ETIMEDOUT`。调回 100 ms 后，新会话的 OUTPUT `STREAMON` 返回
+`EIO`。重载同一模块后，NV12 复制再通过 3/3 帧的可见像素和时间戳比较。
+随后恢复在役 v0.6.25 和默认 NEON，试验前后服务检查一致，解码帧池归零。
+主机回归覆盖两种队列的隔离检查。真实 DMA 停滞后的恢复仍待验证。
+[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)
+
 ## GE2D 导入 DMA-BUF 重新排队
 
 在 OneCloud S805、Linux 5.15.79-meson 上用一个 DRM DMA-BUF CAPTURE

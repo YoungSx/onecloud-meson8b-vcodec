@@ -20410,7 +20410,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/meson8b-ge2d.c
-@@ -0,0 +1,1764 @@
+@@ -0,0 +1,1767 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* S805 canvas GE2D; register protocol from Hardkernel Linux 5aed95d35d25.
 + * A byte-plane self-test proves endian conversion before exposing the device.
@@ -21774,6 +21774,9 @@
 +	const struct ge2d_v4l2_fmt *out = ge2d_find_v4l2_fmt(ctx->output.pixelformat);
 +	bool src_yuv = meson8b_ge2d_format_is_yuv(in->fmt);
 +	bool dst_yuv = meson8b_ge2d_format_is_yuv(out->fmt);
++
++	if (READ_ONCE(ctx->core->offline))
++		return -EIO;
 +
 +	if (src_yuv != dst_yuv) {
 +		const struct v4l2_pix_format_mplane *yuv = src_yuv ?

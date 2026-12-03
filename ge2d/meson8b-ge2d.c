@@ -1362,6 +1362,9 @@ static int ge2d_streamon(struct file *file, void *priv, enum v4l2_buf_type type)
 	bool src_yuv = meson8b_ge2d_format_is_yuv(in->fmt);
 	bool dst_yuv = meson8b_ge2d_format_is_yuv(out->fmt);
 
+	if (READ_ONCE(ctx->core->offline))
+		return -EIO;
+
 	if (src_yuv != dst_yuv) {
 		const struct v4l2_pix_format_mplane *yuv = src_yuv ?
 			&ctx->input : &ctx->output;

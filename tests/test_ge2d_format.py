@@ -29,13 +29,15 @@ typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;typedef uint64_t u6
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define clamp_t(t,x,l,h) ((t)(x)<(t)(l)?(t)(l):(t)(x)>(t)(h)?(t)(h):(t)(x))
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define READ_ONCE(value) (value)
 struct device {int unused;};
 struct ge2d_ctx;
 struct vb2_queue {u32 type;bool busy;struct ge2d_ctx *ctx;};
 struct m2m {struct vb2_queue src,dst;};
 struct v4l2_fh {struct m2m *m2m_ctx;};
 struct v4l2_ctrl_handler {int error;};
-struct ge2d_ctx {struct v4l2_fh fh;struct v4l2_ctrl_handler ctrl_handler;struct v4l2_pix_format_mplane input,output;struct meson8b_ge2d_crop crop;};
+struct meson8b_ge2d {bool offline;};
+struct ge2d_ctx {struct v4l2_fh fh;struct v4l2_ctrl_handler ctrl_handler;struct v4l2_pix_format_mplane input,output;struct meson8b_ge2d_crop crop;struct meson8b_ge2d *core;};
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 struct vb2_buffer {u32 type,num_planes;struct vb2_queue *vb2_queue;
  struct {u32 data_offset,size,payload;dma_addr_t address;} planes[3];};
@@ -57,7 +59,8 @@ static bool vb2_is_busy(struct vb2_queue *q){return q->busy;}
                             '#include "ge2d-scale.h"\nstruct ge2d_ctx;')
         code += images + queues + formats + r'''
 int main(void){
- struct m2m m={0};struct ge2d_ctx c={.fh.m2m_ctx=&m};
+ struct meson8b_ge2d core={0};
+ struct m2m m={0};struct ge2d_ctx c={.fh.m2m_ctx=&m,.core=&core};
  m.src.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;m.src.ctx=&c;m.dst.ctx=&c;
  struct v4l2_format f={.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
  .fmt.pix_mp={.width=854,.height=479,.pixelformat=V4L2_PIX_FMT_NV12M,
@@ -121,6 +124,10 @@ int main(void){
  assert(c.output.plane_fmt[0].sizeimage==1920*360);
  const enum v4l2_buf_type capture_type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
  const enum v4l2_buf_type output_type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+ core.offline=true;
+ assert(ge2d_streamon(NULL,&c.fh,output_type)==-EIO&&!streamon_calls);
+ assert(ge2d_streamon(NULL,&c.fh,capture_type)==-EIO&&!streamon_calls);
+ core.offline=false;
  c.input.colorspace=V4L2_COLORSPACE_BT2020;
  c.input.ycbcr_enc=V4L2_YCBCR_ENC_DEFAULT;
  assert(ge2d_streamon(NULL,&c.fh,output_type)==-EOPNOTSUPP&&!streamon_calls);
