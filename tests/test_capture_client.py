@@ -1,5 +1,6 @@
 """The real diagnostic client counts pictures drained during source changes."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
@@ -8,6 +9,24 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CaptureClientTests(unittest.TestCase):
+    def test_same_fd_restart_requires_an_explicit_cancellation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'client'
+            subprocess.run(['cc', '-O2', '-Wall', '-Wextra', '-Werror',
+                            str(ROOT / 'tests/res-switch-test.c'), '-o', str(binary)], check=True)
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ('CAPTURE_DMABUF', 'CAPTURE_EXPORT', 'ENCODE_DEVICE',
+                                  'ENCODE_STREAM', 'STREAMOFF_AFTER')}
+            for value, cancel_after in (('1', None), ('1', '0'), ('2', '3')):
+                with self.subTest(value=value, cancel_after=cancel_after):
+                    env['RESTART_AFTER_STREAMOFF'] = value
+                    if cancel_after is not None:
+                        env['STREAMOFF_AFTER'] = cancel_after
+                    result = subprocess.run([str(binary), '/dev/absent', '/dev/absent'],
+                                            env=env, capture_output=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(b'RESTART_AFTER_STREAMOFF requires', result.stderr)
+
     def test_source_change_requires_successful_capture_last(self):
         code = r'''
 #define ioctl mock_ioctl
@@ -316,6 +335,9 @@ static int run_capture_loop(void) {
  enum v4l2_buf_type out_type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,cap_type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
  size_t chunk_idx=1,nchunks=1,espos=0,chunks[]={6};unsigned char esbuf[6]={0};
  unsigned long resolutions=1;int eos=0;
+ int argc=6;char *argv[]={"test","device","input","DIV3","352","240"};
+ bool restart_after_streamoff=false;
+start_session:
 ''' + loop + r'''
  return 1;
 }

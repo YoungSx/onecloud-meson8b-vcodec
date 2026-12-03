@@ -23,6 +23,8 @@
  * timestamp; requires INPUT_PTS. Every other ERROR still aborts the run.
  * TRACE_V4L2=1 logs the decoder's queue and event timeline to stderr, and
  * requires a successful V4L2_EVENT_EOS dequeue after the final LAST.
+ * RESTART_AFTER_STREAMOFF=1 replays the input on the same fd after
+ * STREAMOFF_AFTER cancels it. Dump, hash and PTS files retain both runs.
  * ENCODE_DEVICE=PATH ENCODE_STREAM=FILE encodes each shared NV12M picture
  * before returning it to the decoder; requires CAPTURE_DMABUF or CAPTURE_EXPORT.
  */
@@ -1057,6 +1059,7 @@ int main(int argc, char **argv)
 	long eslen;
 	unsigned long resolutions = 1;
 	bool dynamic = false;
+	bool restart_after_streamoff = false;
 	int eos = 0, running = 0;
 
 	/* Chunks split on H.264 start-code boundaries: the firmware
@@ -1123,6 +1126,13 @@ int main(int argc, char **argv)
 		streamoff_after = strtoul(getenv("STREAMOFF_AFTER"), NULL, 10);
 	if (getenv("STREAMOFF_CAPTURE_FIRST"))
 		streamoff_capture_first = !!strtoul(getenv("STREAMOFF_CAPTURE_FIRST"), NULL, 10);
+	if (getenv("RESTART_AFTER_STREAMOFF")) {
+		if (strcmp(getenv("RESTART_AFTER_STREAMOFF"), "1") || !streamoff_after) {
+			fprintf(stderr, "RESTART_AFTER_STREAMOFF requires 1 and STREAMOFF_AFTER\n");
+			return 2;
+		}
+		restart_after_streamoff = true;
+	}
 
 	if (argc < 3 || argc > 6) {
 		fprintf(stderr, "usage: %s DEVICE ELEMENTARY_STREAM "
@@ -1357,6 +1367,7 @@ int main(int argc, char **argv)
 	}
 	if (argc < 6)
 		setup_output(1920, 1080);
+start_session:
 	dynamic = out_fourcc == V4L2_PIX_FMT_H264 || out_fourcc == V4L2_PIX_FMT_HEVC;
 	resolutions = dynamic ? 0 : 1;
 	if (!dynamic)
@@ -1483,8 +1494,39 @@ int main(int argc, char **argv)
 				} else {
 					dump_frame(&b, &requeue);
 				}
-				if (stop_early(pictures))
-					return 0;
+				if (stop_early(pictures)) {
+					struct v4l2_requestbuffers request = {
+						.type = cap_type, .memory = capture_memory(),
+					};
+
+					if (!restart_after_streamoff)
+						return 0;
+					capture_cleanup();
+					xioctl(VIDIOC_REQBUFS, &request, "REQBUFS(0,CAPTURE)");
+					for (unsigned int i = 0; i < output_count; i++) {
+						if (outbufs[i].nplanes &&
+						    munmap(outbufs[i].planes[0].start,
+							   outbufs[i].planes[0].length)) {
+							perror("munmap(OUTPUT)");
+							return 1;
+						}
+					}
+					memset(outbufs, 0, sizeof(outbufs));
+					request.type = out_type;
+					request.memory = V4L2_MEMORY_MMAP;
+					xioctl(VIDIOC_REQBUFS, &request, "REQBUFS(0,OUTPUT)");
+					while (!ioctl(fd, VIDIOC_DQEVENT, &ev))
+						trace_ioctl(VIDIOC_DQEVENT, &ev);
+					if (errno != ENOENT) {
+						perror("DQEVENT before restart");
+						return 1;
+					}
+					pictures = streamoff_after = out_queued = eos = 0;
+					setup_output(argc == 6 ? atoi(argv[4]) : 1920,
+						     argc == 6 ? atoi(argv[5]) : 1080);
+					printf("RESTART_ON_SAME_FD\n");
+					goto start_session;
+				}
 				if (b.flags & V4L2_BUF_FLAG_LAST) {
 					if (trace_v4l2 || capture_errors_expected) {
 						xioctl(VIDIOC_DQEVENT, &ev, "DQEVENT(final EOS)");
