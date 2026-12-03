@@ -52,3 +52,27 @@ class Rv30RprTests(unittest.TestCase):
                 SCAN.first_slice_rpr(packet, 3)
         with self.assertRaisesRegex(ValueError, "truncated RV30 size table"):
             SCAN.rpr_sizes(EXTRADATA[:-1], (516, 384))
+
+    def test_vendor_size_words(self):
+        extra, words = SCAN.vendor_size_words(EXTRADATA, (516, 384))
+        self.assertEqual(extra, 3)
+        self.assertEqual(words, [0x3f2f, 0x3f33, 0x2b23, 0x5747])
+        extra, words = SCAN.vendor_size_words(
+            bytes.fromhex("010a903030202002402c2c20"), (352, 240))
+        self.assertEqual(extra, 2)
+        self.assertEqual(words, [0x2b1d, 0x3f2b, 0x2b1f])
+        with self.assertRaisesRegex(ValueError, "truncated RV30 size table"):
+            SCAN.vendor_size_words(EXTRADATA[:-1], (516, 384))
+
+    def test_vendor_lmem_words(self):
+        table = SCAN.vendor_lmem_words(EXTRADATA, (516, 384))
+        self.assertEqual(table["copied_words"], 4)
+        self.assertEqual(table["lmem_words"],
+                         [0x2b23, 0x3f33, 0x3f2f, 2, None, None, None, 0x5747,
+                          None, None, None, None])
+        table = SCAN.vendor_lmem_words(
+            bytes.fromhex("010c9030302020025078503c3c2c2820"), (640, 480))
+        self.assertEqual(table["copied_words"], 8)
+        self.assertEqual(table["lmem_words"],
+                         [0x4f3b, 0x4f77, 0x4f3b, 3, 0, 0, 0x271f, 0x3b2b,
+                          None, None, None, 0])

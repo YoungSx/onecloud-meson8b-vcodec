@@ -4009,6 +4009,58 @@ RV8 字和 3310 个 RV9 字。下表比较完整声明数组的 ARM 小端字节
 [固定 RM 解析器](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/rmparser.c) ·
 [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)
 
+### 12-03 网心云 V2.5.1 RM 字节路径与 RV30 尺寸表参数
+
+以已校验的 V2.5.1 `system.ext4`（SHA-256
+`c5815b661194dd3f74a3aa1d3e4e898c7daf31504bf49d8ae12046ab669622e0`）
+和重建内核（`f91ab091019c6f00e35d663909287c33467534790c87bc63acbbf30cd5a15cc0`）
+只读核对。`kplayer`、`libamplayer.so`、`libamcodec.so` 与前节相同，
+`libavformat.so.53.11.0` 为
+`c2296140199277be6e3325c803704fec9cf06918de4dcd5c7b55f63284ebacc5`。
+
+内核 `rmparser` 只做转发。`rmparser_write`（`0xc065bbb0`）把用户
+缓冲区原样复制到 `fetchbuf`，写 `PARSER_FETCH_ADDR` 和
+`(7 << 27) | len`，单次最多 64 KiB；`rmparser_init` 把
+`PARSER_VIDEO_START_PTR` 指向 VIFIFO、清 `PARSER_SEARCH_MASK`，
+`rm_set_vasid` 写 `(aid << 8) | vid`。这些与固定 Hardkernel
+`rmparser.c` 逐项一致。因此内核不解析 RM 包，也不重排切片；
+parser 硬件收到的就是用户态提交的字节，VIFIFO 内容由硬件路径产生。
+
+用户态没有重新封装 RM 容器。OEM `libavformat` 的
+`ff_rm_parse_packet`（`0xa19f4`）为视频包生成
+`[count-1][{u32 1, u32 offset} × count][slice 字节]`，与仓库工具
+已复验的 FFmpeg 切片表相同。`libamplayer.so` 的 `write_av_packet`
+（`0x18fdc`）把该包的 data/size 经 `codec_write` 写到
+`/dev/amstream_rm`。实机实验应写这些 FFmpeg 解复用后的包字节，
+不需要重建版本 0 RM 数据包。
+
+RV30 使用硬件格式 8。`libamplayer.so` 的 RM 初始化（`0x2276c`）
+生成 `dec_sysinfo`：`extra = extradata[1] & 7`，
+`param[0] = ((width >> 3) - 1) << 8 | ((height >> 3) - 1)`，
+`param[i] = ((extradata[6+2i] - 1) << 8) | (extradata[7+2i] - 1)`，
+经 40 字节 `AMSTREAM_IOC_SYSINFO`（`0x4004530a`）交给内核。
+`vreal_init`（`0xc066f2e8`）取 `n = RPR_size[extra+1]`，复制
+`1 << n` 个 16 位字，按每 4 个字倒序写入 `pic_sz_tbl`，再写
+`LMEM_DMA_COUNT=10`、`LMEM_DMA_CTRL=0xd978`；`0xd978` 等于固定
+源码的 `0xc178 | (3 << 11)`。未被复制的源字来自未初始化栈，不应
+作为实验依据。
+
+`scripts/rm-rpr-scan.py` 现同时输出 `vendor_extra`、
+`vendor_size_words` 和 `vendor_lmem_words`。三个样片的参数表：
+
+| 样片 | extra | size words | 复制字数 |
+| --- | ---: | --- | ---: |
+| `rv30.rm` | 2 | `2b1d 3f2b 2b1f` | 4 |
+| `rv30_cmsg24_test.rmvb` | 3 | `3f2f 3f33 2b23 5747` | 4 |
+| `BQOBD-Vindicator_RM01.rm` | 4 | `4f3b 4f77 4f3b 3b2b 271f` | 8 |
+
+未决：`LMEM_DMA_COUNT=10` 的单位（按 32 位字计为 40 字节，超过
+24 字节表；也可能按 16 位字计为 20 字节）、parser 硬件是否按上述
+切片表拆包，以及实机 VIFIFO 字节和流内尺寸切换输出。当前仍未
+注册 RV30/RV40。
+[RM 工具](../scripts/rm-rpr-scan.py) ·
+[#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)
+
 ## 1080p 编码连续行拷贝对照
 
 OneCloud S805 / Linux 5.15.79-meson 临时使用编码模块

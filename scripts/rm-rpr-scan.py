@@ -29,6 +29,50 @@ def rpr_sizes(extradata, base_size):
     return sizes
 
 
+# V2.5.1 vreal.c maps the RPR index (extra) to the number of size words to
+# copy.  The player passes these words in dec_sysinfo.param; the driver then
+# reverses each group of four 16-bit words into pic_sz_tbl.
+RPR_GROUP = (0, 1, 1, 2, 2, 3, 3, 3, 3)
+
+
+def vendor_size_words(extradata, base_size):
+    """Build the V2.5.1 player's dec_sysinfo.param words for RV30."""
+    if len(extradata) < 8:
+        raise ValueError("truncated RV30 extradata")
+    extra = extradata[1] & 7
+    if len(extradata) < 8 + 2 * extra:
+        raise ValueError("truncated RV30 size table")
+    width, height = base_size
+    if width <= 8 or height <= 8:
+        raise ValueError("invalid RV30 picture dimensions")
+    words = [((width >> 3) - 1) << 8 | ((height >> 3) - 1)]
+    for start in range(8, 8 + 2 * extra, 2):
+        if not extradata[start] or not extradata[start + 1]:
+            raise ValueError("invalid RV30 picture dimensions")
+        words.append(((extradata[start] - 1) << 8) | (extradata[start + 1] - 1))
+    return extra, words
+
+
+def vendor_lmem_words(extradata, base_size):
+    """Model vreal load_block_data() for a player-supplied size table.
+
+    Only slots copied from a defined source word are reported; the driver's
+    remaining source words come from an uninitialized stack array.
+    """
+    extra, words = vendor_size_words(extradata, base_size)
+    count = 1 << RPR_GROUP[extra + 1]
+    table = words + [0] * (count - len(words))
+    source = [RPR_GROUP[extra + 1]] + table[:count]
+    lmem = [None] * 12
+    for group in range(3):
+        for slot in range(4):
+            index = group * 4 + slot
+            if index < len(source):
+                lmem[group * 4 + 3 - slot] = source[index]
+    return {"extra": extra, "size_words": words,
+            "copied_words": count, "lmem_words": lmem}
+
+
 def first_slice_rpr(packet, max_rpr):
     if not packet:
         raise ValueError("empty RV30 packet")
@@ -73,7 +117,9 @@ def scan(path):
     if not streams or streams[0].get("codec_name") != "rv30":
         raise ValueError("expected an RV30 video stream")
     stream = streams[0]
-    sizes = rpr_sizes(hexdump_bytes(stream["extradata"]), (stream["width"], stream["height"]))
+    extradata = hexdump_bytes(stream["extradata"])
+    sizes = rpr_sizes(extradata, (stream["width"], stream["height"]))
+    vendor = vendor_lmem_words(extradata, (stream["width"], stream["height"]))
     histogram = Counter()
     for number, entry in enumerate(data.get("packets", []), 1):
         try:
@@ -91,6 +137,9 @@ def scan(path):
         "packets": sum(histogram.values()),
         "first_slice_rpr": dict(sorted(histogram.items())),
         "selected_sizes": selected_sizes, "uses_multiple_sizes": len(selected_sizes) > 1,
+        "vendor_extra": vendor["extra"],
+        "vendor_size_words": vendor["size_words"],
+        "vendor_lmem_words": vendor["lmem_words"],
     }
 
 
