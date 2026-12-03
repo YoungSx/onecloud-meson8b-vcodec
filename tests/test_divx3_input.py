@@ -27,6 +27,7 @@ class Divx3InputTests(unittest.TestCase):
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef uint8_t u8;
@@ -99,8 +100,8 @@ struct amvdec_core { const struct vdec_platform *platform; };
 struct vb2_buffer { u32 payload, size; struct { u32 data_offset; } planes[1]; void *vaddr; };
 struct vb2_v4l2_buffer { struct vb2_buffer vb2_buf; };
 struct amvdec_vb2_buffer { struct vb2_v4l2_buffer vb; enum amvdec_timestamp_kind timestamp_kind; };
-struct amvdec_session { struct amvdec_core *core; const struct amvdec_format *fmt_out; u32 width, height; void *priv; int fh; };
-struct codec_mpeg4 { void *workspace_vaddr; dma_addr_t workspace_paddr; struct amvdec_session *sess; int drain_work; u64 drain_jiffies; bool draining; u8 *h263_output; struct h263_context h263; struct divx3_input divx3; };
+struct amvdec_session { struct amvdec_core *core; const struct amvdec_format *fmt_out; u32 width, height, vififo_size; void *priv; int fh; };
+struct codec_mpeg4 { void *workspace_vaddr; dma_addr_t workspace_paddr; struct amvdec_session *sess; int drain_work; u64 drain_jiffies; bool draining; u8 *translated_input;u32 translated_capacity;u8 *divx3_coded;u32 divx3_coded_capacity;struct vb2_buffer *prepared_vb;u32 prepared_payload; struct h263_context h263; struct divx3_input divx3; };
 
 static u32 regs[32], last_slot, last_offset, last_kind, pool_count = 4, par_calls, par_ratio;
 static int aborts, done_calls;
@@ -119,6 +120,22 @@ static void amvdec_set_par_from_ratio(struct amvdec_session *s, u32 ratio, u32 m
 static int amvdec_set_canvases(struct amvdec_session *s, u32 r[], u32 n[]) { (void)s; (void)r; (void)n; return 0; }
 static u32 codec_mpeg4_workspace_base(struct amvdec_core *c) { (void)c; return UCODE_WORKSPACE_BASE_M8B; }
 static int h263_translate(struct h263_context *ctx, const u8 *in, u32 len, u8 *out, u32 cap, u32 w, u32 h) { (void)ctx; (void)in; (void)len; (void)out; (void)cap; (void)w; (void)h; return -EINVAL; }
+#define ESPARSER_INTERNAL_FIFO_SIZE (6 * 1024)
+#define GFP_KERNEL 0
+static bool fail_allocate;
+static unsigned allocations, releases;
+static void *kvmalloc(size_t size, int flags) {
+    assert(flags == GFP_KERNEL);
+    if (fail_allocate) return NULL;
+    allocations++;
+    return malloc(size);
+}
+static void kvfree(void *data) { releases++; free(data); }
+static unsigned normalized_calls;
+static int divx3_normalize_packet(const u8 *data, u32 length, u8 *output, u32 capacity, u32 width, u32 height, u8 *coded, u32 coded_capacity) {
+    (void)width; (void)height; (void)coded; (void)coded_capacity;
+    normalized_calls++; assert(length <= capacity && output); memcpy(output, data, length); return length;
+}
 static u8 *amvdec_input_data(struct vb2_buffer *vb) { return (u8 *)vb->vaddr + vb->planes[0].data_offset; }
 static u32 amvdec_input_size(struct vb2_buffer *vb) { return vb->payload - vb->planes[0].data_offset; }
 static unsigned long amvdec_input_capacity(struct vb2_buffer *vb) { return vb->size - vb->planes[0].data_offset; }
@@ -132,8 +149,9 @@ int main(void) {
     };
     struct vdec_platform plat = { .revision = VDEC_REVISION_MESON8B, .formats = fmts, .num_formats = 2 };
     struct amvdec_core core = { .platform = &plat };
-    struct codec_mpeg4 mpeg4 = { .workspace_paddr = 0x02000000 };
-    struct amvdec_session s = { .core = &core, .fmt_out = &fmts[1], .width = 352, .height = 240, .priv = &mpeg4 };
+    u8 *translated = malloc(8192); assert(translated);
+    struct codec_mpeg4 mpeg4 = { .workspace_paddr = 0x02000000, .translated_input = translated, .translated_capacity = 8192 };
+    struct amvdec_session s = { .core = &core, .fmt_out = &fmts[1], .width = 352, .height = 240, .vififo_size = 4 * 1024 * 1024, .priv = &mpeg4 };
     struct file file = { .private_data = &s.fh };
 
     /* ENUM_FMT populates description for non-stock DIV3 without hitting kernel WARN. */
@@ -145,12 +163,30 @@ int main(void) {
     assert(desc.pixelformat == V4L2_PIX_FMT_XVID && !desc.description[0]);
 
     /* DIV3 input prepares session header once, resets on resume, and keeps PAR untouched. */
-    u8 raw[128] = { 0x11, 0x22, 0x33, 0x44 };
-    struct amvdec_vb2_buffer buf = { .vb = { .vb2_buf = { .payload = 4, .size = sizeof(raw), .vaddr = raw } } };
+    u8 raw[16384] = { 0x11, 0x22, 0x33, 0x44 };
+    struct amvdec_vb2_buffer buf = { .vb = { .vb2_buf = { .payload = 4, .size = 8192, .vaddr = raw } } };
+    assert(codec_mpeg4_prepare_input_size(&s, &buf.vb.vb2_buf) == 4 + DIVX3_MAX_PACKET_GROWTH);
+    assert(codec_mpeg4_prepare_input_size(&s, &buf.vb.vb2_buf) == 4 + DIVX3_MAX_PACKET_GROWTH);
+    assert(normalized_calls == 1 && raw[0] == 0x11 && buf.vb.vb2_buf.payload == 4);
+    assert(!mpeg4.divx3.sequence_sent);
     assert(!codec_mpeg4_inspect_input(&s, &buf.vb.vb2_buf, 0));
     assert(buf.vb.vb2_buf.payload == 4 + DIVX3_MAX_PACKET_GROWTH);
     assert(buf.timestamp_kind == AMVDEC_TS_REFERENCE && mpeg4.divx3.sequence_sent);
     assert(raw[3] == 0x20 && raw[13] == 0xb6 && !memcmp(raw + 14, "DIVX3.11", 8));
+
+    /* Imported planes can exceed S_FMT sizeimage. A failed grow keeps the old
+     * scratch buffer, the raw packet and the session prefix state intact. */
+    memset(raw, 0xff, sizeof(raw));
+    buf.vb.vb2_buf.payload = 4;
+    buf.vb.vb2_buf.size = sizeof(raw);
+    fail_allocate = true;
+    assert(codec_mpeg4_inspect_input(&s, &buf.vb.vb2_buf, 0) == -ENOMEM);
+    assert(raw[0] == 0xff && buf.vb.vb2_buf.payload == 4 && mpeg4.divx3.sequence_sent);
+    assert(mpeg4.translated_input == translated && mpeg4.translated_capacity == 8192);
+    fail_allocate = false;
+    assert(!codec_mpeg4_inspect_input(&s, &buf.vb.vb2_buf, 0));
+    assert(mpeg4.translated_capacity == sizeof(raw) && allocations == 1 && releases == 1);
+    assert(raw[3] == 0xb6 && buf.vb.vb2_buf.payload == 4 + DIVX3_CHUNK_PREFIX_SIZE);
 
     regs[MP4_PIC_RATIO] = 2; regs[MP4_OFFSET_REG] = 0x120; regs[MREG_BUFFEROUT] = (MP4_B_PICTURE << 3) | 2;
     assert(codec_mpeg4_threaded_isr(&s) == IRQ_HANDLED);
@@ -171,6 +207,7 @@ int main(void) {
     assert(par_calls == 1 && par_ratio == 3 && done_calls == 2 && last_slot == 0);
     assert(last_offset == (u32)-1 && last_kind == AMVDEC_TS_B_PICTURE);
     assert(!aborts);
+    free(mpeg4.translated_input);
     return 0;
 }
 '''

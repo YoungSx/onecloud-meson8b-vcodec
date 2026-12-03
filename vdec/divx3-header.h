@@ -11,16 +11,6 @@ struct divx3_input {
 	bool sequence_sent;
 };
 
-static inline bool divx3_has_start_code(const u8 *data, u32 length)
-{
-	u32 i;
-
-	for (i = 0; i + 2 < length; i++)
-		if (!data[i] && !data[i + 1] && data[i + 2] == 1)
-			return true;
-	return false;
-}
-
 /*
  * Amlogic vmpeg4_mc_311 consumes a session size header once per decoder reset,
  * then DIVX3.11 chunk headers with big-endian picture lengths.
@@ -34,8 +24,7 @@ static inline int divx3_prepare_packet(u8 *data, u32 length, u32 capacity,
 	u32 prefix;
 
 	if (!data || !input || !length || length > capacity ||
-	    !width || !height || width >= 4096 || height >= 4096 ||
-	    divx3_has_start_code(data, length))
+	    !width || !height || width >= 4096 || height >= 4096)
 		return -EINVAL;
 	prefix = input->sequence_sent ?
 		 DIVX3_CHUNK_PREFIX_SIZE : DIVX3_MAX_PACKET_GROWTH;

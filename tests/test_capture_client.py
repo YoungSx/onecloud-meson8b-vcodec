@@ -308,7 +308,7 @@ int test_poll(struct pollfd *fds,nfds_t n,int timeout) {
 }
 int test_ioctl(int unused,unsigned long request,...) {
  (void)unused;va_list ap;va_start(ap,request);void *arg=va_arg(ap,void *);va_end(ap);
- if((unsigned int)request==(unsigned int)VIDIOC_DECODER_CMD){assert(!out_queued&&pictures==(capture_errors_expected?0:1));stopped++;return 0;}
+ if((unsigned int)request==(unsigned int)VIDIOC_DECODER_CMD){assert(!out_queued&&pictures==((capture_errors_expected||fault==6)?0:1));stopped++;return 0;}
  if((unsigned int)request==(unsigned int)VIDIOC_DQEVENT){
   struct v4l2_event *event=arg;
   assert((trace_v4l2||capture_errors_expected)&&last_dequeued);
@@ -325,6 +325,7 @@ int test_ioctl(int unused,unsigned long request,...) {
  if(stopped){b->flags=V4L2_BUF_FLAG_LAST;last_dequeued=1;}
  if(stopped && capture_errors_expected && fault!=4)
   b->m.planes[0].bytesused=4,b->m.planes[1].bytesused=2;
+ if(fault==6) b->m.planes[0].bytesused=b->m.planes[1].bytesused=0;
  if(capture_errors_expected && (!stopped || fault==4)){
   b->flags|=V4L2_BUF_FLAG_ERROR;
   b->m.planes[0].bytesused=b->m.planes[1].bytesused=0;
@@ -370,6 +371,10 @@ int main(void) {
   assert(run_capture_loop()==(fault==3));
   assert(events==1 && last_dequeued && pictures==1);
  }
+ out_fourcc=V4L2_PIX_FMT_DIV3;fault=6;
+ polls=stopped=events=last_dequeued=0;pictures=0;out_queued=1;
+ assert(run_capture_loop()==1 && events==1 && last_dequeued && !pictures);
+ out_fourcc=V4L2_PIX_FMT_H264;
  static uint64_t submitted[]={100000,200000};
  static bool paired[2];
  trace_v4l2=false;

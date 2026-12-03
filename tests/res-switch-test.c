@@ -1544,6 +1544,12 @@ start_session:
 						fprintf(stderr, "stream ended without a picture after an error\n");
 						return 1;
 					}
+					if (out_fourcc == V4L2_PIX_FMT_DIV3 &&
+					    pictures + capture_errors != nchunks) {
+						fprintf(stderr, "incomplete DivX output: %lu pictures, %u errors, %zu input frames\n",
+							pictures, capture_errors, nchunks);
+						return 1;
+					}
 					encode_stop(true);
 					if (encode_stream && fclose(encode_stream)) {
 						perror("encoded stream close");

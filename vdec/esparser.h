@@ -29,5 +29,6 @@ void esparser_queue_all(struct amvdec_session *sess);
 void esparser_queue_all_src(struct work_struct *work);
 
 #define ESPARSER_MIN_PACKET_SIZE SZ_4K
+#define ESPARSER_INTERNAL_FIFO_SIZE (6 * 1024)
 
 #endif

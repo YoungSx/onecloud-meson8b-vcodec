@@ -48,7 +48,12 @@ int main(void)
 		memset(buffer, 0xa5, sizeof(buffer));
 		if (span > sizeof(buffer))
 			continue;
-		assert(esparser_pad_buffer(buffer, len, span) >= 0);
+		{
+			int padding = esparser_pad_buffer(buffer, len, span);
+
+			assert(padding >= 0);
+			assert(len + padding + 512 == span);
+		}
 		/* Start code lands after the payload, or after the 4 KiB
 		 * minimum packet when the payload is shorter. */
 		{

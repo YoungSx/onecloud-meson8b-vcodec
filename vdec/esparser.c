@@ -245,7 +245,7 @@ static u32 esparser_vififo_get_free_space(struct amvdec_session *sess)
 
 	vififo_usage  = vdec_ops->vififo_level(sess);
 	vififo_usage += amvdec_read_parser(core, PARSER_VIDEO_HOLE);
-	vififo_usage += (6 * SZ_1K); // 6 KiB internal fifo
+	vififo_usage += ESPARSER_INTERNAL_FIFO_SIZE;
 
 	if (vififo_usage > sess->vififo_size) {
 		dev_warn(sess->core->dev,
@@ -314,7 +314,7 @@ static u32 esparser_get_offset(struct amvdec_session *sess)
 }
 
 static int esparser_prepare_input(struct amvdec_session *sess, struct vb2_buffer *vb,
-				  u32 offset, u32 *payload_size)
+				  u32 offset, u32 *payload_size, bool size_only)
 {
 	struct amvdec_core *core = sess->core;
 	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
@@ -330,6 +330,14 @@ static int esparser_prepare_input(struct amvdec_session *sess, struct vb2_buffer
 		ret = dma_buf_begin_cpu_access(dbuf, DMA_BIDIRECTIONAL);
 		if (ret)
 			return ret;
+	}
+	if (size_only) {
+		ret = codec_ops->prepare_input_size(sess, vb);
+		if (ret >= 0) {
+			*payload_size = ret;
+			ret = 0;
+		}
+		goto finish;
 	}
 	ret = codec_ops->inspect_input ? codec_ops->inspect_input(sess, vb, offset) : 0;
 	if (ret) {
@@ -376,7 +384,20 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 	 * they could pause when there is no capture buffer available and
 	 * resume on this notification.
 	 */
-	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VP9) {
+	if (codec_ops->prepare_input_size) {
+		u32 prepared_size;
+
+		ret = esparser_prepare_input(sess, vb, 0, &prepared_size, true);
+		if (ret < 0) {
+			v4l2_m2m_src_buf_remove_by_buf(sess->m2m_ctx, vbuf);
+			v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
+			amvdec_abort(sess);
+			return 0;
+		}
+		if (esparser_vififo_get_free_space(sess) <
+		    ESPARSER_PAD_SPAN(prepared_size) - SEARCH_PATTERN_LEN)
+			return -EAGAIN;
+	} else if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VP9) {
 		if (codec_ops->num_pending_bufs)
 			num_dst_bufs = codec_ops->num_pending_bufs(sess);
 
@@ -391,19 +412,20 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 		   esparser_vififo_get_free_space(sess) < SZ_1M) {
 		/* Reserve the bounded translated payload before removing its raw AU. */
 		return -EAGAIN;
-	} else if (esparser_vififo_get_free_space(sess) < payload_size +
-		   (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L ?
-		    WMV3_MAX_PACKET_GROWTH :
-		    sess->fmt_out->pixfmt == V4L2_PIX_FMT_DIV3 ?
-		    DIVX3_MAX_PACKET_GROWTH :
-		    sess->fmt_out->pixfmt == V4L2_PIX_FMT_JPEG ?
-		    ESPARSER_PAD_SPAN(2) : 0)) {
-		return -EAGAIN;
+	} else {
+		u32 growth = sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L ?
+			     WMV3_MAX_PACKET_GROWTH : 0;
+		u32 span = ESPARSER_PAD_SPAN(payload_size + growth) - SEARCH_PATTERN_LEN;
+
+		if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_JPEG)
+			span += ESPARSER_PAD_SPAN(2) - SEARCH_PATTERN_LEN;
+		if (esparser_vififo_get_free_space(sess) < span)
+			return -EAGAIN;
 	}
 
 	v4l2_m2m_src_buf_remove_by_buf(sess->m2m_ctx, vbuf);
 	offset = esparser_get_offset(sess);
-	pad_size = esparser_prepare_input(sess, vb, offset, &payload_size);
+	pad_size = esparser_prepare_input(sess, vb, offset, &payload_size, false);
 	if (pad_size < 0) {
 		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 		amvdec_abort(sess);

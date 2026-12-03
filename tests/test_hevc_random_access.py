@@ -199,7 +199,7 @@ int main(void){
                        "void amvdec_dst_buf_done_idx(")
         parse = section(mpeg4, "#define MP4_P_PICTURE", "#define MP4_NUM_BUFFERS")
         parse += section(mpeg4, "static enum amvdec_timestamp_kind mpeg4_timestamp_kind(",
-                         "static int codec_mpeg4_inspect_input(")
+                         "static int codec_mpeg4_prepare_input_size(")
         code = r'''
 #include <assert.h>
 #include <stdbool.h>

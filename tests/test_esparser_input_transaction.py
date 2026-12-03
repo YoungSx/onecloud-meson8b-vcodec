@@ -68,7 +68,10 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t d
 #define V4L2_PIX_FMT_JPEG 5
 #define V4L2_PIX_FMT_DIV3 6
 #define ESPARSER_PAD_SPAN(n) (((n) < 4096 ? 4096 : (n)) + 512)
+#define SEARCH_PATTERN_LEN 512
 #define SZ_1M (1024u*1024)
+#define ESPARSER_INTERNAL_FIFO_SIZE (6 * 1024)
+#define min_t(t,a,b) ((t)(a)<(t)(b)?(t)(a):(t)(b))
 #define VB2_BUF_STATE_ERROR 1
 #define VB2_BUF_STATE_DONE 2
 #define V4L2_FIELD_NONE 0
@@ -81,10 +84,10 @@ struct dma_buf {struct dma_resv *resv;};
 struct vb2_buffer {u32 size;u64 timestamp;struct {u32 data_offset;struct dma_buf *dbuf;}planes[1];};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 flags,field,sequence;int timecode;};
 struct amvdec_session;
-struct amvdec_codec_ops {bool owns_timestamps;int (*inspect_input)(struct amvdec_session *,struct vb2_buffer *,u32);u32 (*num_pending_bufs)(struct amvdec_session *);};
+struct amvdec_codec_ops {bool owns_timestamps;int (*inspect_input)(struct amvdec_session *,struct vb2_buffer *,u32);int (*prepare_input_size)(struct amvdec_session *,struct vb2_buffer *);u32 (*num_pending_bufs)(struct amvdec_session *);};
 struct amvdec_format {u32 pixfmt;struct amvdec_codec_ops *codec_ops;};
 struct amvdec_core {void *dev;};
-struct amvdec_session {struct amvdec_core *core;struct amvdec_format *fmt_out;void *m2m_ctx;u32 sequence_out;int esparser_queued_bufs;};
+struct amvdec_session {struct amvdec_core *core;struct amvdec_format *fmt_out;void *m2m_ctx;u32 sequence_out,vififo_size;int esparser_queued_bufs;};
 static int ts_result,pad_result,eos_result,eos_calls,aborted,kicks,removed,taken,prepared,done,error;
 static int begin_error,end_error,begins,ends,inspect_error;
 static bool cpu_access,imported,published;
@@ -111,6 +114,7 @@ static int atomic_read(int *p){return *p;}
 static void atomic_inc(int *p){(*p)++;}
 static void amvdec_abort(struct amvdec_session *s){(void)s;aborted++;}
 static u32 esparser_get_offset(struct amvdec_session *s){(void)s;return 0x80;}
+static int size_hint(struct amvdec_session *s,struct vb2_buffer *b){(void)s;assert(!imported||cpu_access);assert(amvdec_input_size(b)==16);return 32;}
 static int prepare(struct amvdec_session *s,struct vb2_buffer *b,u32 offset){(void)s;assert(!imported||cpu_access);assert(offset==0x80);assert(amvdec_input_size(b)==16);amvdec_input_set_size(b,32);prepared++;return inspect_error;}
 static int amvdec_add_ts(struct amvdec_session *s,struct vb2_v4l2_buffer *b,u32 offset){(void)s;(void)b;assert(offset==0x80);return ts_result;}
 static void amvdec_remove_ts(struct amvdec_session *s,u64 ts){(void)s;(void)ts;removed++;}
@@ -147,16 +151,16 @@ int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvde
  ops.inspect_input=0;b.vb2_buf.size=37+32;
  assert(!esparser_queue(&s,&b)&&begins==8&&ends==7&&kicks==4&&!cpu_access);
  ops.inspect_input=prepare;inspect_error=-EINVAL;end_error=-EIO;b.vb2_buf.size=37+16;
- u32 payload;assert(esparser_prepare_input(&s,&b.vb2_buf,0x80,&payload)==-EINVAL&&begins==9&&ends==8&&!cpu_access);
+ u32 payload;assert(esparser_prepare_input(&s,&b.vb2_buf,0x80,&payload,false)==-EINVAL&&begins==9&&ends==8&&!cpu_access);
  imported=false;b.vb2_buf.planes[0].dbuf=0;b.vb2_buf.planes[0].data_offset=0;expected_data_offset=0;
  f.pixfmt=V4L2_PIX_FMT_JPEG;inspect_error=0;pad_result=16;b.vb2_buf.size=16;
  int aborted_before=aborted;
  assert(!esparser_queue(&s,&b)&&eos_calls==1&&kicks==5&&done==5&&aborted==aborted_before);
  eos_result=-EIO;b.vb2_buf.size=16;
  assert(esparser_queue(&s,&b)==-EIO&&eos_calls==2&&kicks==6&&aborted==aborted_before+1&&removed==1);
- f.pixfmt=V4L2_PIX_FMT_DIV3;free_space=16+DIVX3_MAX_PACKET_GROWTH-1;b.vb2_buf.size=16;
+ f.pixfmt=V4L2_PIX_FMT_DIV3;ops.prepare_input_size=size_hint;s.vififo_size=4*SZ_1M;free_space=4095;b.vb2_buf.size=16;
  assert(esparser_queue(&s,&b)==-EAGAIN&&kicks==6);
- free_space=16+DIVX3_MAX_PACKET_GROWTH;pad_result=16;
+ free_space=4096;pad_result=16;
  assert(!esparser_queue(&s,&b)&&kicks==7&&done==6);
  return 0;}
 '''

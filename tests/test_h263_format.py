@@ -18,6 +18,8 @@ class H263FormatTests(unittest.TestCase):
         setter = source[source.index("static int vdec_s_fmt("):
                         source.index("static int vdec_enum_fmt(")]
         source = (ROOT / "vdec/codec_mpeg4.c").read_text()
+        prepare = source[source.index("static int codec_mpeg4_prepare_input_size("):
+                         source.index("static int codec_mpeg4_inspect_input(")]
         inspect = source[source.index("static int codec_mpeg4_inspect_input("):
                          source.index("static int codec_mpeg4_can_recycle(")]
         part2 = source[source.index("static bool mpeg4_is_part2("):
@@ -65,12 +67,12 @@ typedef uint32_t u32;typedef uint16_t u16;typedef uint8_t u8;typedef uint64_t u6
 #include "divx3-header.h"
 struct v4l2_fract {u32 numerator,denominator;};
 #include "codec-par.h"
-struct codec_mpeg4 {u8 *h263_output;struct h263_context h263;struct divx3_input divx3;};
+struct codec_mpeg4 {u8 *translated_input;u32 translated_capacity;u8 *divx3_coded;u32 divx3_coded_capacity;struct vb2_buffer *prepared_vb;u32 prepared_payload;struct h263_context h263;struct divx3_input divx3;};
 struct amvdec_format {u32 pixfmt,max_width,max_height,pixfmts_cap[3];};
 struct platform {const struct amvdec_format *formats;u32 num_formats;};
 struct core {struct platform *platform;void *ge2d_dev;};
 struct vb2_queue {bool busy;};struct m2m {struct vb2_queue src,dst;};
-struct amvdec_session {int fh,lock;struct meson_capture_geometry capture;u32 dpb_size;struct core *core;const struct amvdec_format *fmt_out;u32 width,height,rotation,src_buffer_size,pixfmt_cap,colorspace,ycbcr_enc,quantization,xfer_func;struct v4l2_fract pixelaspect;void *priv;struct m2m *m2m_ctx;};
+struct amvdec_session {int fh,lock;struct meson_capture_geometry capture;u32 dpb_size;struct core *core;const struct amvdec_format *fmt_out;u32 width,height,rotation,src_buffer_size,vififo_size,pixfmt_cap,colorspace,ycbcr_enc,quantization,xfer_func;struct v4l2_fract pixelaspect;void *priv;struct m2m *m2m_ctx;};
 static inline struct vb2_queue *v4l2_m2m_get_src_vq(struct m2m *m){return &m->src;}
 static inline struct vb2_queue *v4l2_m2m_get_dst_vq(struct m2m *m){return &m->dst;}
 static int locked;
@@ -94,11 +96,19 @@ static int vdec_supports_pixfmt_cap(const struct amvdec_format *fmt,u32 id){retu
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 static const struct amvdec_format *find_format(const struct amvdec_format *f,u32 n,u32 id){for(u32 i=0;i<n;i++)if(f[i].pixfmt==id)return f+i;return NULL;}
 static u8 *vb2_plane_vaddr(struct vb2_buffer *b,int plane){assert(!plane);return b->data;}
+#define ESPARSER_INTERNAL_FIFO_SIZE (6 * 1024)
+#define GFP_KERNEL 0
+#define kvmalloc(size, flags) ((void)(size), (void)(flags), assert(false), (u8 *)NULL)
+#define kvfree(data) ((void)(data), assert(false))
+static int divx3_normalize_packet(const u8 *data, u32 length, u8 *output, u32 capacity, u32 width, u32 height, u8 *coded, u32 coded_capacity) {
+    (void)width; (void)height; (void)coded; (void)coded_capacity;
+    assert(length <= capacity && output); memcpy(output, data, length); return length;
+}
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,int plane){assert(!plane);return b->size;}
 static u32 vb2_plane_size(struct vb2_buffer *b,int plane){assert(!plane);return b->capacity;}
 static void vb2_set_plane_payload(struct vb2_buffer *b,int plane,u32 n){assert(!plane);b->size=n;}
 #include "vdec-input.h"
-''' + ratio + part2 + negotiate + getter + setter + enum + inspect + r'''
+''' + ratio + part2 + negotiate + getter + setter + enum + prepare + inspect + r'''
 int main(int argc,char **argv){
  assert(argc==3);
  struct amvdec_format formats[]={{1,1920,1080,{3,0}},{2,1920,1080,{3,0}},{5,1920,1080,{3,0}},{6,1920,1088,{3,0}},{9,1920,1080,{3,0}}};struct platform p={formats,5};
@@ -205,7 +215,7 @@ int main(int argc,char **argv){
  FILE *stream=fopen(argv[1],"rb");assert(stream);
  assert(fread(original,1,sizeof(original),stream)==8271&&feof(stream));fclose(stream);
  memcpy(input,original,8271);
- struct codec_mpeg4 codec={.h263_output=translated};s.priv=&codec;
+ struct codec_mpeg4 codec={.translated_input=translated};s.priv=&codec;
  memmove(input+17,input,8271);memset(input,0xa5,17);
  struct vb2_buffer b={.data=input,.size=17+5573,.capacity=sizeof(input),.planes={{17}}};
  assert(!codec_mpeg4_inspect_input(&s,&b,0)&&b.size==17+9985&&input[17+3]==0xb6);

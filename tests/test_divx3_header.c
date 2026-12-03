@@ -52,15 +52,16 @@ int main(void)
 	       (int)(DIVX3_MAX_PACKET_GROWTH + sizeof(frame1)));
 	assert(data[3] == 0x20 && data[13] == 0xb6 && !memcmp(data + 26, frame1, sizeof(frame1)));
 
-	/* Embedded 00 00 01 start codes anywhere in the payload are rejected cleanly. */
+	/* Valid entropy-coded payloads may contain start-code-shaped bytes. */
 	for (unsigned pos = 0; pos <= 3; pos++) {
-		u8 bad[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+		u8 packet[64] = {0}, payload[6] = {1, 2, 3, 4, 5, 6};
 
-		bad[pos] = 0x00;
-		bad[pos + 1] = 0x00;
-		bad[pos + 2] = 0x01;
-		assert(divx3_prepare_packet(bad, sizeof(bad), sizeof(bad), 352, 240, &input) ==
-		       -EINVAL);
+		payload[pos] = payload[pos + 1] = 0;
+		payload[pos + 2] = 1;
+		memcpy(packet, payload, sizeof(payload));
+		assert(divx3_prepare_packet(packet, sizeof(payload), sizeof(packet),
+					   352, 240, &input) == 22);
+		assert(!memcmp(packet + 16, payload, sizeof(payload)));
 	}
 	assert(divx3_prepare_packet(data, 0, sizeof(data), 352, 240, &input) == -EINVAL);
 	return 0;

@@ -16,6 +16,7 @@
 #include "vdec_helpers.h"
 #include "vdec-input.h"
 #include "divx3-header.h"
+#include "divx3-normalize.h"
 #include "h263-vlc.h"
 
 /*
@@ -69,7 +70,12 @@ struct codec_mpeg4 {
 	struct delayed_work drain_work;
 	u64 drain_jiffies;
 	bool draining;
-	u8 *h263_output;
+	u8 *translated_input;
+	u32 translated_capacity;
+	u8 *divx3_coded;
+	u32 divx3_coded_capacity;
+	struct vb2_buffer *prepared_vb;
+	u32 prepared_payload;
 	struct h263_context h263;
 	struct divx3_input divx3;
 };
@@ -104,6 +110,49 @@ static enum amvdec_timestamp_kind mpeg4_input_kind(const u8 *data, size_t size)
 	return AMVDEC_TS_UNSPECIFIED;
 }
 
+static int codec_mpeg4_prepare_input_size(struct amvdec_session *sess, struct vb2_buffer *vb)
+{
+	struct codec_mpeg4 *mpeg4 = sess->priv;
+	u32 pixfmt = sess->fmt_out->pixfmt;
+	u32 capacity;
+	int ret;
+
+	if (pixfmt == V4L2_PIX_FMT_H263) {
+		capacity = min_t(unsigned long, SZ_1M, amvdec_input_capacity(vb));
+		return capacity < 4608 ? -ENOSPC : (int)capacity - 512;
+	}
+	if (pixfmt != V4L2_PIX_FMT_DIV3)
+		return amvdec_input_size(vb);
+	if (mpeg4->prepared_vb != vb) {
+		capacity = min_t(unsigned long, amvdec_input_capacity(vb),
+				 sess->vififo_size - ESPARSER_INTERNAL_FIFO_SIZE);
+		if (capacity < 4608)
+			return -ENOSPC;
+		if (capacity > mpeg4->translated_capacity) {
+			u8 *translated = kvmalloc(capacity, GFP_KERNEL);
+
+			if (!translated)
+				return -ENOMEM;
+			kvfree(mpeg4->translated_input);
+			mpeg4->translated_input = translated;
+			mpeg4->translated_capacity = capacity;
+		}
+		ret = divx3_normalize_packet(amvdec_input_data(vb),
+					     amvdec_input_size(vb),
+					     mpeg4->translated_input,
+					     capacity - 512 - DIVX3_MAX_PACKET_GROWTH,
+					     sess->width, sess->height,
+					     mpeg4->divx3_coded,
+					     mpeg4->divx3_coded_capacity);
+		if (ret < 0)
+			return ret;
+		mpeg4->prepared_vb = vb;
+		mpeg4->prepared_payload = ret;
+	}
+	return mpeg4->prepared_payload + (mpeg4->divx3.sequence_sent ?
+		DIVX3_CHUNK_PREFIX_SIZE : DIVX3_MAX_PACKET_GROWTH);
+}
+
 static int codec_mpeg4_inspect_input(struct amvdec_session *sess, struct vb2_buffer *vb,
 				     u32 offset)
 {
@@ -122,6 +171,12 @@ static int codec_mpeg4_inspect_input(struct amvdec_session *sess, struct vb2_buf
 		return 0;
 	}
 	if (pixfmt == V4L2_PIX_FMT_DIV3) {
+		ret = codec_mpeg4_prepare_input_size(sess, vb);
+		if (ret < 0)
+			return ret;
+		memcpy(amvdec_input_data(vb), mpeg4->translated_input, mpeg4->prepared_payload);
+		amvdec_input_set_size(vb, mpeg4->prepared_payload);
+		mpeg4->prepared_vb = NULL;
 		ret = divx3_prepare_packet(amvdec_input_data(vb),
 					   amvdec_input_size(vb),
 					   amvdec_input_capacity(vb),
@@ -146,12 +201,12 @@ static int codec_mpeg4_inspect_input(struct amvdec_session *sess, struct vb2_buf
 		return -ENOSPC;
 	/* This firmware has no source-change event; require negotiated geometry. */
 	ret = h263_translate(&mpeg4->h263, amvdec_input_data(vb),
-			     amvdec_input_size(vb), mpeg4->h263_output,
+			     amvdec_input_size(vb), mpeg4->translated_input,
 			     capacity - 512, sess->width, sess->height);
 	if (ret < 0)
 		return ret;
 	amvdec_set_par_from_ratio(sess, mpeg4->h263.header.pixel_ratio, 6);
-	memcpy(amvdec_input_data(vb), mpeg4->h263_output, ret);
+	memcpy(amvdec_input_data(vb), mpeg4->translated_input, ret);
 	amvdec_input_set_size(vb, ret);
 	return 0;
 }
@@ -190,9 +245,26 @@ static int codec_mpeg4_start(struct amvdec_session *sess)
 	mpeg4 = kzalloc(sizeof(*mpeg4), GFP_KERNEL);
 	if (!mpeg4)
 		return -ENOMEM;
-	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_H263) {
-		mpeg4->h263_output = kvmalloc(SZ_1M, GFP_KERNEL);
-		if (!mpeg4->h263_output) {
+	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_H263 ||
+	    sess->fmt_out->pixfmt == V4L2_PIX_FMT_DIV3) {
+		mpeg4->translated_capacity = SZ_1M;
+		if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_DIV3)
+			mpeg4->translated_capacity = min_t(u32, sess->src_buffer_size,
+					 sess->vififo_size - ESPARSER_INTERNAL_FIFO_SIZE);
+		mpeg4->translated_input = kvmalloc(mpeg4->translated_capacity, GFP_KERNEL);
+		if (!mpeg4->translated_input) {
+			ret = -ENOMEM;
+			goto free_mpeg4;
+		}
+	}
+	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_DIV3) {
+		u32 stride = (DIV_ROUND_UP(sess->width, 16) * 2 + 2);
+		u32 rows = (DIV_ROUND_UP(sess->height, 16) * 2 + 2);
+
+		mpeg4->divx3_coded_capacity = stride * rows;
+		mpeg4->divx3_coded = kvcalloc(mpeg4->divx3_coded_capacity,
+					    sizeof(*mpeg4->divx3_coded), GFP_KERNEL);
+		if (!mpeg4->divx3_coded) {
 			ret = -ENOMEM;
 			goto free_mpeg4;
 		}
@@ -228,7 +300,8 @@ static int codec_mpeg4_start(struct amvdec_session *sess)
 	return 0;
 
 free_mpeg4:
-	kvfree(mpeg4->h263_output);
+	kvfree(mpeg4->divx3_coded);
+	kvfree(mpeg4->translated_input);
 	kfree(mpeg4);
 
 	return ret;
@@ -269,6 +342,7 @@ static void codec_mpeg4_resume(struct amvdec_session *sess)
 		amvdec_write_dos(core, MREG_BUFFERIN, 0);
 		amvdec_write_dos(core, MREG_BUFFEROUT, 0);
 		mpeg4->divx3.sequence_sent = false;
+		mpeg4->prepared_vb = NULL;
 		amvdec_write_dos(core, MPSR, 1);
 	}
 }
@@ -342,7 +416,8 @@ static int codec_mpeg4_stop(struct amvdec_session *sess)
 		dma_free_coherent(core->dev, codec_mpeg4_workspace_size(core),
 				  mpeg4->workspace_vaddr,
 				  mpeg4->workspace_paddr);
-	kvfree(mpeg4->h263_output);
+	kvfree(mpeg4->divx3_coded);
+	kvfree(mpeg4->translated_input);
 
 	return 0;
 }
@@ -427,4 +502,5 @@ struct amvdec_codec_ops codec_mpeg4_ops = {
 	.drain = codec_mpeg4_drain,
 	.resume = codec_mpeg4_resume,
 	.inspect_input = codec_mpeg4_inspect_input,
+	.prepare_input_size = codec_mpeg4_prepare_input_size,
 };
