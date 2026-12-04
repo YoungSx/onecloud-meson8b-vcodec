@@ -76,6 +76,7 @@ static bool capture_export;
 static bool capture_orphan_check;
 static struct buffer retired_capture;
 static void *retired_contents[VIDEO_MAX_PLANES];
+static uint64_t retired_hashes[VIDEO_MAX_PLANES];
 static bool trace_v4l2;
 static struct buffer outbufs[N_OUT], capbufs[MAX_CAP];
 static int ncap;
@@ -477,21 +478,50 @@ static void capture_retired_release(void)
 		close(plane->dma_fd);
 		free(retired_contents[i]);
 		retired_contents[i] = NULL;
+		retired_hashes[i] = 0;
 	}
 	memset(&retired_capture, 0, sizeof(retired_capture));
+}
+
+static uint64_t capture_snapshot_hash(const void *data, size_t length)
+{
+	const unsigned char *bytes = data;
+	uint64_t hash = 0xcbf29ce484222325ULL;
+
+	for (size_t i = 0; i < length; i++)
+		hash = (hash ^ bytes[i]) * 0x100000001b3ULL;
+	return hash;
 }
 
 static void capture_retired_verify(void)
 {
 	for (int i = 0; i < retired_capture.nplanes; i++) {
 		struct plane *plane = &retired_capture.planes[i];
+		const unsigned char *actual = plane->start;
+		const unsigned char *expected = retired_contents[i];
+		size_t first = 0;
+		unsigned char got = 0, wanted = 0;
 		bool changed;
 
+		if (capture_snapshot_hash(expected, plane->length) != retired_hashes[i]) {
+			fprintf(stderr, "retained CAPTURE snapshot plane %d changed\n", i);
+			exit(1);
+		}
 		capture_sync(plane, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
 		changed = memcmp(plane->start, retired_contents[i], plane->length) != 0;
+		if (changed) {
+			while (first < plane->length && actual[first] == expected[first])
+				first++;
+			if (first < plane->length) {
+				got = actual[first];
+				wanted = expected[first];
+			}
+		}
 		capture_sync(plane, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
 		if (changed) {
-			fprintf(stderr, "orphaned CAPTURE plane %d was overwritten\n", i);
+			fprintf(stderr, "orphaned CAPTURE plane %d was overwritten at byte %zu "
+				"of %zu: expected %02x, got %02x\n", i, first,
+				plane->length, wanted, got);
 			exit(1);
 		}
 	}
@@ -518,6 +548,7 @@ static void capture_retire(void)
 		plane = &retired_capture.planes[i];
 		capture_sync(plane, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
 		memcpy(retired_contents[i], plane->start, plane->length);
+		retired_hashes[i] = capture_snapshot_hash(retired_contents[i], plane->length);
 		capture_sync(plane, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
 	}
 	memset(&capbufs[0], 0, sizeof(capbufs[0]));

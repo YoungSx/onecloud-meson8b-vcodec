@@ -85,6 +85,36 @@ python3 scripts/measure-pipeline.py --stage av-hls \
   --video-reference reference.mp4 --minimum-plane-psnr 30 --minimum-speed 1.3
 ```
 
+## 默认 NEON 的标准共享缓冲
+
+默认 `capture_ge2d=N` 的 CAPTURE 使用 `vb2-vmalloc`，支持将 MMAP 平面
+通过 `VIDIOC_EXPBUF` 导出。队列仅支持 MMAP 排队，不影响标准导出；该路径
+不要求 `capture_contiguous`。分散页导入编码器后，经 CPU 映射复制到 staging，
+保留解码转换和编码输入复制，可省去应用在两队列之间的像素搬运。
+
+未修改的 GStreamer 1.16.3 可直接连接两个标准元素。以下示例用于同尺寸
+BT.709 H.264 视频，元素名须与 `gst-inspect-1.0` 的探测结果一致：
+
+```sh
+gst-launch-1.0 -e filesrc location=input.mp4 ! qtdemux name=d \
+  d.video_0 ! h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! \
+  v4l2h264dec capture-io-mode=dmabuf output-io-mode=mmap ! \
+  video/x-raw,format=NV12,colorimetry=bt709 ! \
+  v4l2h264enc output-io-mode=dmabuf-import \
+  extra-controls=controls,video_bitrate=4000000 ! h264parse ! \
+  video/x-h264,stream-format=avc ! qtmux ! filesink location=shared.mp4 sync=false
+```
+
+直接 V4L2 客户端也可使用 `CAPTURE_EXPORT=1 ENCODE_DEVICE="$encoder"`，
+编码器归还输入后才重排对应 CAPTURE。缓冲导出不会使分散内存成为连续 DMA
+内存，必须保留编码器的复制回退。官方 FFmpeg 的现有 MMAP 命令不会自动采用
+此交接，独立视频链的通过范围与 OpenList 音视频/HLS 目标分别验收。
+有界重开检查中，H.264 两种取消顺序通过，HEVC OUTPUT 先停的重开在旧映射
+与快照比较时失败；尚未确定哪一侧变化。该失败限制共享路径的寿命验收，
+当前示例不作为生产推荐配置。同期默认 NEON 下捕获 `tailscaled` 一页缓存
+与 O_DIRECT 失配，恢复与根因继续由 #34 跟踪；详见
+[共享路径与异常记录](validation-records.md#12-04-默认-neon-共享路径与新异常)。
+
 ## GE2D 第一个验收边界
 
 [GE2D 驱动](../ge2d/meson8b-ge2d.c)独立使用标准 V4L2 M2M GREY、连续 NV12

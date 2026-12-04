@@ -42,6 +42,8 @@ int mock_munmap(void *address,size_t length){
  assert(false);return -1;
 }
 int mock_close(int file){assert(file>=17&&file<=20&&released[file-17]<2);released[file-17]++;return 0;}
+#undef close
+extern int close(int);
 int main(void){
  capture_orphan_check=true;ncap=2;
  for(unsigned i=0;i<4;i++){
@@ -56,9 +58,29 @@ int main(void){
  /* Reallocating and decoding into new CAPTURE memory preserves the old export. */
  memset(memory[2],0x45,64);memset(memory[3],0x67,64);
  capture_retired_verify();
+ int diagnostic[2];assert(!pipe(diagnostic));
  pid_t child=fork();assert(child>=0);
- if(!child){memory[1][63]^=1;capture_retired_verify();_exit(99);}
+ if(!child){
+  close(diagnostic[0]);assert(dup2(diagnostic[1],STDERR_FILENO)>=0);
+  memory[1][63]^=1;capture_retired_verify();_exit(99);
+ }
+ close(diagnostic[1]);char message[256]={0};
+ assert(read(diagnostic[0],message,sizeof(message)-1)>0);close(diagnostic[0]);
+ assert(strstr(message,"plane 1 was overwritten at byte 63 of 64: expected 02, got 03"));
  int status;assert(waitpid(child,&status,0)==child);
+ assert(WIFEXITED(status)&&WEXITSTATUS(status)==1);
+ /* Corrupting the saved reference must not blame the exported buffer. */
+ assert(!pipe(diagnostic));child=fork();assert(child>=0);
+ if(!child){
+  close(diagnostic[0]);assert(dup2(diagnostic[1],STDERR_FILENO)>=0);
+  ((unsigned char *)retired_contents[0])[63]^=1;
+  capture_retired_verify();_exit(99);
+ }
+ close(diagnostic[1]);memset(message,0,sizeof(message));
+ assert(read(diagnostic[0],message,sizeof(message)-1)>0);close(diagnostic[0]);
+ assert(strstr(message,"retained CAPTURE snapshot plane 0 changed"));
+ assert(!strstr(message,"was overwritten"));
+ assert(waitpid(child,&status,0)==child);
  assert(WIFEXITED(status)&&WEXITSTATUS(status)==1);
  capture_retired_verify();capture_retired_release();capture_retired_release();
  for(unsigned i=0;i<4;i++)assert(released[i]==2);
