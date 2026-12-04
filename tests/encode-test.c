@@ -6,7 +6,7 @@
  * same reference without a device, e.g. into an ffmpeg PSNR pipe.
  *
  * usage: encode-test [-p PATTERN] [-r FPS[/DIVISOR]] [-m 601|709] [-a FORMAT]
- *        [-c CONTROLS]... [-x CONTROLS]... [-d dumb|lima] [-g] [-e]
+ *        [-c CONTROLS]... [-x CONTROLS]... [-d dumb|lima] [-D dumb|lima] [-g] [-e]
  *        [-s FRAME] [-f FRAME]
  *        DEVICE STREAM REF WIDTH HEIGHT FRAMES FORMAT QUALITY JPEG|H264
  * CONTROLS is NAME=VALUE[,NAME=VALUE...][@FRAME], set in one VIDIOC_S_EXT_CTRLS
@@ -15,6 +15,7 @@
  * continues. -m picks the RGB conversion for RGB formats, -a sends FORMAT's
  * bytes under another fourcc and -d queues OUTPUT planes as DMA-BUFs from
  * meson-drm dumb buffers (contiguous) or lima GEM objects (scattered).
+ * -D uses a DMA-BUF for encoded CAPTURE and synchronizes each CPU read.
  * FORMAT NV12-1 uses one contiguous memory plane; NV12 uses two (NV12M).
  * -G GE2D_DEVICE produces NV12-1 directly into the encoder's dumb DMA-BUF.
  * -S WxH selects a larger GE2D source; REF then records that unscaled input.
@@ -448,23 +449,49 @@ static void ready(void)
 }
 /* -d: OUTPUT planes are DMA-BUFs from meson-drm dumb buffers or lima GEM */
 static const char *dmabuf;
+static const char *capture_dmabuf;
+static unsigned int capture_size;
+static unsigned char *capture_copy;
 static unsigned int memory(unsigned int type)
 {
-	return dmabuf && type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ? V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP;
+	return (V4L2_TYPE_IS_OUTPUT(type) ? dmabuf : capture_dmabuf) ?
+		V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP;
 }
 
-static void sync_plane(struct mapped *plane, uint64_t flags)
+static void sync_dmabuf(struct mapped *plane, uint64_t flags)
 {
 	struct dma_buf_sync sync = { .flags = flags };
 	int ret;
 
-	if (!dmabuf)
-		return;
 	do {
 		ret = ioctl(plane->fd, DMA_BUF_IOCTL_SYNC, &sync);
 	} while (ret < 0 && (errno == EINTR || errno == EAGAIN));
 	if (ret)
 		die("DMA_BUF_SYNC");
+}
+
+static void sync_plane(struct mapped *plane, uint64_t flags)
+{
+	if (dmabuf)
+		sync_dmabuf(plane, flags);
+}
+
+static void write_capture(FILE *stream, unsigned int bytes)
+{
+	const void *data = out.data;
+
+	if (capture_dmabuf) {
+		const volatile unsigned char *mapped = out.data;
+
+		sync_dmabuf(&out, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+		/* Byte reads avoid S805 misreads when libc copies a WC source unaligned. */
+		for (unsigned int i = 0; i < bytes; i++)
+			capture_copy[i] = mapped[i];
+		sync_dmabuf(&out, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+		data = capture_copy;
+	}
+	if (fwrite(data, 1, bytes, stream) != bytes)
+		die("stream write");
 }
 
 static int drm_open(const char *driver)
@@ -490,12 +517,13 @@ static int drm_open(const char *driver)
  * A CPU-mapped DMA-BUF of at least @size bytes: a meson-drm dumb buffer is
  * one contiguous CMA range, a lima GEM object is scattered shmem pages.
  */
-static void drm_buffer(int drm, struct mapped *plane, unsigned int size)
+static void drm_buffer(int drm, struct mapped *plane, unsigned int size,
+		       const char *exporter)
 {
 	struct drm_prime_handle prime = { .flags = DRM_CLOEXEC | DRM_RDWR };
 	uint64_t offset;
 
-	if (!strcmp(dmabuf, "lima")) {
+	if (!strcmp(exporter, "lima")) {
 		struct drm_lima_gem_create create = { .size = size };
 		struct drm_lima_gem_info info = { 0 };
 
@@ -535,13 +563,17 @@ static void setup(unsigned int type, struct mapped *planes, unsigned int n)
 
 	ctl(VIDIOC_REQBUFS, &r);
 	if (memory(type) == V4L2_MEMORY_DMABUF) {
-		int drm = drm_open(strcmp(dmabuf, "lima") ? "meson" : "lima");
+		const char *exporter = V4L2_TYPE_IS_OUTPUT(type) ? dmabuf : capture_dmabuf;
+		int drm = drm_open(strcmp(exporter, "lima") ? "meson" : "lima");
 
 		for (unsigned int i = 0; i < n; i++) {
-			drm_buffer(drm, &planes[i], pix.plane_fmt[i].sizeimage);
-			sync_plane(&planes[i], DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
-			memset(planes[i].data, 0, planes[i].size);
-			sync_plane(&planes[i], DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+			drm_buffer(drm, &planes[i], V4L2_TYPE_IS_OUTPUT(type) ?
+				   pix.plane_fmt[i].sizeimage : capture_size, exporter);
+			if (V4L2_TYPE_IS_OUTPUT(type)) {
+				sync_plane(&planes[i], DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
+				memset(planes[i].data, 0, planes[i].size);
+				sync_plane(&planes[i], DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
+			}
 		}
 		return;
 	}
@@ -563,7 +595,8 @@ static void queue(unsigned int type, unsigned int n, unsigned int frame)
 	for (unsigned int i = 0; i < n; i++) {
 		p[i].length = type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ? in[i].size : out.size;
 		if (type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) p[i].bytesused = pix.plane_fmt[i].sizeimage;
-		if (memory(type) == V4L2_MEMORY_DMABUF) p[i].m.fd = in[i].fd;
+		if (memory(type) == V4L2_MEMORY_DMABUF)
+			p[i].m.fd = V4L2_TYPE_IS_OUTPUT(type) ? in[i].fd : out.fd;
 	}
 	ctl(VIDIOC_QBUF, &b);
 }
@@ -744,7 +777,7 @@ int main(int argc, char **argv)
 	char *end;
 	int option, jpeg;
 
-	while ((option = getopt(argc, argv, "p:r:m:a:d:c:x:s:f:G:S:ge")) != -1) {
+	while ((option = getopt(argc, argv, "p:r:m:a:d:D:c:x:s:f:G:S:ge")) != -1) {
 		switch (option) {
 		case 'p':
 			for (pattern = 0; pattern < PATTERNS && strcmp(optarg, patterns[pattern]); pattern++)
@@ -766,6 +799,10 @@ int main(int argc, char **argv)
 		case 'd':
 			if (strcmp(optarg, "dumb") && strcmp(optarg, "lima")) usage(program);
 			dmabuf = optarg;
+			break;
+		case 'D':
+			if (strcmp(optarg, "dumb") && strcmp(optarg, "lima")) usage(program);
+			capture_dmabuf = optarg;
 			break;
 		case 'c': case 'x': add_control(optarg, option == 'x'); break;
 		case 'g': generate_only = 1; break;
@@ -849,6 +886,7 @@ int main(int argc, char **argv)
 	f.fmt.pix_mp.pixelformat = jpeg ? V4L2_PIX_FMT_JPEG : V4L2_PIX_FMT_H264;
 	ctl(VIDIOC_S_FMT, &f);
 	if (f.fmt.pix_mp.pixelformat != (jpeg ? V4L2_PIX_FMT_JPEG : V4L2_PIX_FMT_H264)) return 1;
+	capture_size = f.fmt.pix_mp.plane_fmt[0].sizeimage;
 	/* the coded format may veto the raw one (JPEG takes no RGB) */
 	struct v4l2_format o = { .type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE };
 	ctl(VIDIOC_G_FMT, &o);
@@ -877,6 +915,10 @@ int main(int argc, char **argv)
 	apply_controls(UINT_MAX);
 	setup(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, in, pix.num_planes);
 	setup(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, &out, 1);
+	if (capture_dmabuf) {
+		capture_copy = malloc(out.size);
+		if (!capture_copy) die("CAPTURE snapshot");
+	}
 	producer_setup();
 	if (ioctl(fd, VIDIOC_S_FMT, &f) != -1 || errno != EBUSY) { fprintf(stderr, "busy S_FMT failed\n"); return 1; }
 	struct v4l2_event_subscription sub = { .type = V4L2_EVENT_EOS }; ctl(VIDIOC_SUBSCRIBE_EVENT, &sub);
@@ -938,7 +980,7 @@ int main(int argc, char **argv)
 			fprintf(stderr, "invalid capture frame %u flags %#x size %u\n", frame, b.flags, p[0].bytesused);
 			return 1;
 		}
-		if (fwrite(out.data, 1, p[0].bytesused, stream) != p[0].bytesused) die("stream write");
+		write_capture(stream, p[0].bytesused);
 		fprintf(stderr, "frame %u bytes %u flags %#x latency_us %llu\n", frame, p[0].bytesused,
 			b.flags, (unsigned long long)latency);
 		dequeue(V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, pix.num_planes, p);
@@ -954,6 +996,7 @@ int main(int argc, char **argv)
 	type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE; ctl(VIDIOC_STREAMOFF, &type);
 	producer_cleanup();
 	close(fd);
+	free(capture_copy);
 	if (fclose(stream) || (ref && fclose(ref))) die("fclose");
 	fprintf(stderr, "PASS: %u frames, ownership, busy format, timestamps, EOS, loop_us %llu\n",
 		frames, (unsigned long long)elapsed);

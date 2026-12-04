@@ -7,6 +7,14 @@ changed.
 
 ## Unreleased
 
+## v0.6.31 — 2026-12-04
+
+- Synchronize encoded H.264/JPEG writes to imported CAPTURE DMA-BUFs, waiting
+  for existing readers and writers and propagating mapping/cache failures.
+- Keep failed H.264 output from advancing its reference and restart with an IDR.
+- Add independent encoded-CAPTURE import validation and bytewise reads of
+  write-combine mappings before file output on S805.
+
 ## v0.6.30 — 2026-12-04
 
 - Keep the HEVC workspace allocated until hardware isolation, memory power-off

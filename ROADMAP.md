@@ -75,7 +75,7 @@ ARM构建先行；此前临时测试后的原生产服务已手动恢复，syste
 | 优先级 | 工作与尚未完成的门槛 | Issue |
 | --- | --- | --- |
 | P0 | 第二次LAN/Tailnet同时失联的独立现场、机制与修复；不套用第一轮共享时钟解释（最新 WMV3 单缓冲复验后取消阶段未回传，SSH 不可达，用户重启后生产恢复已核对；drain 停机/忙超时与命令生命周期候选已通过主机及 WMV3/VC1 双顺序取消、重开和并发取消；历史整机失联因果仍待取证） | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4) |
-| P0 | containerd/FFmpeg/SFTP运行时异常及瞬时哈希差异取证；已抓到 `/usr/bin/python3.8` 2119 B 与 `v0.6.28` `capture_ge2d=1` 下 `/usr/bin/containerd` 7 页（11,839 B）8 字节倍滑移/`dockerd` 残留证据（`c1108e00.mmc` 与 `GE2D` 共享 `clk81` 期间高压重读丢字，停止服务并驱逐页缓存后无需重启恢复），待制定硬件并发安全策略 | [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
+| P0 | containerd/FFmpeg/SFTP运行时异常及瞬时哈希差异取证；已抓到 `/usr/bin/python3.8` 2119 B 与 `v0.6.28` `capture_ge2d=1` 下 `/usr/bin/containerd` 7 页（11,839 B）8 字节倍滑移/`dockerd` 残留证据（偏移滑动与相似字节尚不能确定 MMC、其他 DMA 或缓存机制；默认 NEON 后续也抓到 tailscaled 一页失配，定向缓存恢复成功），待制定硬件并发安全策略 | [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
 | P1 | 当前包冷启动、异常重启及实际v0.4.0整包降级；热升级和备份不能替代 | [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6) |
 
 素材、软件参考、真实函数回归、故障注入、sanitizers和交叉构建在工作机

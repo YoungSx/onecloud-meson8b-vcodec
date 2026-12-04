@@ -1499,10 +1499,9 @@ static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
 	if (ret)
 		return ret;
 
-	if (hdr)
-		memcpy(vb2_plane_vaddr(dst, 0), ctx->sps_pps, hdr);
-	memcpy(vb2_plane_vaddr(dst, 0) + hdr, venc_stream_vaddr(ctx), size);
-	vb2_set_plane_payload(dst, 0, hdr + size);
+	ret = venc_capture_write(dst, ctx->sps_pps, hdr, venc_stream_vaddr(ctx), size);
+	if (ret)
+		return venc_account_picture(ctx, idr, 0, ret);
 	venc_frame_done(ctx, idr);
 	return 0;
 }
@@ -1553,9 +1552,7 @@ static int venc_encode_jpeg(struct venc_ctx *ctx, struct vb2_buffer *src,
 			size, ptr);
 		return -EIO;
 	}
-	memcpy(vb2_plane_vaddr(dst, 0), stream, size);
-	vb2_set_plane_payload(dst, 0, size);
-	return 0;
+	return venc_capture_write(dst, NULL, 0, stream, size);
 }
 
 /* ---------------------------------------------------------------------

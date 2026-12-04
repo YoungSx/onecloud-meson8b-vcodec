@@ -115,6 +115,27 @@ gst-launch-1.0 -e filesrc location=input.mp4 ! qtdemux name=d \
 与 O_DIRECT 失配，恢复与根因继续由 #34 跟踪；详见
 [共享路径与异常记录](validation-records.md#12-04-默认-neon-共享路径与新异常)。
 
+## 编码结果的 DMA-BUF 同步
+
+编码 CAPTURE 的 MMAP 与 DMA-BUF 都由 CPU 写入编码结果。导入目标写入前
+等待已有读者/写者 fence，然后成对执行 `begin_cpu_access` 和
+`end_cpu_access`，成功后才设置 payload。超时、映射或同步失败返回
+ERROR/零 payload；H.264 不提交失败图像的参考，并从下一幅 IDR 恢复。
+没有新增 completion fence，应用仍通过 QBUF/DQBUF 交接目标所有权。
+
+验证客户端 `encode-test -D dumb|lima` 使用独立 CAPTURE 导入，`-d` 仍选择
+原始 OUTPUT 的导出器。客户端在 CPU 读同步区间内按字节复制到普通内存，
+随后写文件：实机上，libc 从 write-combine 映射向特定未对齐目的地址复制时
+会产生错误字节，普通内存对照无此误差。该验证读取不作为少拷贝性能路径。
+
+```sh
+./encode-test -D lima -p motion -s 2 \
+  -c bitrate=0,rc=0,i-qp=27,p-qp=27,gop=6 \
+  "$encoder" captured.h264 /dev/null 320 240 6 NV12 26 H264
+```
+
+通过范围及失败原件见[编码结果同步验收](validation-records.md#12-04-编码-capture-导入同步与读取)。
+
 ## GE2D 第一个验收边界
 
 [GE2D 驱动](../ge2d/meson8b-ge2d.c)独立使用标准 V4L2 M2M GREY、连续 NV12

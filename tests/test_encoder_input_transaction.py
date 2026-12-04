@@ -63,7 +63,7 @@ struct venc_ctx {struct venc_core *core;const struct venc_format *src;u32 src_fo
  bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps;struct {u32 bitstream_start;} mem;};
 struct vb2_buffer {unsigned num_planes;u8 *data[3];u32 size[3],payload[3];bool imported;};
 static unsigned waits,begins,ends,kicks,barriers,active,staging_requests,accounts,resets;
-static int wait_error,begin_fail=-1,end_fail=-1,staging_error;static bool direct;
+static int wait_error,begin_fail=-1,end_fail=-1,staging_error,publish_error;static bool direct;
 static u32 retry_size;
 static bool retry_error;
 static dma_addr_t imported_address=0x200000;
@@ -82,8 +82,10 @@ static dma_addr_t venc_input_dma(struct vb2_buffer *b,unsigned i){
 }
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,unsigned i){return b->payload[i];}
 static u32 vb2_plane_size(struct vb2_buffer *b,unsigned i){return b->size[i];}
-static void *vb2_plane_vaddr(struct vb2_buffer *b,unsigned i){return b->data[i];}
-static void vb2_set_plane_payload(struct vb2_buffer *b,unsigned i,u32 n){b->payload[i]=n;}
+static int venc_capture_write(struct vb2_buffer *b,const void *hdr,u32 hn,const void *stream,u32 sn){
+ assert(!active);if(publish_error)return publish_error;
+ assert(hn+sn<=b->size[0]);if(hn)memcpy(b->data[0],hdr,hn);memcpy(b->data[0]+hn,stream,sn);b->payload[0]=hn+sn;return 0;
+}
 static ktime_t ktime_get(void){return 10;}
 static ktime_t ktime_sub(ktime_t a,ktime_t b){return a-b;}
 static u64 ktime_to_ns(ktime_t t){return t;}
@@ -121,7 +123,7 @@ static int venc_account_picture(struct venc_ctx *c,bool idr,u32 bytes,int ret){
 }
 static void reset(void){
  waits=begins=ends=kicks=barriers=active=staging_requests=accounts=resets=0;
- wait_error=staging_error=0;begin_fail=end_fail=-1;direct=false;retry_size=0;retry_error=false;
+ wait_error=staging_error=publish_error=0;begin_fail=end_fail=-1;direct=false;retry_size=0;retry_error=false;
 }
 int main(void){
  u8 y[2048],u[1024],v[1024],staging[2048],bitstream[1024],output[2048];
@@ -147,6 +149,9 @@ int main(void){
   }
   reset();core=(struct venc_core){0};assert(!(jpeg?venc_encode_jpeg(&c,&src,&dst):venc_encode_frame(&c,&src,&dst,true)));
   assert(waits==1&&begins==planes&&ends==planes&&kicks==1&&core.copied_frames==1&&!active);
+  reset();core=(struct venc_core){0};c.frame_number=7;dst.payload[0]=0;publish_error=-EIO;
+  assert((jpeg?venc_encode_jpeg(&c,&src,&dst):venc_encode_frame(&c,&src,&dst,true))==-EIO);
+  assert(c.frame_number==7&&!dst.payload[0]);c.frame_number=0;
   if(layout<2){
    reset();core=(struct venc_core){0};direct=true;
    assert(!(jpeg?venc_encode_jpeg(&c,&src,&dst):venc_encode_frame(&c,&src,&dst,false)));

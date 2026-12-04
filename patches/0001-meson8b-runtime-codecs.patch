@@ -21448,9 +21448,58 @@
 +# SPDX-License-Identifier: GPL-2.0
 +# Makefile for the Amlogic meson8b HCODEC H.264 encoder driver
 +
-+meson-venc-objs := venc.o jpeg.o input.o
++meson-venc-objs := venc.o jpeg.o input.o capture.o
 +
 +obj-m += meson-venc.o
+--- /dev/null
++++ b/drivers/media/platform/meson/meson8b-vcodec/venc/capture.c
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: GPL-2.0+
++/* Encoded CAPTURE is CPU-written, including imported DMA-BUF destinations. */
++#include <linux/dma-buf.h>
++#include <linux/dma-resv.h>
++#include <linux/jiffies.h>
++
++#include "venc.h"
++
++int venc_capture_write(struct vb2_buffer *vb, const void *header, u32 header_size,
++		       const void *stream, u32 stream_size)
++{
++	struct dma_buf *dbuf;
++	void *destination;
++	int ret;
++
++	if (vb->num_planes != 1 || header_size > vb2_plane_size(vb, 0) ||
++	    stream_size > vb2_plane_size(vb, 0) - header_size)
++		return -EINVAL;
++	dbuf = vb->memory == V4L2_MEMORY_DMABUF ? vb->planes[0].dbuf : NULL;
++	if (dbuf) {
++		long waited = dma_resv_wait_timeout(dbuf->resv, true, true,
++						   msecs_to_jiffies(1000));
++
++		if (waited <= 0)
++			return waited ? waited : -ETIMEDOUT;
++		ret = dma_buf_begin_cpu_access(dbuf, DMA_TO_DEVICE);
++		if (ret)
++			return ret;
++	}
++	destination = vb2_plane_vaddr(vb, 0);
++	ret = destination ? 0 : -EFAULT;
++	if (!ret) {
++		if (header_size)
++			memcpy(destination, header, header_size);
++		memcpy(destination + header_size, stream, stream_size);
++	}
++	if (dbuf) {
++		int end_ret = dma_buf_end_cpu_access(dbuf, DMA_TO_DEVICE);
++
++		if (!ret)
++			ret = end_ret;
++	}
++	if (!ret)
++		vb2_set_plane_payload(vb, 0, header_size + stream_size);
++	return ret;
++}
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/h264-sps.h
 @@ -0,0 +1,205 @@
@@ -22682,7 +22731,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,2661 @@
+@@ -0,0 +1,2658 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -24184,10 +24233,9 @@
 +	if (ret)
 +		return ret;
 +
-+	if (hdr)
-+		memcpy(vb2_plane_vaddr(dst, 0), ctx->sps_pps, hdr);
-+	memcpy(vb2_plane_vaddr(dst, 0) + hdr, venc_stream_vaddr(ctx), size);
-+	vb2_set_plane_payload(dst, 0, hdr + size);
++	ret = venc_capture_write(dst, ctx->sps_pps, hdr, venc_stream_vaddr(ctx), size);
++	if (ret)
++		return venc_account_picture(ctx, idr, 0, ret);
 +	venc_frame_done(ctx, idr);
 +	return 0;
 +}
@@ -24238,9 +24286,7 @@
 +			size, ptr);
 +		return -EIO;
 +	}
-+	memcpy(vb2_plane_vaddr(dst, 0), stream, size);
-+	vb2_set_plane_payload(dst, 0, size);
-+	return 0;
++	return venc_capture_write(dst, NULL, 0, stream, size);
 +}
 +
 +/* ---------------------------------------------------------------------
@@ -25346,7 +25392,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.h
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,204 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Amlogic Meson8b (S805) HCODEC H.264 hardware encoder,
@@ -25523,6 +25569,8 @@
 +dma_addr_t venc_input_dma(struct vb2_buffer *vb, unsigned int plane);
 +void *venc_input_begin_cpu(struct vb2_buffer *vb, unsigned int plane);
 +int venc_input_end_cpu(struct vb2_buffer *vb, unsigned int plane);
++int venc_capture_write(struct vb2_buffer *vb, const void *header, u32 header_size,
++		       const void *stream, u32 stream_size);
 +
 +static inline u32 venc_read(struct venc_core *core, u32 reg)
 +{

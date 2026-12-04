@@ -55,10 +55,55 @@ class ClientReferenceTests(unittest.TestCase):
         self.assertNotEqual(scene[29 * frame:30 * frame], scene[30 * frame:31 * frame])
 
     def test_rejects_bad_controls_and_patterns(self):
-        for arguments in (['-p', 'bogus'], ['-c', 'gop'], ['-c', 'gop=1@'], ['-c', 'nosuch=1']):
+        for arguments in (['-p', 'bogus'], ['-c', 'gop'], ['-c', 'gop=1@'],
+                          ['-c', 'nosuch=1'], ['-D', 'bogus']):
             result = subprocess.run([str(self.client), *arguments, '-g', '-', '-', '-', '32', '32',
                                      '1', 'NV12', '90', 'H264'], capture_output=True)
             self.assertEqual(result.returncode, 2, arguments)
+
+    def test_capture_import_uses_destination_fd_and_memory_independently(self):
+        code = r'''
+#define ioctl mock_ioctl
+#define main diagnostic_main
+#include "encode-test.c"
+#undef main
+#include <assert.h>
+#include <stdarg.h>
+static unsigned queued,expected_type,expected_memory;
+int mock_ioctl(int file,unsigned long request,...){
+ va_list ap;va_start(ap,request);struct v4l2_buffer *b=va_arg(ap,void *);va_end(ap);
+ assert(file==33&&request==VIDIOC_QBUF&&b->type==expected_type&&b->memory==expected_memory);
+ if(b->type==V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE){
+  assert(b->length==1&&b->m.planes[0].length==1048576);
+  assert(!b->m.planes[0].bytesused);
+  if(expected_memory==V4L2_MEMORY_DMABUF)assert(b->m.planes[0].m.fd==18);
+ }else{
+  assert(b->length==2&&b->m.planes[0].bytesused==2048&&b->m.planes[1].bytesused==1024);
+  if(expected_memory==V4L2_MEMORY_DMABUF){assert(b->m.planes[0].m.fd==16&&b->m.planes[1].m.fd==17);}
+ }
+ queued++;return 0;
+}
+int main(void){
+ fd=33;in[0]=(struct mapped){.size=2048,.fd=16};in[1]=(struct mapped){.size=1024,.fd=17};
+ out=(struct mapped){.size=1048576,.fd=18};pix.plane_fmt[0].sizeimage=2048;pix.plane_fmt[1].sizeimage=1024;
+ for(unsigned input=0;input<2;input++)for(unsigned capture=0;capture<2;capture++){
+  dmabuf=input?"dumb":NULL;capture_dmabuf=capture?"lima":NULL;
+  expected_type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;expected_memory=input?V4L2_MEMORY_DMABUF:V4L2_MEMORY_MMAP;
+  queue(expected_type,2,7);
+  expected_type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;expected_memory=capture?V4L2_MEMORY_DMABUF:V4L2_MEMORY_MMAP;
+  queue(expected_type,1,7);
+ }
+ assert(queued==8);return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'check.c').write_text(code)
+            subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                            '-I', str(ROOT / 'tests'), str(root / 'check.c'),
+                            '-o', str(root / 'check')], check=True)
+            subprocess.run([str(root / 'check')], check=True)
 
     def test_dma_buf_cpu_sync_retries_only_interruptions(self):
         code = r'''
@@ -99,6 +144,47 @@ int main(void){
                             '-I', str(ROOT / 'tests'), str(root / 'test.c'),
                             '-o', str(root / 'test')], check=True)
             subprocess.run([str(root / 'test')], check=True)
+
+    def test_imported_capture_snapshot_stays_in_cpu_sync_window(self):
+        code = r'''
+#define ioctl sync_ioctl
+#define fwrite mock_fwrite
+#define main diagnostic_main
+#include "encode-test.c"
+#undef main
+#include <assert.h>
+#include <stdarg.h>
+static unsigned syncs,writes;static unsigned char pixels[97],snapshot[97];
+int sync_ioctl(int file,unsigned long request,...){
+ va_list ap;va_start(ap,request);struct dma_buf_sync *s=va_arg(ap,void *);va_end(ap);
+ assert(file==17&&request==DMA_BUF_IOCTL_SYNC);
+ assert(s->flags==(DMA_BUF_SYNC_READ|(syncs==0?DMA_BUF_SYNC_START:DMA_BUF_SYNC_END)));
+ if(syncs==1)assert(!memcmp(pixels,snapshot,97));
+ syncs++;return 0;
+}
+size_t mock_fwrite(const void *p,size_t size,size_t count,FILE *f){
+ (void)f;assert(size==1&&count==97&&!memcmp(p,pixels,97));
+ if(capture_dmabuf){assert(syncs==2&&p==snapshot);}else assert(!syncs&&p==pixels);
+ writes++;return count;
+}
+int main(void){
+ for(unsigned i=0;i<97;i++)pixels[i]=(37*i+19)&255;
+ out=(struct mapped){.data=pixels,.size=97,.fd=17};capture_copy=snapshot;
+ FILE *stream=tmpfile();assert(stream);
+ write_capture(stream,97);assert(writes==1&&!syncs);
+ capture_dmabuf="dumb";write_capture(stream,97);assert(writes==2&&syncs==2);
+ fclose(stream);
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'check.c').write_text(code)
+            subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                            '-I', str(ROOT / 'tests'), str(root / 'check.c'),
+                            '-o', str(root / 'check')], check=True)
+            subprocess.run([str(root / 'check')], check=True)
 
     def test_single_memory_plane_nv12_matches_multiplanar_pixels(self):
         code = r'''
