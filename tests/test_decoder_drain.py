@@ -129,22 +129,32 @@ int main(void) {
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stddef.h>
 #define WRITE_ONCE(x,v) ((x)=(v))
 typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;
 struct codec_mpeg12 {u16 last_temporal_reference,last_reference_temporal;u32 input_end;};
 struct amvdec_session {void *priv;};
 struct vb2_buffer {const u8 *data;u32 size;};
+enum amvdec_timestamp_kind {AMVDEC_TS_UNSPECIFIED,AMVDEC_TS_REFERENCE,AMVDEC_TS_B_PICTURE};
+struct amvdec_vb2_buffer {struct vb2_buffer vb;enum amvdec_timestamp_kind timestamp_kind;};
+#define to_vb2_v4l2_buffer(b) (b)
+#define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 static const u8 *amvdec_input_data(struct vb2_buffer *b){return b->data;}
 static u32 amvdec_input_size(struct vb2_buffer *b){return b->size;}
 """ + source[start:end] + r"""
 int main(void) {
     struct codec_mpeg12 state={0};struct amvdec_session s={.priv=&state};
     u8 packet[]={0,0,1,0xb3,0,0,1,0,0,0};
-    struct vb2_buffer b={.data=packet,.size=sizeof(packet)};
+    struct amvdec_vb2_buffer buffer={.vb={.data=packet,.size=sizeof(packet)}};
+#define b buffer.vb
     for(unsigned int temporal=0;temporal<1024;temporal++) {
         packet[8]=temporal>>2;packet[9]=(temporal&3)<<6|24;
         assert(codec_mpeg12_inspect_input(&s,&b,0)==0);
-        assert(state.last_temporal_reference==temporal);
+        assert(state.last_temporal_reference==temporal && buffer.timestamp_kind==AMVDEC_TS_B_PICTURE);
+    }
+    for(unsigned int type=1;type<=2;type++) {
+        packet[9]=type<<3;
+        assert(codec_mpeg12_inspect_input(&s,&b,0)==0 && buffer.timestamp_kind==AMVDEC_TS_REFERENCE);
     }
     for(b.size=0;b.size<sizeof(packet);b.size++) {
         state.last_temporal_reference=7;

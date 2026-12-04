@@ -261,6 +261,11 @@ int main(void){struct amvdec_session s={0};struct amvdec_picture p={0};
  assert(amvdec_take_typed_ts(&s,150,&p,AMVDEC_TS_B_PICTURE)&&p.timestamp==120000);
  assert(amvdec_take_typed_ts(&s,300,&p,AMVDEC_TS_REFERENCE)&&p.timestamp==160000);
  assert(!amvdec_take_typed_ts(&s,(u32)-1,&p,AMVDEC_TS_REFERENCE)&&!s.ts_spinlock);
+ /* MPEG-2 B prefetch just before its AU must not steal the retained P's PTS. */
+ add(&s,800,4720001);entry(s.timestamps.prev,struct amvdec_timestamp,list)->kind=AMVDEC_TS_REFERENCE;
+ add(&s,900,4680001);entry(s.timestamps.prev,struct amvdec_timestamp,list)->kind=AMVDEC_TS_B_PICTURE;
+ assert(amvdec_take_typed_ts(&s,895,&p,AMVDEC_TS_B_PICTURE)&&p.timestamp==4680001);
+ assert(amvdec_take_typed_ts(&s,805,&p,AMVDEC_TS_REFERENCE)&&p.timestamp==4720001);
  return 0;}
 '''
         run_c(code)

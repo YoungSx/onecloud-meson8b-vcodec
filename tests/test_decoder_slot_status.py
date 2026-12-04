@@ -50,7 +50,20 @@ static void amvdec_dst_buf_done_idx(struct amvdec_session *s,u32 i,u32 offset,u3
                 if codec in ("mpeg4", "vc1"):
                     code += "static void amvdec_set_par_from_ratio(struct amvdec_session *s,u32 ratio,u32 count){(void)s;(void)ratio;(void)count;}\n"
                 if codec == "mpeg12":
-                    code += "\nstruct codec_mpeg12 {bool draining;u32 input_end;};\n#define READ_ONCE(x) (x)\nstatic void codec_mpeg12_update_dar(struct amvdec_session *s){(void)s;}\n"
+                    header = (ROOT / "vdec/vdec.h").read_text()
+                    kinds = header.index("enum amvdec_timestamp_kind {")
+                    code += header[kinds:header.index("};", kinds) + 3]
+                    code += r"""
+struct codec_mpeg12 {bool draining;u32 input_end;};
+#define READ_ONCE(x) (x)
+static enum amvdec_timestamp_kind frame_kind;
+static bool amvdec_has_pool(struct amvdec_session *s) {(void)s;return true;}
+static void amvdec_pool_picture_done_typed(struct amvdec_session *s,u32 i,u32 offset,
+                                          u32 field,enum amvdec_timestamp_kind kind) {
+    frame_kind=kind;amvdec_dst_buf_done_idx(s,i,offset,field);
+}
+static void codec_mpeg12_update_dar(struct amvdec_session *s){(void)s;}
+"""
                 if codec == "mpeg4":
                     header = (ROOT / "vdec/vdec.h").read_text()
                     kinds = header.index("enum amvdec_timestamp_kind {")
@@ -113,6 +126,10 @@ int main(void){struct amvdec_core core={0};struct format fmt={2};struct amvdec_s
                     code = code.replace(' registers[MREG_FRAME_OFFSET/4]=0x123456;',
                                         ' struct codec_mpeg12 state={0};s.priv=&state;\n registers[MREG_FRAME_OFFSET/4]=0x123456;')
                     code = code.replace(' return 0;}', r"""
+ registers[MREG_PIC_INFO/4]=2u<<16;registers[MREG_BUFFEROUT/4]=1;
+ codec_mpeg12_threaded_isr(&s);assert(frame_kind==AMVDEC_TS_B_PICTURE);
+ registers[MREG_PIC_INFO/4]=1u<<16;registers[MREG_BUFFEROUT/4]=1;
+ codec_mpeg12_threaded_isr(&s);assert(frame_kind==AMVDEC_TS_REFERENCE);
  state.draining=true;state.input_end=0x123457;
  registers[MREG_BUFFEROUT/4]=1;int old=delivered;
  codec_mpeg12_threaded_isr(&s);assert(delivered==old+1);

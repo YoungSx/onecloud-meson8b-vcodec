@@ -71,15 +71,24 @@ static int codec_mpeg12_inspect_input(struct amvdec_session *sess,
 				    struct vb2_buffer *vb, u32 offset)
 {
 	struct codec_mpeg12 *mpeg12 = sess->priv;
+	struct amvdec_vb2_buffer *buf =
+		container_of(to_vb2_v4l2_buffer(vb), struct amvdec_vb2_buffer, vb);
 	const u8 *data = amvdec_input_data(vb);
 	u32 length = amvdec_input_size(vb);
 	u32 i;
 
 	WRITE_ONCE(mpeg12->input_end, offset + length);
+	buf->timestamp_kind = AMVDEC_TS_UNSPECIFIED;
 	if (length && !data)
 		return -EINVAL;
 	for (i = 0; i + 5 < length; i++)
 		if (!data[i] && !data[i + 1] && data[i + 2] == 1 && !data[i + 3]) {
+			u32 type = (data[i + 5] >> 3) & 7;
+
+			if (type == 3)
+				buf->timestamp_kind = AMVDEC_TS_B_PICTURE;
+			else if (type == 1 || type == 2)
+				buf->timestamp_kind = AMVDEC_TS_REFERENCE;
 			mpeg12->last_temporal_reference = (data[i + 4] << 2) | (data[i + 5] >> 6);
 			if (((data[i + 5] >> 3) & 7) != 3)
 				mpeg12->last_reference_temporal = mpeg12->last_temporal_reference;
@@ -364,7 +373,12 @@ static irqreturn_t codec_mpeg12_threaded_isr(struct amvdec_session *sess)
 	    (s32)(offset - READ_ONCE(mpeg12->input_end)) >= 0)
 		goto end;
 
-	amvdec_dst_buf_done_idx(sess, buffer_index, offset, field);
+	/* A prefetched B offset may precede its packet; keep reference PTS separate. */
+	if (amvdec_has_pool(sess))
+		amvdec_pool_picture_done_typed(sess, buffer_index, offset, field,
+			((pic_info >> 16) & 3) == 2 ? AMVDEC_TS_B_PICTURE : AMVDEC_TS_REFERENCE);
+	else
+		amvdec_dst_buf_done_idx(sess, buffer_index, offset, field);
 
 end:
 	amvdec_write_dos(core, MREG_BUFFEROUT, 0);
