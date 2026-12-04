@@ -575,7 +575,7 @@ encoder copied/copy_ns=0。正式NEON继续使用原模块，可选GE2D修复单
 `5.15.79-meson` 上默认 NEON `1080p` 的 CPU/总线与调度瓶颈：
 
 - **平台物理与调度证据**：
-  - `/proc/zoneinfo` 显示CMA 页位于 `ZONE_HIGHMEM`（`Normal`
+  - `/proc/zoneinfo` 显示 CMA 页位于 `ZONE_HIGHMEM`（`Normal`
     `nr_free_cma=0`）。因此每帧 `1080p`（`765` 页）的 `dma_sync_single_for_cpu`
     在 `arch/arm/mm/dma-mapping.c` 逐页循环执行 `kmap_atomic`/`kunmap_atomic` 与
     PL310 `outer_inv_range`（每帧约 `97,920` 次 L2 MMIO 缓存行操作）。
@@ -607,3 +607,9 @@ encoder copied/copy_ns=0。正式NEON继续使用原模块，可选GE2D修复单
     `9.35 ms` 拉高至 `17.77 ms`、`enc_copy` 拉高至 `5.74 ms`，显示并发时转换与复制成本显著上升。约 `49 MiB/帧` 和 `1.1–1.2 GB/s`
     为访问量估计，尚缺内存控制器计数验证。当前候选未达到 `1.3×`，继续由 #7
     测量完整应用路径的复制、调度与内存开销。
+
+v0.6.29 已发布上述增量并完成热部署。补充矩阵的 84 幅 H.264/HEVC
+可见 Y/U/V 与软解逐字节一致，覆盖两种取消顺序、同 fd 重开与 B 帧
+源尺寸切换。安装后 DivX/MPEG 194/194、原版 FFmpeg H.264 硬解和转码
+各 50/50，以及直接 H.264/JPEG 编码通过。阶段计时保留各次负载边界，
+完整 60 秒应用的 1.3× 目标继续由 #7 验收。
