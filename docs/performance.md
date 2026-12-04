@@ -313,6 +313,14 @@ CAPTURE 仍以 MMAP 类型排队。编码器归还输入后才重新排队对应
 不足以继续填满编码队列时立即回收一组。已有 [S805 短片矩阵](validation-records.md#11-29-expbuf-共享转码旧格式与码控复验)，
 相同条件下的长片、动态尺寸切换、CMA 峰值和端到端性能仍待验证。
 
+导出缓冲寿命检查使用 `CAPTURE_ORPHAN_CHECK=1 CAPTURE_EXPORT=1`。
+客户端在停流后保留旧 CAPTURE 的映射、导出 fd 和内容快照，随后执行
+`REQBUFS(0)`、重新分配和解码。下一次更换缓冲或最终 EOS 时检查旧内容，
+包含行尾和分配尾部。输入须有源尺寸切换，或同时指定
+`STREAMOFF_AFTER=3 RESTART_AFTER_STREAMOFF=1`。
+该诊断会额外保留一幅 CAPTURE 并进行 CPU 比对，测吞吐时关闭它。
+实机范围见[标准链与导出寿命](validation-records.md#12-04-标准-gstreamer-与导出缓冲寿命)。
+
 v0.6.2 验证客户端新增 `OUTPUT_BUFFERS=1..4`，默认为 4。短队列试验时，
 设 `OUTPUT_BUFFERS=2 CAPTURE_BUFFERS=1 ENCODE_BUFFERS=1`，并将
 `CAPTURE_SIZE` 设为 `640x360`。两个压缩 OUTPUT 缓冲比四个少请求

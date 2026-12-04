@@ -7,6 +7,16 @@ changed.
 
 ## Unreleased
 
+## v0.6.28 — 2026-12-04
+
+- Add an opt-in CAPTURE orphan check to the direct decoder client. It retains
+  exported buffers across queue reallocation and detects writes into old frames
+  after a source change or a restart on the same file descriptor.
+- Cover snapshot allocation failure and keep each retained mapping and file
+  descriptor under one owner during cleanup.
+- Record standard GStreamer DMA-BUF transcode and exported-buffer lifetime
+  acceptance using the v0.6.27 modules.
+
 ## v0.6.27 — 2026-12-04
 
 - Match MPEG-1/2 B-picture and reference timestamps separately when prefetch

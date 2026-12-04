@@ -22,8 +22,8 @@ WanOS，无备用板/串口。新增硬件路径先完成工作机实现和边�
    网心云 V2.5.1 恢复包的 boot 分区已核验，编译配置和微码对照见
    [恢复包内核记录](validation-records.md#网心云-v251-恢复包内核)。
 
-完整issue与当前状态索引见[路线图](../ROADMAP.md)。tiles和H.263的基础内容
-通过不代表其原issue全部组合验收已完成，当前分别保留[#15](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/15)、
+完整issue与当前状态索引见[路线图](../ROADMAP.md)。tiles和H.263已完成各自
+组合验收并关闭[#15](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/15)、
 [#16](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/16)；三项具体P0修复批次
 [#23](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/23)已完成关闭，历史故障仍独立开放。
 P0保留故障严重度并继续取证，不要求先关闭所有历史根因才进行主机代码/

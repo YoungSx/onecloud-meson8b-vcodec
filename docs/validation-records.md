@@ -4800,3 +4800,51 @@ demuxer 标记 `AVFMT_NOTIMESTAMPS`，CLI 在送入解码器前清除 PTS/DTS，
 三个已加载模块与发行包 build ID 一致，默认 NEON 下帧池归零，五项 HTTP
 检查正常，启动标识未变。启动文件和系统 FFmpeg 校验通过，旧包保留，
 正式切换的回退计时器已撤销。原始输出和审核记录经校验后在工作区外归档。
+
+## 12-04 标准 GStreamer 与导出缓冲寿命
+
+OneCloud S805 / Linux 5.15.79-meson、64 MiB CMA，在 v0.6.27 正式模块上
+临时启用 `capture_ge2d=1 capture_contiguous=1`。模块身份与发行包一致，
+结束后恢复默认 NEON、帧池归零，五项 HTTP 检查及启动标识通过。
+
+原版 GStreamer 1.16.3 的 `v4l2h264dec` → `v4l2convert` → `v4l2h264enc`
+以 DMA-BUF 交接，1080p 源缩小到 640×360、1280×720 各交付 12/12。
+全部 Y/U/V 与工作机 bilinear 软解参考比较，最低逐帧 PSNR 分别为
+39.74/39.46/35.12 和 39.89/42.05/41.05 dB。两组 decoder GE2D 直写
+均为 12，CAPTURE 中转复制无增量。1280×720 编码器直接读入 12 次，
+640×360 的单平面 NV12 因不满宏块行而回退复制 12 次。
+GStreamer 输入和输出 caps 明确声明 BT.709，首次缺少输出色彩声明的
+试验在协商阶段被拒绝，原始失败日志同样保留。
+
+直接客户端新增 `CAPTURE_ORPHAN_CHECK=1`。它保留旧 CAPTURE 的导出 fd、
+映射及全平面快照，跨过 `REQBUFS(0)` 和新队列的解码，再核对内容。
+最终 ARM 客户端 SHA-256 为
+`f4a1cb5cd308461dcb577e7ea2eabb9cba3862089d75776b889f096238319c8e`。
+两种 STREAMOFF 顺序均在第 3 幅取消并在同一 fd 重播 12 幅，两组各
+15/15 的编码内容及 PTS 通过，最低逐帧 Y/U/V PSNR 为
+40.12/42.71/41.89 dB。另以三参考帧、含 B 帧的 320×240→640×368
+源切换、固定 160×120 CAPTURE 交付 24/24，旧段 LAST 和最终 EOS
+通过。原始输出最低 Y/U/V PSNR 为 32.33/36.34/32.47 dB，编码输出为
+32.41/34.70/31.63 dB。各轮结束后 DMA-BUF 对象数为零。
+
+主机回归注入旧导出平面末字节被覆盖，确认检查失败；第二平面快照分配
+失败时，已转移的映射和 fd 仅释放一次。短流结果覆盖导出寿命和标准
+视频链，完整应用性能、持续 CMA 余量与真实 DMA 停滞恢复仍待完成。
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
+
+## 12-04 v0.6.27 OpenList 完整基线
+
+在役 v0.6.27 默认 NEON，OpenList 中使用官方原版 FFmpeg 8.1.3。
+沿用 12-01 的 60 秒 H.264/AAC 输入与应用参数，输入 SHA-256 为
+`043f505ef7ef3d03a57707d410c5be664ceb5418e8c86a03a8f76dcb3c2e2503`。
+独立软解通过 1800/1800 幅和 30 个 HLS 分段，最低逐帧 Y/U/V PSNR
+为 35.11/43.01/36.92 dB。音视频起尾偏差为 21.33/10.67 ms，固定
+997 Hz 音轨的 598 个 100 ms 窗口通过，输出最低信噪比为 32.94 dB。
+
+完整命令墙钟 69.44 秒，0.864×，未达到 1.3×。驱动转换累计 31.02 秒，
+编码输入复制 1800 次、累计 9.92 秒，最低采样 CmaFree 为 0 KiB。
+试验前后一分钟负载分别为 1.08/3.36，服务与启动标识一致。
+该结果作为当前版本基线，跨版本负载和应用镜像不同，未用于量化提速。
+原始 HLS、命令、计数和验证结果经校验后在工作区外归档。
+[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)

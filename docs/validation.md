@@ -1,11 +1,11 @@
 # 当前能力与验证边界
 
 本页汇总各版本取得的能力证据；实机为OneCloud S805/Meson8b、原版Linux
-5.15.79-meson、64 MiB CMA。最新正式发行版为 v0.6.25，运行包的在役
+5.15.79-meson、64 MiB CMA。最新正式发行版为 v0.6.27，运行包的在役
 来源、模块哈希和最后健康核对以[部署快照](rollout-status.md)为准。
-历史成功不作为当前实时健康或后续main候选的验收。最近一轮containerd/
-工具异常恢复后暂停新硬件实验；后续同步、缩放与音视频工具候选的验证
-范围逐项见[验证记录](validation-records.md)，尚未完成的实机门槛继续保留。
+历史成功不作为当前实时健康或后续main候选的验收。GE2D/共享缓冲已有
+有界内容和恢复检查，containerd/工具异常的根因继续由 #34 跟踪。
+各候选的验证范围逐项见[验证记录](validation-records.md)。
 
 11-26后按用户要求部署最新`20220a8`，默认NEON600幅精确及编码185幅内容
 通过，独立小尺寸AAC/HLS时间线新增有界检查；精确源码/模块及限制见
@@ -38,9 +38,9 @@ NEON及正式模块字节不变，可选GE2D单独保留部署；完整官方工
 | H.263 解码 | baseline/PLUS、UFEP续帧与自定义尺寸已部署；首次小尺寸协商缺陷及首行 `GN=0` 异常拒绝已验证，4CIF 12帧平均PSNR 66.50 dB、PLUS 164×100 3帧平均PSNR 65.16 dB | VOP收尾修正已正式部署；720p no-slice 15/15、`1280×720`（`min_Y_PSNR 74.79 dB`、`CAPTURE_BUFFERS=4` 回压 12/12 与 `STREAMOFF` 重开 12/12）、`1920×1080`（10/10、`min_Y_PSNR 79.34 dB`）、固件缺失（`ENOENT`）/损坏（`EINVAL`）/恢复与官方 FFmpeg 7.0.2 `h263_v4l2m2m` 实测通过；Slice Structured（含默认 `ffmpeg h263p` 多线程输出）仍明确拒绝，可选工具拒绝及容量限制见[追平记录](codec-parity.md)。 |
 | 显示元数据 | 只读selection/CROPCAP与MPEG-4/VC-1/H.263像素比例已随包部署 | 主机真实函数通过，H.263 baseline的CROPCAP为11/12、PLUS为1/1，HEVC854×480的coded864×480与可见selection已实测；原版FFmpeg非方形像素查询有[方向边界](codec-parity.md#显示区域与像素比例)。 |
 | WMV3 解码 | Annex L/RCV 在役 v0.6.22 实测 `320×240` `5/5`，含 PTS、LAST/EOS 及双顺序停流重开；已按 B/参考尾帧类型匹配独立时间戳。离线改写早期 TTBLK 语法后，`640×384` Halo 2 Main `70/70` 逐字节一致 | 早期语法原流仍有像素误差，原生兼容路径未实现；Complex 档次拒绝；官方 FFmpeg 7.0.2 无 WMV3 M2M 映射。 |
-| MPEG-1/2 解码 | 320×240 progressive 的 B、I/P、单 I、慢消费及双顺序取消重播共 783/783，全部 Y/U/V、顺序、PTS、LAST/EOS 通过，最大局部亮度 MAD 0.473。修复完整尾帧偏移与邮箱确认，人工 B 排空头不交付为图像 | 当前候选尚未安装；本轮未扩展交错场、其他尺寸与长期压力。见[v0.6.26 验收](validation-records.md#v0626-mpeg-12-尾帧修复)。 |
+| MPEG-1/2 解码 | 320×240 progressive 的 B、I/P、单 I、慢消费及双顺序取消重播共 783/783，全部 Y/U/V、顺序、PTS、LAST/EOS 通过，最大局部亮度 MAD 0.473。修复完整尾帧偏移与邮箱确认，人工 B 排空头不交付为图像 | v0.6.27 正式包直接复验 MPEG-1 30/30、MPEG-2 150/150，官方 FFmpeg 使用 MPEG-TS 输入的逐帧 PTS 和内容通过；交错场、其他尺寸与长期压力仍待覆盖。见[发行包验收](validation-records.md#v0627-正式发行包与热部署)。 |
 | MPEG-4、VC-1 advanced | 已实现固件协议、帧池和drain；drain 静默期现锚定 `max(last_irq_jiffies, drain_jiffies) + 100 ms`，并在 `amvdec_pool_picture_done()` 对 `can't match offset` 回退消费最旧时间戳消除 `esparser_queued_bufs` 泄漏（drain 耗时降至 `0.18–0.21 s`）；最新候选在 `amvdec_flush_lmem_tail()` 通过 `MC_STATUS0`/`MCW_DBLK_WRRSP_CNT & ~BIT(31)` 同步并读取 LMEM `0x52..0x57` 交付尾帧、`DEC_CMD_START` 清理 `last_buffer_dequeued` 并重启传统 AMRISC 状态，实机闭环 GOP `MPEG-4` `DEC_CMD_STOP -> DEC_CMD_START`（`SPLIT=13`）`30/30` 逐帧哈希完全一致，`ip-1f` `1/1`、`ip-50f` `50/50`、`mpeg4-ip` `30/30`、`mpeg4-b` `30/30`、`ts-q2-1t` `30/30` 与 `ts-q2-ps500` `30/30` 全平面零误差通过 | 候选尚未随生产包部署；`VC1G` 候选已补 skipped P-picture，`SA00040`/`SA00050` 完整 `15/15`、`30/30` 与时间戳、单缓冲回压、双顺序取消+重开和并发 STOP/STREAMOFF 通过；176 宽仍协商为 256 宽画布，隔行/HD 与精确小尺寸协商未验收；`testsrc-q2` 已确认源于 `vmpeg4_mc_5` B-VOP 内 `resync_marker` 边界（单切片 `-threads 1` 无此问题，`ps100` 仅 B 帧 band 5..7 退化）；`H.263` `128×96` `2/2` / `164×100` `3/3`、`H.264` `30/30`、`HEVC` `15/15` 与 `MJPEG` `15/15` 无回归。 |
-| DivX 3.11 解码 | `DIV3` 原始 I/P 包经有界 intra escape-2 规范化及驱动前缀封装，使用固定 `_311` 固件；536 幅内容、顺序、PTS、LAST/EOS 通过，两条合成流各 14/14，最大局部亮度 MAD 0.27。截断流后新会话连续三轮各 50/50 | 当前修复尚未随生产安装包部署；官方 FFmpeg 无 MSMPEG4 M2M 映射，所有旧变体及损坏模式未穷尽。见[修复验收](validation-records.md#12-03-divx-系数与断流恢复修复)。 |
+| DivX 3.11 解码 | `DIV3` 原始 I/P 包经有界 intra escape-2 规范化及驱动前缀封装，使用固定 `_311` 固件；536 幅内容、顺序、PTS、LAST/EOS 通过，两条合成流各 14/14，最大局部亮度 MAD 0.27。截断流后新会话连续三轮各 50/50 | 修复已随 v0.6.27 部署，正式包直接复验 14/14；官方 FFmpeg 无 MSMPEG4 M2M 映射，所有旧变体及损坏模式未穷尽。见[修复验收](validation-records.md#12-03-divx-系数与断流恢复修复)。 |
 | MJPEG 解码 | SOF0的归一化4:2:0/4:2:2/4:4:4，十组三图共30/30顺序/全平面质量通过，含小尺寸、854×480与1080p；修正色度stride及unity滤波 | 仅8-bit三分量交错scan，尺寸需匹配协商。SOF1、渐进、灰度及重复采样因子布局明确拒绝；色度降采样不与软件逐字节相同。 |
 | JPEG 图片解码 | 基于 `meson8b_jpeg.bin`、`PSCALE` 与 `V4L2_CID_ROTATE` 实现 `V4L2_PIX_FMT_JPEG`；实机通过 9 组测试（`4:2:0`/`4:2:2`/`4:4:4`/灰度、`rot90/180/270`、`1280×720` 及 `1280×720→640×360` 缩放），补齐 `SOF2` 拒绝（`frames=0`）、`640×480`（`Y_PSNR 66.16 dB`）、`STREAMOFF`+重开 1/1 与 `JPEG->H264` 60/60，主机校验 1295 字微码一致 | 仅支持 8-bit SOF0 基线图片（灰度与标准 `4:2:0`/`4:2:2`(`21/11/11`)/`4:4:4`）；S805 PSCALE 写 32B 对齐色度跨距经暂存 `swab64` 解包输出；尚未随生产安装包部署，SOF1/渐进JPEG拒绝，官方 FFmpeg 7.0.2 无 `jpeg_v4l2m2m` 解码包装。 |
 | H.264 编码 | Baseline/Level 4.0；重启后11种输入布局、1080p10帧、SAR 17:13的12帧及GOP/强制IDR/多slice/重开/VBR/峰值CPB完整软解/YUV通过；标准QP/VBR/GOP/SPS/VUI接口 | 短样片不代表所有尺寸/质量；BGR24拒绝；无Main/High/CABAC/B帧编码（厂商 `encoder.c` 未用 `B_Slice`），单AU上限1 MiB。低目标饱和验证：`640×360 @ 500k` 达 `1232 kbps`（`qp=32` 饱和 `57/60`），`1080p @ 1000k` 达 `11.41 Mbps`（`qp=32` 饱和 `28/30`），无严格 CBR。 |
