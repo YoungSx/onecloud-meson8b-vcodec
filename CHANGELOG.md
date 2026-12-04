@@ -7,8 +7,10 @@ changed.
 
 ## Unreleased
 
-## v0.6.26 — 2026-12-04
+## v0.6.27 — 2026-12-04
 
+- Match MPEG-1/2 B-picture and reference timestamps separately when prefetch
+  reports an offset before its input packet.
 - Preserve MPEG-1/2 tail picture metadata until its mailbox is acknowledged,
   complete the final B picture before flushing references, and discard the
   synthetic drain picture.
@@ -35,6 +37,11 @@ changed.
 - Add a host tool that rebuilds the DivX 3.11 input framing used in S805 trials.
 - Enable 3-pass planar 4:2:0 GE2D CAPTURE (`YUV420`, `YUV420M`, `YVU420`, `YVU420M`)
   from `4:2:0`, `RGB*`, and `UYVY` inputs while keeping `UYVY` OUTPUT-only.
+
+## v0.6.26 — unpublished candidate
+
+- Withdrawn after release acceptance found an MPEG-2 B/reference timestamp swap.
+  The existing tag is preserved; its changes are included in v0.6.27.
 
 ## v0.6.25 — 2026-12-02
 
