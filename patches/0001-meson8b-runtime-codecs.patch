@@ -20556,7 +20556,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_hevc.c
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,273 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 Maxime Jourdan <maxi.jourdan@wanadoo.fr>
@@ -20700,9 +20700,6 @@
 +		amvdec_write_dos(core, DOS_SW_RESET3, BIT(12) | BIT(11));
 +		amvdec_write_dos(core, DOS_SW_RESET3, 0);
 +	}
-+	if (sess->priv)
-+		codec_ops->stop(sess);
-+
 +	/* Enable VDEC_HEVC Isolation */
 +	if (core->platform->revision == VDEC_REVISION_SM1)
 +		regmap_update_bits(core->regmap_ao, AO_RTI_GEN_PWR_ISO0 - core->platform->ao_sysctrl_offset,
@@ -20727,6 +20724,10 @@
 +	if (core->platform->revision == VDEC_REVISION_G12A ||
 +	    core->platform->revision == VDEC_REVISION_SM1)
 +		clk_disable_unprepare(core->vdec_hevcf_clk);
++
++	/* The workspace remains DMA-visible until the decoder is powered off. */
++	if (sess->priv)
++		codec_ops->stop(sess);
 +
 +	return 0;
 +}

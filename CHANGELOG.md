@@ -7,6 +7,15 @@ changed.
 
 ## Unreleased
 
+## v0.6.30 — 2026-12-04
+
+- Keep the HEVC workspace allocated until hardware isolation, memory power-off
+  and clock shutdown complete, including early cancellation and startup errors.
+- Check retained CAPTURE snapshots independently before diagnosing writes into
+  exported buffers, and report the first differing byte.
+- Record default NEON shared-buffer content checks and the tailscaled cache
+  incident; hardware soak and the complete application performance target remain open.
+
 ## v0.6.29 — 2026-12-04
 
 - Align `meson8b_swap64_neon()` to 16-byte boundaries (`8`-byte peel plus `:128`

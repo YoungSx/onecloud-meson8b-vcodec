@@ -4938,6 +4938,9 @@ MP4 时间戳。设备四轮均退出 0、解码与编码计数各 300，墙钟�
 7.014/5.221/5.240/6.864 秒。全部仍走编码 staging 复制，采样最小
 CmaFree 为 4/8/8/4 KiB，负载逐轮变化。输出取回中断，完整帧内容、
 质量与 PTS 尚未独立验收，以上计时不作为有效提速或 1.3× 通过结论。
+随后从部分归档中提取到第一轮完整 MMAP 输出，散列与设备记录一致，
+独立通过 300/300、原 MP4 时间戳及最低 Y/U/V PSNR
+35.56/43.53/37.24 dB；另外三轮仍待取回，不能用于完整 A/B 结论。
 
 单 CAPTURE/单编码缓冲的 EXPBUF 寿命检查以第 3 幅取消、同 fd 重播
 12 幅并保留旧导出映射及快照。H.264 两种取消顺序设备端通过；HEVC
@@ -4955,6 +4958,9 @@ Docker、containerd、五个容器及五项 HTTP 正常，启动标识未变，�
 O_DIRECT 为
 `197a2c3f2ae97b33a73c27a6497d0259869a14d02c9c9193155c3cfdde9026a3`，
 后者匹配先前完整读取。同期 Bash、containerd 的两种读取一致。
+主机下载官方 Tailscale 1.104.5 armhf Debian 包，确认其二进制全文件散列
+及该页全部 O_DIRECT 字节一致。缓存异常页包含重复四字节值，尚不能据此
+判断写入来源。
 差异字节和终端原件已在工作区外逐文件校验归档，未清缓存后再取证。
 这次异常发生于默认 NEON，不能把 GE2D 作为 #34 的必要触发条件；
 与导出寿命失败的关系及实际写入来源仍未知。
@@ -4967,3 +4973,34 @@ O_DIRECT 为
 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) ·
 [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34)
+
+### 12-04 HEVC workspace 停机释放顺序修复
+
+恢复访问后，确认定向缓存恢复单元成功退出，`tailscaled` 恢复官方散列。
+五个容器、五项 HTTP、v0.6.29 模块 build ID、默认 NEON 和帧池归零均
+通过，启动标识未变。四轮标准链输出全部取回并核对散列：1200/1200 幅
+完整软解、原 MP4 PTS、逐帧 Y/U/V PSNR 均通过，最低
+35.56/43.53/37.24 dB。MMAP 两轮均值 10.311 秒、DMA-BUF 9.427 秒，
+子进程 CPU 均值 6.939/5.230 秒；负载不同，编码仍复制全部输入，
+CMA 余量及完整音视频/HLS 的 1.3× 目标继续开放。
+
+源码确认 `vdec_hevc_stop()` 在硬件隔离、内存掉电与关钟前调用 codec
+stop 并释放 workspace。现将释放移到这些硬件步骤之后，与 VDEC1 的
+释放顺序一致。该修复建立 DMA 内存的停机寿命边界，不据此认定 #34 的
+所有历史故障同源。真实停机函数的主机回归覆盖 Meson8b/G12A/SM1、
+IMEM DMA busy、无私有状态的启动失败路径；217 项主机检查、ARM 双构建
+和 additive 补丁一致性通过。
+
+仅替换 decoder 的 S805 候选 SHA-256 为
+`e53f330124736e4c7cdb73e496bfdb08abc66735614ad4d6a1f8b587aaaf36c7`。
+默认 NEON、单 CAPTURE/单编码缓冲，H.264/HEVC 两种 STREAMOFF 顺序
+各在第 3 幅取消并同 fd 重播 12 幅。60/60 编码输出、显示 PTS、LAST/EOS
+和保留旧映射/快照检查通过，最低逐帧 Y/U/V PSNR 为
+43.94/42.47/41.46 dB。编码输入仍复制 60 幅、直读 0，结束 DMA-BUF
+对象为零。前后 tailscaled、containerd 的缓存/O_DIRECT 散列一致，
+独立恢复到 v0.6.29 后全部业务、模块标识与启动标识核对通过。
+
+清理历史工作区时将原件压缩到工作区外、逐文件 SHA-256 核对后删除
+重复解包树和输出。`build/` 从约 25 GiB 降到 14 GiB，本机可用空间从
+3.7 GiB 增到约 8.0 GiB；当前构建树及未完成试验保留。归档与构建位于
+同一主机，本轮不构成异机备份。候选与正式发布包的验收分别记录。

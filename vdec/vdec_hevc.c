@@ -141,9 +141,6 @@ static int vdec_hevc_stop(struct amvdec_session *sess)
 		amvdec_write_dos(core, DOS_SW_RESET3, BIT(12) | BIT(11));
 		amvdec_write_dos(core, DOS_SW_RESET3, 0);
 	}
-	if (sess->priv)
-		codec_ops->stop(sess);
-
 	/* Enable VDEC_HEVC Isolation */
 	if (core->platform->revision == VDEC_REVISION_SM1)
 		regmap_update_bits(core->regmap_ao, AO_RTI_GEN_PWR_ISO0 - core->platform->ao_sysctrl_offset,
@@ -168,6 +165,10 @@ static int vdec_hevc_stop(struct amvdec_session *sess)
 	if (core->platform->revision == VDEC_REVISION_G12A ||
 	    core->platform->revision == VDEC_REVISION_SM1)
 		clk_disable_unprepare(core->vdec_hevcf_clk);
+
+	/* The workspace remains DMA-visible until the decoder is powered off. */
+	if (sess->priv)
+		codec_ops->stop(sess);
 
 	return 0;
 }
