@@ -25,7 +25,7 @@ class DecoderSlotStatusTests(unittest.TestCase):
 #include <assert.h>
 #include <stdint.h>
 #include <stdbool.h>
-typedef uint32_t u32;typedef int irqreturn_t;
+typedef uint32_t u32;typedef uint64_t u64;typedef int32_t s32;typedef int irqreturn_t;
 #define BIT(n) (1u<<(n))
 #define GENMASK(h,l) ((~0u<<(l))&(~0u>>(31-(h))))
 #define IRQ_HANDLED 1
@@ -40,7 +40,7 @@ static inline void dev_dbg(const void *dev, const char *fmt, ...) {(void)dev;(vo
 #include "dos_regs.h"
 struct amvdec_core {void *dev;};
 struct format {u32 pixfmt;};
-struct amvdec_session {struct amvdec_core *core;struct format *fmt_out;};
+struct amvdec_session {struct amvdec_core *core;struct format *fmt_out;void *priv;};
 static u32 registers[65536];static int delivered,aborted;static u32 slot,frame_offset;
 static u32 amvdec_read_dos(struct amvdec_core *c,u32 r){(void)c;assert(r/4<65536);return registers[r/4];}
 static void amvdec_write_dos(struct amvdec_core *c,u32 r,u32 value){(void)c;assert(r/4<65536);registers[r/4]=value;}
@@ -50,7 +50,7 @@ static void amvdec_dst_buf_done_idx(struct amvdec_session *s,u32 i,u32 offset,u3
                 if codec in ("mpeg4", "vc1"):
                     code += "static void amvdec_set_par_from_ratio(struct amvdec_session *s,u32 ratio,u32 count){(void)s;(void)ratio;(void)count;}\n"
                 if codec == "mpeg12":
-                    code += "\nstatic void codec_mpeg12_update_dar(struct amvdec_session *s){(void)s;}\n"
+                    code += "\nstruct codec_mpeg12 {bool draining;u32 input_end;};\n#define READ_ONCE(x) (x)\nstatic void codec_mpeg12_update_dar(struct amvdec_session *s){(void)s;}\n"
                 if codec == "mpeg4":
                     header = (ROOT / "vdec/vdec.h").read_text()
                     kinds = header.index("enum amvdec_timestamp_kind {")
@@ -109,6 +109,23 @@ int main(void){struct amvdec_core core={0};struct format fmt={2};struct amvdec_s
                     f"codec_{codec}_threaded_isr(&s);assert(delivered==before&&aborted==errors+1"
                     f"&&!registers[{mailbox}/4]);" if codec != "mjpeg" else "").replace(
                     "TYPED_CHECK", typed_check)
+                if codec == 'mpeg12':
+                    code = code.replace(' registers[MREG_FRAME_OFFSET/4]=0x123456;',
+                                        ' struct codec_mpeg12 state={0};s.priv=&state;\n registers[MREG_FRAME_OFFSET/4]=0x123456;')
+                    code = code.replace(' return 0;}', r"""
+ state.draining=true;state.input_end=0x123457;
+ registers[MREG_BUFFEROUT/4]=1;int old=delivered;
+ codec_mpeg12_threaded_isr(&s);assert(delivered==old+1);
+ for(u32 offset=state.input_end;offset<state.input_end+3;offset++) {
+  registers[MREG_FRAME_OFFSET/4]=offset;registers[MREG_BUFFEROUT/4]=1;
+  codec_mpeg12_threaded_isr(&s);assert(delivered==old+1&&!registers[MREG_BUFFEROUT/4]);
+ }
+ state.input_end=0x10;registers[MREG_FRAME_OFFSET/4]=0xfffffff0;
+ registers[MREG_BUFFEROUT/4]=1;codec_mpeg12_threaded_isr(&s);assert(delivered==old+2);
+ registers[MREG_FRAME_OFFSET/4]=0x10;registers[MREG_BUFFEROUT/4]=1;
+ codec_mpeg12_threaded_isr(&s);assert(delivered==old+2);
+ return 0;}
+""")
                 with tempfile.TemporaryDirectory() as directory:
                     path = Path(directory)
                     (path / "test.c").write_text(code)

@@ -12,6 +12,89 @@ spec.loader.exec_module(fw)
 
 
 class FirmwareTests(unittest.TestCase):
+    def test_mpeg12_tail_waits_before_overwriting_picture_metadata(self):
+        source = ROOT / 'sources/vendor/drivers/amlogic/amports/m8/ucode/mpeg12/vmpeg12_mc.c'
+        original = fw._words(source.read_text(), 1797, 'vmpeg12_mc').ljust(16384, b'\0')
+        patched = fw._fix_mpeg12_tail_mailbox(original)
+        self.assertEqual(patched, (ROOT / 'firmware/meson/vdec/meson8b_mpeg12.bin').read_bytes())
+        before = list(struct.unpack('<4096I', original))
+        words = list(struct.unpack('<4096I', patched))
+        allowed = {711, 712, 728, 729, 900, 901, *range(1797, 1825)}
+        for index, (old, new) in enumerate(zip(before, words)):
+            if index not in allowed:
+                self.assertEqual(old, new)
+        self.assertEqual(words[1800:1802], before[711:713])
+        self.assertEqual(words[1821:1823], before[900:902])
+        self.assertEqual(words[901], 0)
+        for entry, stub in ((711, 1797), (900, 1818)):
+            for pending_reads in range(6):
+                pc = entry
+                reads = 0
+                registers = {39: 0}
+                for _ in range(40):
+                    word = words[pc]
+                    if pc == entry + 2:
+                        break
+                    if word == 0x0649c927:
+                        registers[39] = 5 if reads < pending_reads else 0
+                        reads += 1
+                        pc += 1
+                    elif word & 0x0ff00000 == 0x0a600000:
+                        reg = word & 63
+                        value = word >> 6 & 255
+                        delta = word >> 14 & 63
+                        if delta & 32:
+                            delta -= 64
+                        self.assertEqual(words[pc + 1], 0)
+                        pc += delta if registers[reg] != value else 2
+                    elif word & 0x0ff80000 == 0x0c780000:
+                        delta = word >> 6 & 8191
+                        if delta & 4096:
+                            delta -= 8192
+                        self.assertEqual(words[pc + 1], 0)
+                        pc += delta
+                    elif pc in (stub + 3, stub + 4):
+                        self.assertGreaterEqual(reads, pending_reads + 1)
+                        pc += 1
+                    else:
+                        self.fail(f'Unexpected instruction {pc}: {word:#x}')
+                self.assertEqual(pc, entry + 2)
+                self.assertEqual(reads, pending_reads + 1)
+
+
+
+
+        self.assertEqual(words[1808:1814], before[714:720])
+        delta = (words[1816] >> 6) & 8191
+        if delta & 4096:
+            delta -= 8192
+        self.assertEqual(1816 + delta, 730)
+        self.assertEqual(words[1817], 0)
+        # Both halves of the offset are needed; LMEM sign-extends the low half.
+        for slot in range(8):
+            for high in (0, 1, 2, 13, 0x7fff, 0xffff):
+                low = 0x7fff + slot
+                registers = {9: slot, 8: 0xdeadbeef, 7: 0}
+                memory = {0x5b + slot: 0x9000, 0x3b + slot: low if low < 0x8000 else low | 0xffff0000,
+                          0x43 + slot: high}
+                published = None
+                for word in words[1804:1816]:
+                    if word & 0xff00000 == 0x04000000:
+                        registers[(word >> 6) & 63] = registers[word & 63] + ((word >> 12) & 0xfff)
+                    elif word & 0xff00000 == 0x07000000:
+                        registers[word & 63] = memory[registers[(word >> 6) & 63]]
+                    elif word == 0x09610207:
+                        registers[8] = (registers[8] & 0xffff) | ((registers[7] & 0xffff) << 16)
+                    elif word == 0x0609cd08:
+                        published = registers[8]
+                    else:
+                        self.fail(f'Unexpected offset instruction {word:#x}')
+                self.assertEqual(published, high << 16 | low)
+                self.assertEqual(registers[7], memory[0x5b + slot])
+                self.assertEqual(registers[8], 0xdeadbeef)
+                self.assertEqual(registers[9], slot)
+
+
     def test_words_are_little_endian_and_sentinel_is_not_copied(self):
         text = 'const u32 MicroCode[] __attribute__ ((aligned (8))) = {0x12345678,0x0};'
         self.assertEqual(fw._words(text, 1, 'MicroCode'), b'\x78\x56\x34\x12')

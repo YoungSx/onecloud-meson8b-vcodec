@@ -11,6 +11,7 @@
 #include "dos_regs.h"
 #include "esparser.h"
 #include "vdec_helpers.h"
+#include "vdec-input.h"
 
 #define SIZE_WORKSPACE		SZ_128K
 /* Offset substracted by the firmware from the workspace paddr */
@@ -46,18 +47,46 @@ struct codec_mpeg12 {
 	struct delayed_work drain_work;
 	u64 drain_jiffies;
 	bool draining;
+	u16 last_temporal_reference;
+	u16 last_reference_temporal;
+	u32 input_end;
 };
 
-/* Sequence end, then one picture start. The m8 firmware completes a
- * picture only when the next one starts, so the sequence end alone leaves
- * the final picture pending; the extra start code releases it. A second
- * start code would release the empty picture the first one began, which
- * reaches userspace as a stale canvas, so exactly one is sent.
+/* Complete the final picture before sequence end flushes reference pictures.
+ * A valid B header avoids rotating references and has no input timestamp.
  */
-static const u8 eos_sequence[SZ_1K] = {
+static const u8 eos_sequence[] = {
+	0x00, 0x00, 0x01, 0x00, 0x00, 0x1f, 0xff, 0xf8, 0x88,
 	0x00, 0x00, 0x01, 0xB7,
-	0x00, 0x00, 0x01, 0x00, 0x00, 0x08, 0x00, 0x00,
 };
+
+/* MPEG-2 requires a frame picture-coding extension after the header. */
+static const u8 mpeg2_eos_sequence[] = {
+	0x00, 0x00, 0x01, 0x00, 0x00, 0x1f, 0xff, 0xf8, 0x88,
+	0x00, 0x00, 0x01, 0xb5, 0x81, 0x11, 0x13, 0x41, 0x80,
+	0x00, 0x00, 0x01, 0xb7,
+};
+
+static int codec_mpeg12_inspect_input(struct amvdec_session *sess,
+				    struct vb2_buffer *vb, u32 offset)
+{
+	struct codec_mpeg12 *mpeg12 = sess->priv;
+	const u8 *data = amvdec_input_data(vb);
+	u32 length = amvdec_input_size(vb);
+	u32 i;
+
+	WRITE_ONCE(mpeg12->input_end, offset + length);
+	if (length && !data)
+		return -EINVAL;
+	for (i = 0; i + 5 < length; i++)
+		if (!data[i] && !data[i + 1] && data[i + 2] == 1 && !data[i + 3]) {
+			mpeg12->last_temporal_reference = (data[i + 4] << 2) | (data[i + 5] >> 6);
+			if (((data[i + 5] >> 3) & 7) != 3)
+				mpeg12->last_reference_temporal = mpeg12->last_temporal_reference;
+			break;
+		}
+	return 0;
+}
 
 static int codec_mpeg12_can_recycle(struct amvdec_core *core)
 {
@@ -204,15 +233,14 @@ static void codec_mpeg12_drain_work(struct work_struct *work)
 		irq_quiet = !READ_ONCE(sess->irq_active) &&
 			!time_is_after_jiffies64(quiet_after + msecs_to_jiffies(100));
 
-		if (irq_quiet && in_flight <= 1)
+		if (irq_quiet && !in_flight)
 			break;
 
 		msleep(20);
 	}
 
 	mpeg12->draining = false;
-	/* Submission count is not a picture count for legacy firmware. */
-	if (!irq_quiet) {
+	if (!irq_quiet || atomic_read(&sess->esparser_queued_bufs)) {
 		amvdec_abort(sess);
 		return;
 	}
@@ -222,17 +250,31 @@ static void codec_mpeg12_drain_work(struct work_struct *work)
 static void codec_mpeg12_drain(struct amvdec_session *sess)
 {
 	struct codec_mpeg12 *mpeg12 = sess->priv;
+	u8 sequence[sizeof(mpeg2_eos_sequence)];
+	const u8 *header = eos_sequence;
+	u32 length = sizeof(eos_sequence);
+	u16 temporal = (mpeg12->last_temporal_reference + 1) & 1023;
 
 	if (mpeg12->draining)
 		return;
 
-	if (esparser_queue_eos(sess->core, eos_sequence, sizeof(eos_sequence))) {
+	if (temporal == mpeg12->last_reference_temporal)
+		temporal = (temporal + 1) & 1023;
+	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MPEG2) {
+		header = mpeg2_eos_sequence;
+		length = sizeof(mpeg2_eos_sequence);
+	}
+	memcpy(sequence, header, length);
+	sequence[4] = temporal >> 2;
+	sequence[5] |= (temporal & 3) << 6;
+	WRITE_ONCE(mpeg12->draining, true);
+	if (esparser_queue_eos(sess->core, sequence, length)) {
+		WRITE_ONCE(mpeg12->draining, false);
 		amvdec_abort(sess);
 		return;
 	}
 
 	mpeg12->drain_jiffies = get_jiffies_64();
-	mpeg12->draining = true;
 	schedule_delayed_work(&mpeg12->drain_work, 0);
 }
 
@@ -275,6 +317,7 @@ static void codec_mpeg12_update_dar(struct amvdec_session *sess)
 static irqreturn_t codec_mpeg12_threaded_isr(struct amvdec_session *sess)
 {
 	struct amvdec_core *core = sess->core;
+	struct codec_mpeg12 *mpeg12 = sess->priv;
 	u32 reg;
 	u32 pic_info;
 	u32 is_progressive;
@@ -314,6 +357,13 @@ static irqreturn_t codec_mpeg12_threaded_isr(struct amvdec_session *sess)
 	}
 	buffer_index--;
 	offset = amvdec_read_dos(core, MREG_FRAME_OFFSET);
+	/* The slice-less drain header can publish a stale canvas before the
+	 * final reference. Do not consume that reference's timestamp for it.
+	 */
+	if (READ_ONCE(mpeg12->draining) &&
+	    (s32)(offset - READ_ONCE(mpeg12->input_end)) >= 0)
+		goto end;
+
 	amvdec_dst_buf_done_idx(sess, buffer_index, offset, field);
 
 end:
@@ -336,4 +386,5 @@ struct amvdec_codec_ops codec_mpeg12_ops = {
 	.recycle = codec_mpeg12_recycle,
 	.drain = codec_mpeg12_drain,
 	.resume = codec_mpeg12_resume,
+	.inspect_input = codec_mpeg12_inspect_input,
 };

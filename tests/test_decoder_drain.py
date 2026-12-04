@@ -20,31 +20,36 @@ class DecoderDrainTests(unittest.TestCase):
 #include <stdbool.h>
 #include <stdint.h>
 #include <errno.h>
-typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
+#include <string.h>
+typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;typedef uint64_t u64;
 #define SZ_1K 1024
+#define WRITE_ONCE(x,v) ((x)=(v))
 #define V4L2_PIX_FMT_H263 1
+#define V4L2_PIX_FMT_MPEG2 3
 struct format {u32 pixfmt;};
 struct amvdec_session {void *priv,*core;struct format *fmt_out;};
 static const u8 eos_sequence[1024];
 static int writes,scheduled,aborted,result;
 static unsigned int last_len;
-static const u8 *last_data;
+static u8 last_data[1024];
 static u64 mock_jiffies;
 static u64 get_jiffies_64(void) { return mock_jiffies; }
 static int esparser_queue_eos(void *core,const u8 *data,unsigned int len) {
-    (void)core;last_len=len;last_data=data;writes++;return result;
+    (void)core;last_len=len;memcpy(last_data,data,len);writes++;return result;
 }
 static void amvdec_abort(struct amvdec_session *s) {(void)s;aborted++;}
 static void schedule_delayed_work(int *work,int delay) {(void)work;(void)delay;scheduled++;}
 """
-                if codec == 'mpeg4':
+                if codec in ('mpeg4', 'mpeg12'):
                     begin = source.index('static const u8 eos_sequence[')
                     end_array = source.index(';', begin) + 1
+                    if codec == 'mpeg12':
+                        end_array = source.index(';', source.index('static const u8 mpeg2_eos_sequence')) + 1
                     body = body.replace('static const u8 eos_sequence[1024];',
                                         source[begin:end_array])
-                body += "struct codec_" + codec + " {uint64_t drain_jiffies;bool draining;int drain_work;};\n"
+                body += "struct codec_" + codec + " {uint64_t drain_jiffies;bool draining;int drain_work;u16 last_temporal_reference,last_reference_temporal;u32 input_end;};\n"
                 if codec == 'vc1':
-                    body = body.replace('bool draining;int drain_work;',
+                    body = body.replace('bool draining;int drain_work;u16 last_temporal_reference,last_reference_temporal;u32 input_end;',
                                         'bool draining;int drain_work,lock;struct {bool closed;} *input_tail;')
                     body += 'static void mutex_lock(int *p){(void)p;}\nstatic void mutex_unlock(int *p){(void)p;}\nstatic void codec_vc1_publish(struct amvdec_session *s){(void)s;}\n'
                 body += source[start:end]
@@ -70,6 +75,32 @@ int main(void) {
     assert(c.draining && scheduled==2 && writes==5);
     return 0;
 }""".replace('DRAIN', 'codec_mpeg4_drain'))
+                if codec == 'mpeg12':
+                    body = body.replace('static int writes,scheduled,aborted,result;',
+                                        'static bool *draining_at_write;\nstatic int writes,scheduled,aborted,result;')
+                    body = body.replace('(void)core;last_len=len;',
+                                        '(void)core;assert(*draining_at_write);last_len=len;')
+                    body = body.replace('    int errors[]=',
+                                        '    draining_at_write=&c.draining;\n    int errors[]=')
+                    body = body.replace('    return 0;\n}',
+                                        r"""
+    assert(last_len==13 && last_data[3]==0 && last_data[12]==0xb7);
+    assert(((last_data[5]>>3)&7)==3);
+    assert((((last_data[7]&3)<<1)|(last_data[8]>>7))==1 && ((last_data[8]>>3)&7)==1);
+    for(unsigned int temporal=0;temporal<1024;temporal++) {
+        c.draining=false;c.last_temporal_reference=temporal;
+        codec_mpeg12_drain(&s);
+        unsigned int decoded=((unsigned int)last_data[4]<<2)|(last_data[5]>>6);
+        unsigned int expected=(temporal+1)&1023;
+        if(expected==c.last_reference_temporal)expected=(expected+1)&1023;
+        assert(decoded==expected && decoded!=temporal && decoded!=c.last_reference_temporal);
+    }
+    c.draining=false;f.pixfmt=V4L2_PIX_FMT_MPEG2;
+    codec_mpeg12_drain(&s);
+    assert(last_len==22 && last_data[12]==0xb5 && last_data[21]==0xb7);
+    assert(last_data[13]==0x81 && (last_data[15]&3)==3);
+    return 0;
+}""")
                 with tempfile.TemporaryDirectory() as directory:
                     path = pathlib.Path(directory)
                     (path / "test.c").write_text(body)
@@ -89,6 +120,48 @@ int main(void) {
                         check=True,
                     )
                     subprocess.run([str(path / "test")], check=True)
+
+    def test_mpeg12_inspection_tracks_picture_temporal_reference(self):
+        source = (ROOT / 'vdec/codec_mpeg12.c').read_text()
+        start = source.index('static int codec_mpeg12_inspect_input(')
+        end = source.index('static int codec_mpeg12_can_recycle(', start)
+        code = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#define WRITE_ONCE(x,v) ((x)=(v))
+typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;
+struct codec_mpeg12 {u16 last_temporal_reference,last_reference_temporal;u32 input_end;};
+struct amvdec_session {void *priv;};
+struct vb2_buffer {const u8 *data;u32 size;};
+static const u8 *amvdec_input_data(struct vb2_buffer *b){return b->data;}
+static u32 amvdec_input_size(struct vb2_buffer *b){return b->size;}
+""" + source[start:end] + r"""
+int main(void) {
+    struct codec_mpeg12 state={0};struct amvdec_session s={.priv=&state};
+    u8 packet[]={0,0,1,0xb3,0,0,1,0,0,0};
+    struct vb2_buffer b={.data=packet,.size=sizeof(packet)};
+    for(unsigned int temporal=0;temporal<1024;temporal++) {
+        packet[8]=temporal>>2;packet[9]=(temporal&3)<<6|24;
+        assert(codec_mpeg12_inspect_input(&s,&b,0)==0);
+        assert(state.last_temporal_reference==temporal);
+    }
+    for(b.size=0;b.size<sizeof(packet);b.size++) {
+        state.last_temporal_reference=7;
+        assert(codec_mpeg12_inspect_input(&s,&b,0)==0);
+        assert(state.last_temporal_reference==7);
+    }
+    b.data=0;b.size=1;assert(codec_mpeg12_inspect_input(&s,&b,0)==-EINVAL);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            (path / 'test.c').write_text(code)
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                            str(path / 'test.c'), '-o', str(path / 'test')], check=True)
+            subprocess.run([str(path / 'test')], check=True)
 
     def test_drain_timeout_does_not_publish_success(self):
         for codec in ("mpeg12", "mpeg4", "vc1", "mjpeg"):
@@ -131,6 +204,9 @@ static void amvdec_flush_capture_buffers(struct amvdec_session *s){(void)s;flush
                 body += r"""
 int main(void){struct format f={0};struct amvdec_session s={.fmt_out=&f};struct work_struct w={0};state.sess=&s;state.drain_jiffies=100;state.draining=true;now=200;DRAIN(&w);assert(flushes==1 && !aborts && !state.draining);state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(now==300 && flushes==2 && !aborts);state.drain_jiffies=0;state.draining=true;s.irq_active=true;finish_irq=400;DRAIN(&w);assert(now==500 && flushes==3 && !aborts);state.drain_jiffies=0;state.draining=true;s.last_irq_jiffies=now;continuous=1;DRAIN(&w);assert(aborts==1 && flushes==3 && !state.draining);continuous=0;s.esparser_queued_bufs=2;state.drain_jiffies=now;state.draining=true;DRAIN(&w);assert(aborts==1 && flushes==4 && !state.draining);EXTRA return 0;}
 """.replace("EXTRA", extra).replace("DRAIN", "codec_" + codec + "_drain_work")
+                if codec == 'mpeg12':
+                    body = body.replace('assert(aborts==1 && flushes==4 && !state.draining);',
+                                        'assert(aborts==2 && flushes==3 && !state.draining);')
                 with tempfile.TemporaryDirectory() as directory:
                     path = pathlib.Path(directory)
                     (path / "test.c").write_text(body)

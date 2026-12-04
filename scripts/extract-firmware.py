@@ -39,6 +39,34 @@ def _words(text, expected_words, array, sentinel=True):
     return struct.pack("<" + "I" * expected_words, *(int(t, 16) for t in tokens))
 
 
+def _fix_mpeg12_tail_mailbox(blob):
+    """Serialize picture metadata with the previous BUFFEROUT acknowledgement."""
+    words = list(struct.unpack("<4096I", blob))
+    entries, stub = (711, 728, 900), 1797
+    if any(words[stub:]) or any(words[entry:entry + 2] !=
+                              [0x0405b1c9, 0x070001c7] for entry in entries):
+        raise ValueError("Unexpected vmpeg12_mc picture publication layout")
+
+    def jump(pc, target):
+        return 0x0c780000 | (((target - pc) & 0x1fff) << 6)
+
+    # r36/r39 are unused by the pinned firmware. Preserve each unconsumed picture's
+    # BUFFEROUT/PIC_INFO/FRAME_OFFSET tuple until the host acknowledges it.
+    for entry in entries:
+        if entry == 728:
+            # The second reference publication omitted FRAME_OFFSET.
+            program = [*words[entry:entry + 2], 0x04000907, 0x040009c8,
+                       *words[714:720], 0x040001e4, 0x04000227,
+                       jump(stub + 12, entry + 2), 0]
+        else:
+            program = [0x0649c927, 0x0a6fc027, 0, *words[entry:entry + 2],
+                       jump(stub + 5, entry + 2), 0]
+        words[entry:entry + 2] = [jump(entry, stub), 0]
+        words[stub:stub + len(program)] = program
+        stub += len(program)
+    return struct.pack("<4096I", *words)
+
+
 def _fix_mpeg4_b_marker(blob):
     """Use max(2, forward f_code, backward f_code) in the B-VOP header."""
     words = list(struct.unpack("<4096I", blob))
@@ -137,6 +165,9 @@ def main():
     # (vendor memcpy's MC_SIZE bytes regardless of the array's real length).
     mpeg12 = manifest["mpeg12"]
     blob = _load_vendor(mpeg12, manifest["commit"]).ljust(16 * 1024, b"\0")
+    if hashlib.sha256(blob).hexdigest() != mpeg12["vendor_output_sha256"]:
+        raise ValueError("MPEG-1/2 vendor firmware output checksum mismatch")
+    blob = _fix_mpeg12_tail_mailbox(blob)
     if hashlib.sha256(blob).hexdigest() != mpeg12["output_sha256"]:
         raise ValueError("MPEG-1/2 firmware output checksum or layout mismatch")
     outputs.append((blob, ROOT / "firmware/meson/vdec/meson8b_mpeg12.bin"))

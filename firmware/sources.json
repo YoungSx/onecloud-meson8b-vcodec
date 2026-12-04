@@ -41,7 +41,8 @@
     "words": 1797,
     "array": "vmpeg12_mc",
     "sha256": "dbc22bd3e8da19c6a71c7f7b20a01f213c37d4a8eb734009c9c4a9b2b203866e",
-    "output_sha256": "fc0bb328bf49e882809e4f46c5539a4c39b3e18865b4b883961c73db20e91b37"
+    "output_sha256": "b269290ce05f52bcd5f3e784ad33c2b10c688f22d70d07880af3671e053da461",
+    "vendor_output_sha256": "fc0bb328bf49e882809e4f46c5539a4c39b3e18865b4b883961c73db20e91b37"
   },
   "avc_enc": {
     "path": "drivers/amlogic/amports/m8/ucode/encoder/h264_enc_mix_dump_dblk.h",
