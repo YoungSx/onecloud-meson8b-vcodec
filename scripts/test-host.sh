@@ -2,6 +2,12 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
+for tool in ffmpeg ffprobe; do
+    command -v "$tool" >/dev/null || {
+        printf 'Missing %s; install the host ffmpeg package before make test\n' "$tool" >&2
+        exit 1
+    }
+done
 mkdir -p build/host-tests
 python3 scripts/extract-firmware.py --fetch
 python3 -m unittest discover -s tests -v
