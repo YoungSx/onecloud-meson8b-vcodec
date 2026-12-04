@@ -1,5 +1,15 @@
 # 生产部署快照 / Deployment snapshot
 
+**当前在役：v0.6.30**（`46b75b504fee3e7475b1a9a46de9be443378e705`）。
+12-04 17:14 UTC 接受热部署，正式运行包 SHA-256 为
+`2231ef6dbc555cf6855287abbd52926ae1c3556fb2f416d82c34a33cd76e7b13`。
+HEVC workspace 在隔离、掉电和关钟后释放；正式标签包通过 194 幅
+DivX/MPEG、原版 FFmpeg 硬解/硬转码各 50 幅、直接 H.264/JPEG 12/4 幅，
+以及 H.264/HEVC 两种取消顺序的 60 幅完整内容、PTS 和旧导出快照检查。
+已实际回退至 v0.6.29 后再安装标签包，五个容器/五项 HTTP 正常，默认
+NEON、帧池归零，系统文件两种读取一致，保留旧包并撤销回退计时器。
+见[v0.6.30 验收](validation-records.md#v0630-正式发行包与热部署)。
+
 **12-04 后续异常与恢复**：v0.6.29 默认 NEON 的共享路径试验后，
 `tailscaled` 缓存与 O_DIRECT 读取有 1 页、1,885 字节失配，SSH 命令失败。
 ttyd 取证时五个业务容器、五项 HTTP、默认 NEON 与帧池归零均通过。
@@ -9,7 +19,7 @@ HEVC workspace 释放顺序候选通过 60 幅取消/重开和旧导出检查，
 验收另行记录；见[后续异常](validation-records.md#12-04-默认-neon-共享路径与新异常)
 及[修复验收](validation-records.md#12-04-hevc-workspace-停机释放顺序修复)。
 
-**当前在役：v0.6.29**（`261d8a5af435ec4933cea2493d861745484fc63c`）。
+**此前在役：v0.6.29**（`261d8a5af435ec4933cea2493d861745484fc63c`）。
 12-04 13:02 UTC 确认热部署，正式运行包 SHA-256 为
 `3f3fc8c49c74df29360428613680b32e8d0f1f1fd703ec8237201aa1ff58754a`。
 发布 NEON 对齐与 unbound 工作队列增量。候选通过 84 幅 H.264/HEVC
