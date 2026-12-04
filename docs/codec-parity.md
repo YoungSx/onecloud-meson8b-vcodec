@@ -76,11 +76,11 @@ H.263自定义尺寸按32×32至1920×1080、4像素步进协商，宏块按向�
 历史主机结论不替代新增路径的实机验收。
 
 两条早期 `DIVX` I/P 样片在厂商 `_4`、原版 `_5` 和在役修正版
-`_5` 上各交付 100 幅，三份固件输出逐字节一致。DivX 3.11 的
-`_311` 能交付完整帧数和顺序，但两条流共 27 幅有局部亮度超差。
-Linux 5.15.79 缺少 `DIV3` FOURCC，官方 FFmpeg 缺少 MSMPEG4 M2M
-映射。生产继续使用标准 MPEG-4 Part 2 接口和修正版 `_5` 固件。
-见 [DivX 固件对照](validation-records.md#11-30-divx-固件对照)。
+`_5` 上各交付 100 幅，三份固件输出逐字节一致。后续 `DIV3` 标准入口
+使用 `_311`，并通过有界语法改写解决 Microsoft v3 intra escape-2 的
+系数位置差异。两条合成 I/P 流已各通过 14/14，取消、损坏输入后重开
+及独立 Y/U/V 比对见[修复验收](validation-records.md#12-03-divx-系数与断流恢复修复)。
+官方 FFmpeg 仍缺少 MSMPEG4 M2M 映射；其生产构建保持原版。
 
 ### DivX 3.11 主机封装
 
@@ -93,13 +93,12 @@ Linux 5.15.79 缺少 `DIV3` FOURCC，官方 FFmpeg 缺少 MSMPEG4 M2M
 python3 scripts/divx3-frame.py sample.avi build/reports/divx/sample
 ```
 
-生成的 `sample.es` 与 `sample.pts` 用于试验输入。5.15.79 无对应
-压缩 FOURCC，官方 FFmpeg 无 MSMPEG4 M2M 包装器。驱动已实现前缀
-空间及 VIFIFO 余量核算，并以标准 m2m 输入实测两条归档样片各
-50/50。两种 STREAMOFF 顺序的同 fd 重开，以及含起始码非法包被拒绝后的
-新会话恢复已通过完整内容验收。损坏负载进入固件后的恢复与两条合成流
-的画质仍待验收，见
-[DivX 固件对照](validation-records.md#11-30-divx-固件对照)。
+生成的 `sample.es` 与 `sample.pts` 用于厂商封装对照。标准 `DIV3` 客户端
+提交原始压缩包，由驱动生成会话/逐帧头并规范化 intra escape-2；不能再
+把已经封装的输入传给该入口。Linux 5.15.79 原 UAPI 缺少该 FOURCC，
+项目接口定义提供 `DIV3`。官方 FFmpeg 无 MSMPEG4 M2M 包装器。
+当前有界 I/P 内容、取消和损坏输入恢复已通过；所有旧变体及所有损坏
+模式的兼容性未穷尽，见[修复验收](validation-records.md#12-03-divx-系数与断流恢复修复)。
 [封装脚本](../scripts/divx3-frame.py) ·
 [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29)
 

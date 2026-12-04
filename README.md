@@ -11,7 +11,7 @@ removable runtime device-tree overlay. No replacement boot kernel is needed.
 
 | Path | Scope |
 | --- | --- |
-| Decode | H.264/HEVC Main 8-bit, HEVC tiles/dependent slices, H.263 and standalone JPEG have bounded content checks. MPEG-2/4 and VC-1/WMV3 tails and cancellation were checked on short vectors; MPEG-4 B-picture resync and VC-1 interlaced/HD limits remain. |
+| Decode | H.264/HEVC Main 8-bit, HEVC tiles/dependent slices, H.263, DivX 3.11 I/P and standalone JPEG have bounded content checks. MPEG-2/4 and VC-1/WMV3 tails and cancellation were checked on short vectors; MPEG-4 B-picture resync and VC-1 interlaced/HD limits remain. |
 | H.264 encode | Baseline/Level 4.0, QP or VBR target control, YUV/RGB inputs, DMA-BUF input, multi-slice, SPS crop/VUI. |
 | JPEG encode | Quality 1–100, full-range YCbCr input, direct V4L2 client. |
 | Transcode | Deployed: one decoder plus one encoder; validated 1080p samples fit the original 64 MiB CMA. Shared-HCODEC scheduling has bounded two-session content checks; throughput and long soak remain open. |

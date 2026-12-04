@@ -4685,3 +4685,62 @@ v0.4.0 解码模块没有 `capture_ge2d` 参数，原恢复脚本会在该节点
 - **三平面 4:2:0 CAPTURE**：在 `ge2d/ge2d-layout.h`、`ge2d/ge2d-scale.h` 与 `ge2d/meson8b-ge2d.c` 中统一校验色度降采样 2:1 缩放上限（非 4:2:0 输入写入 3 平面 4:2:0 时），对 4:2:0 `planar3` 输入使用 8-bit `GREY->GREY`、对 `NV12`/`NV21` 使用 `sep_en=1`（`dst_mode_8b=1/2`）、对 `RGB*`/`UYVY` 使用全源双线性+`chroma_phase`，并拒绝指向 3 平面 4:2:0 `CAPTURE` 的双源混合；
 - **S805 `DST1` `UYVY` 实机核对**：使用独立仅保留 GE2D 的 volatile DT overlay 在 WanOS S805（`c1106280.blitter`）实测 `DST1` 16-bit `YUV422`（`dst_format=1, dst_cmap=0, LE=1`）：无论 `RGB24`、`NV12M`、`YUV420M` 还是 `UYVY` 输入，每像素只写出 `[0x00, Cr]` 而非打包 `[U0, Y0, V0, Y1]`，与 Hardkernel `amlvideo.c` 及主线 `meson-ge2d` 不把 `UYVY` 作为 `DST1` 输出一致，故保留 `UYVY` 仅用于 `OUTPUT`（`cap_supported = false`），`enum_fmt` 对外暴露 `out=21 / cap=20`；
 - **WanOS S805 有界实机结果**：临时卸载 `vdec`/`venc` 并通过 volatile overlay 加载 `meson8b-ge2d.ko`（SHA-256 `75be838cc43f0e52d7847c4c6199ad65020bc0b9bb48ad0d80bbd3c49a70e416`、`meson8b-runtime.ko` `e88dd31947056dcc416357ac25cfdbd1eb99a43d53d5c4e65a6be3e1b28c1b02`），自检通过并注册 `/dev/video0`。`ge2d-copy` 全 16 组 3 平面 4:2:0 测试全部 `PASS`（`NV12M`/`NV21M`/`YUV420`/`YUV420M`→`YUV420`/`YUV420M`/`YVU420`/`YVU420M`、自定义 `U/V` 跨距 `512/576`、裁剪、`384x96 -> 256x64` 移动彩条、`ROT90+HFLIP`、`ROT270+VFLIP` 与 `DMA-BUF` 导出）；自研 `RGB`/`UYVY` 探针验证 `enum_fmt` 数量与 `UYVY CAPTURE` 拒绝、非 `3 平面 4:2:0` 混合保护、`RGB24`/`BGRA32 -> NV12M/YUV420M/YVU420/YVU420M`（未缩放及 `ROT90`：`max_yd=1, max_cd=3..4`；2:1 缩小：`max_yd=1, max_cd=9`）以及 `UYVY -> YUV420M/YVU420M/YUV420`（`max_yd=0`, `max_cd=2..6`）；`dmesg` 增量无报错，试验结束后恢复原 `v0.6.25` 正式服务（`1c61fb49d47830eb40960606502d60bb55123250`、`pool_bytes=0`、`capture_ge2d=N`，五项容器及 HTTP `200` 正常），原始日志与校验和已在工作区外归档。
+
+## 12-03 DivX 系数与断流恢复修复
+
+OneCloud S805 / Linux 5.15.79-meson、64 MiB CMA，以 v0.6.25 为在役基线。
+`6c743e2` 通过有界 VLC 解析，将 Microsoft v3 intra escape-2 转成等价
+escape-3，修正 S805 的系数位置差异。固定 VLC 数据由原版 FFmpeg
+n7.0.2 源码复现，来源哈希与许可保留在仓库。准备缓存保留原始输入，
+FIFO 准入按规范化后的长度核算；大于 1 MiB 的导入包及 1916×1080
+语法在主机回归中验证。
+
+`0def524` 将 Meson8b 全 VDEC 复位放在 SRAM 上电之后，并在断电前
+等待 DCAC DMA。对应解码模块 SHA-256 为
+`3eb9b2046099018ad31d45d93f5546c2354fb5840dcf8a6ee175a1d4cfb87834`。
+536 幅 DivX 画面通过独立原版 FFmpeg 的全部 Y/U/V、显示顺序、PTS
+与 LAST/EOS 比对。两条此前超差的 320×240、352×288 合成流各 14/14，
+最大 16×16 亮度块 MAD 为 0.27。截断流后新会话连续三轮各 50/50，
+恢复首幅 MAD 为 0.094，最大局部亮度 MAD 为 0.938；被固件接受的
+纹理位翻转输入及随后正常重开也通过。
+
+此前按任何 `00 00 01` 拒绝负载的检查已移除：合法 352×288 包含
+`00 00 01 14`。拒绝以实际语法解析结果为准。既有 512 字节 DMA
+预取 padding 已覆盖边界，本次没有额外 DMA 越界修复。
+主机 212 项测试、C ASan/UBSan、ARM 双构建及 additive 补丁同步通过。
+实机每轮帧池归零，试验后恢复 v0.6.25、移除试验固件，五项 HTTP 健康。
+原件在工作区外本地校验归档。官方 FFmpeg 的 MSMPEG4 M2M 映射及
+全部旧变体兼容性仍由 [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) 跟踪。
+
+## v0.6.26 MPEG-1/2 尾帧修复
+
+OneCloud S805 / Linux 5.15.79-meson、64 MiB CMA，在 v0.6.25 基线上
+临时加载驱动提交 `fa787d78bab0b1d5151496d75f802887fa337dd2` 的候选解码模块，SHA-256 为
+`74dd7f34129d42e9b90e7b638136999dcb044bb614fdd17c1bce1a65c1bee289`。
+MPEG12 固件 SHA-256 为
+`b269290ce05f52bcd5f3e784ad33c2b10c688f22d70d07880af3671e053da461`。
+
+固定厂商微码的尾部发布路径缺少邮箱确认，第二参考发布又漏写完整
+`FRAME_OFFSET`。修复等待 BUFFEROUT 清零，再发布新元数据；完整复用
+原指令组装高、低 16 位偏移，保持调用方寄存器。驱动用合法 B-picture
+头完成最后一幅，再发送 sequence-end；MPEG-2 补 picture-coding extension，
+人工头编号避开最后输入及参考图像。按最后真实输入的字节边界排除人工
+画面，并在所有输入完成后才交付 LAST/EOS，未完成则报错。
+
+| 320×240 progressive 矩阵 | 完整内容与结束事件 |
+| --- | --- |
+| MPEG-1 B 流五轮及单 I 图像 | 150/150、1/1 |
+| MPEG-2 B 长流三轮、I/P 与短 B 五轮 | 450/450、30/30、50/50 |
+| 两种 STREAMOFF 顺序的同 fd 重播 | MPEG-1 66/66、MPEG-2 26/26，含取消前图像 |
+| 80 ms 慢消费 | 10/10 |
+
+样片为本机生成的 MPEG-1/2 裸流。30 帧 MPEG-1 与 150 帧 MPEG-2
+输入 SHA-256 分别为 `d33e8b1385222ac51bf898e0d4d53cb0f09bf5a3dfec7e6fdc9d9469be68e95f`、`9688ffb7cc28e3174c4177c5552ff4a5f88b4178daf7e86ff49f38b0b03e5463`。
+工作机原版 FFmpeg 独立软解，ffprobe `+genpts` 提供编码顺序 PTS。
+全部 783 幅的 Y/U/V、呈现顺序、PTS、LAST/EOS 通过，最大 16×16
+亮度块 MAD 为 0.473（门槛 2）。每轮帧池归零；源码及模块与最终候选
+逐字节一致，ARM 双构建、微码指令/寄存器/偏移回归通过。
+试验后恢复 v0.6.25、原 MPEG12 固件和默认 NEON，五项 HTTP 健康。
+失败候选及原始画面经 SHA-256 校验后在工作区外本地归档；本轮没有
+扩展到交错场、其他尺寸或长期压力。发行包与热部署复验另行记录。
+[#35](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/35)

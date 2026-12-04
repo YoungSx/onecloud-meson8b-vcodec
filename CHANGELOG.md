@@ -7,6 +7,21 @@ changed.
 
 ## Unreleased
 
+## v0.6.26 — 2026-12-04
+
+- Preserve MPEG-1/2 tail picture metadata until its mailbox is acknowledged,
+  complete the final B picture before flushing references, and discard the
+  synthetic drain picture.
+- Decode DivX 3.11 through its own `DIV3` input format and firmware, and expose
+  compatible MPEG-4 Part 2 streams through `XVID`.
+- Rewrite Microsoft v3 intra second escapes to equivalent third escapes before
+  hardware decoding, with bounded VLC parsing and private preparation buffers.
+- Admit prepared packets using their resulting FIFO size and preserve raw input
+  while backpressure delays submission.
+- Reset Meson8b decoder state after enabling its memories and wait for DCAC DMA
+  before power-off.
+- Add same-fd cancellation/replay to the direct V4L2 client and fail incomplete
+  DivX output even when the decoder returns `LAST` and `EOS`.
 - Add an opt-in `EXPECT_CAPTURE_ERRORS` check to the direct V4L2 decode client:
   it pairs each zero-payload ERROR buffer with one input timestamp and still
   requires real pictures, `LAST` and `EOS`; unset runs keep failing fast.
