@@ -7,13 +7,15 @@ changed.
 
 ## Unreleased
 
+## v0.6.29 — 2026-12-04
+
 - Align `meson8b_swap64_neon()` to 16-byte boundaries (`8`-byte peel plus `:128`
   NEON load/store pairs with dual `+192/+224`-byte read-ahead) and switch
   decoder capture pool, encoder job, and GE2D workers from `CPU0`-bound
   `schedule_work()` to `system_unbound_wq`.
-- Document S805 HighMem CMA `dma_sync_single_for_cpu` overhead, `CPU0`-pinned
-  IRQs, write-combine encoder staging behavior, and the ~1.2 GB/s DDR bus limit
-  observed under unmodified FFmpeg 3-copy MMAP 1080p transcode (`#7`, `#14`).
+- Cover all source and destination alignments in the ARM NEON swap regression,
+  including the scalar-sized tail and bytes outside the destination range.
+- Record memory-copy and scheduling measurements for the default NEON path.
 
 ## v0.6.28 — 2026-12-04
 

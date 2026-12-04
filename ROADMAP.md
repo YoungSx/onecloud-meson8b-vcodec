@@ -33,7 +33,7 @@ issue，同阶段的主机开发、回归和可独立验收任务继续推进。
 | --- | --- | --- | --- |
 | 1 | P1 | 减少拷贝：已通过 `1080p->720p` DRM dumb(4) `vdec->venc` 60/60（`direct=60, copy_ns=0, wall=6342 ms`）与 12+ `1080p` dumb 耗尽 64 MiB CMA 测界；标准 `1080p` 管道收益与长稳待完成 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) |
 | 2 | P1 | GE2D缩放：`1080p->720p` 60/60 已通过回压及两种 `STREAMOFF`+重开；标准客户端及 `1080p` 全链待完成 | [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32) |
-| 3 | P1 | 持续测量并闭环官方工具/OpenList原命令的1080p视频+AAC/HLS收益；官方 7.0.2 `1080p` 300/300 约 `0.857×`，候选已通过 `vdec` 16B 对齐 NEON 与 `system_unbound_wq` 派发加速单解码/编码（`encode-test` `32.14 fps`、`dec_300` `8.21 s`），并确认未改 FFmpeg 三次 1080p MMAP 拷贝受限约 `1.2 GB/s` DDR 总线（`av_300` `12.26 s / 0.82×`），`1.3×` 仍待零拷贝与安全并发条件 | [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) |
+| 3 | P1 | 持续测量并闭环官方工具/OpenList原命令的1080p视频+AAC/HLS收益；官方 7.0.2 `1080p` 300/300 约 `0.857×`，候选已通过 `vdec` 16B 对齐 NEON 与 `system_unbound_wq` 派发加速单解码/编码（`encode-test` `32.14 fps`、`dec_300` `8.21 s`），完整 MMAP 转码仍为 `0.82×`，复制和内存竞争继续测量（`av_300` `12.26 s`），`1.3×` 仍待完整链优化验收 | [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) |
 | 随主线分阶段 | P1 | GE2D图像处理：扩展格式/矩阵/旋转、9/9 纹理 alpha 混合（`max_err <= 1`）、单队列取消，以及 DMA 排空后模拟超时的隔离与重载通过。真实硬件超时与生产默认启用待验证。 | [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) |
 
 11-29 增量：标准 COMPOSE 与 CAPTURE 缓冲几何分离、共享取消消费者先停，

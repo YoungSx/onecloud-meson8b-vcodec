@@ -575,7 +575,7 @@ encoder copied/copy_ns=0。正式NEON继续使用原模块，可选GE2D修复单
 `5.15.79-meson` 上默认 NEON `1080p` 的 CPU/总线与调度瓶颈：
 
 - **平台物理与调度证据**：
-  - `/proc/zoneinfo` 显示全量 64 MiB CMA（`65536` 页）位于 `ZONE_HIGHMEM`（`Normal`
+  - `/proc/zoneinfo` 显示CMA 页位于 `ZONE_HIGHMEM`（`Normal`
     `nr_free_cma=0`）。因此每帧 `1080p`（`765` 页）的 `dma_sync_single_for_cpu`
     在 `arch/arm/mm/dma-mapping.c` 逐页循环执行 `kmap_atomic`/`kunmap_atomic` 与
     PL310 `outer_inv_range`（每帧约 `97,920` 次 L2 MMIO 缓存行操作）。
@@ -604,5 +604,6 @@ encoder copied/copy_ns=0。正式NEON继续使用原模块，可选GE2D修复单
     `v0.6.28` `12.93 s` / `12.25 s`）仍受限于未修改 FFmpeg MMAP 管道每帧 3 次全帧 1080p
     传输（`vdec` NEON → FFmpeg 解码 `CAPTURE` → FFmpeg 编码 `OUTPUT` → `VENC_INPUT` WC，
     加上编解码硬件参考帧合计约 `49 MiB/帧` DRAM 流量），在并行阶段将 `dec_conv` 从约
-    `9.35 ms` 拉高至 `17.77 ms`、`enc_copy` 拉高至 `5.74 ms`，触及 S805 约 `1.1–1.2 GB/s`
-    DDR 总线物理上限；不改用零拷贝传输时无法达到 `1.3×`。
+    `9.35 ms` 拉高至 `17.77 ms`、`enc_copy` 拉高至 `5.74 ms`，显示并发时转换与复制成本显著上升。约 `49 MiB/帧` 和 `1.1–1.2 GB/s`
+    为访问量估计，尚缺内存控制器计数验证。当前候选未达到 `1.3×`，继续由 #7
+    测量完整应用路径的复制、调度与内存开销。
