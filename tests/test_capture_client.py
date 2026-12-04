@@ -9,6 +9,84 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CaptureClientTests(unittest.TestCase):
+    def test_exported_capture_survives_queue_reallocation_and_detects_overwrite(self):
+        code = r'''
+#include <stdlib.h>
+static void *snapshot_malloc(size_t size);
+#define malloc snapshot_malloc
+#define ioctl mock_ioctl
+#define munmap mock_munmap
+#define close mock_close
+#define main diagnostic_main
+#include "res-switch-test.c"
+#undef main
+#undef malloc
+#include <assert.h>
+#include <stdarg.h>
+#include <sys/wait.h>
+static unsigned char memory[4][64];
+static unsigned released[4],syncs[4];
+static unsigned fail_allocation,allocations;
+static void *snapshot_malloc(size_t size){
+ return ++allocations==fail_allocation?NULL:malloc(size);
+}
+int mock_ioctl(int file,unsigned long request,...){
+ va_list ap;va_start(ap,request);struct dma_buf_sync *s=va_arg(ap,void *);va_end(ap);
+ assert(file>=17&&file<=20&&request==DMA_BUF_IOCTL_SYNC);
+ assert(s->flags==(DMA_BUF_SYNC_READ|((syncs[file-17]++&1)?DMA_BUF_SYNC_END:DMA_BUF_SYNC_START)));
+ return 0;
+}
+int mock_munmap(void *address,size_t length){
+ assert(length==64);
+ for(unsigned i=0;i<4;i++)if(address==memory[i]){assert(released[i]<2);released[i]++;return 0;}
+ assert(false);return -1;
+}
+int mock_close(int file){assert(file>=17&&file<=20&&released[file-17]<2);released[file-17]++;return 0;}
+int main(void){
+ capture_orphan_check=true;ncap=2;
+ for(unsigned i=0;i<4;i++){
+  memset(memory[i],i+1,64);
+  capbufs[i/2].nplanes=2;
+  capbufs[i/2].planes[i%2]=(struct plane){.start=memory[i],.length=64,.dma_fd=17+(int)i};
+ }
+ capture_retire();
+ assert(retired_capture.nplanes==2&&!capbufs[0].nplanes);
+ capture_cleanup();
+ assert(!ncap&&!released[0]&&!released[1]&&released[2]==2&&released[3]==2);
+ /* Reallocating and decoding into new CAPTURE memory preserves the old export. */
+ memset(memory[2],0x45,64);memset(memory[3],0x67,64);
+ capture_retired_verify();
+ pid_t child=fork();assert(child>=0);
+ if(!child){memory[1][63]^=1;capture_retired_verify();_exit(99);}
+ int status;assert(waitpid(child,&status,0)==child);
+ assert(WIFEXITED(status)&&WEXITSTATUS(status)==1);
+ capture_retired_verify();capture_retired_release();capture_retired_release();
+ for(unsigned i=0;i<4;i++)assert(released[i]==2);
+ assert(!retired_capture.nplanes);
+ /* A second-plane allocation failure leaves exactly one owner of each plane. */
+ child=fork();assert(child>=0);
+ if(!child){
+  memset(released,0,sizeof(released));memset(syncs,0,sizeof(syncs));
+  ncap=1;capbufs[0].nplanes=2;allocations=0;fail_allocation=2;
+  for(unsigned i=0;i<2;i++)
+   capbufs[0].planes[i]=(struct plane){.start=memory[i],.length=64,.dma_fd=17+(int)i};
+  atexit(capture_retired_release);atexit(capture_cleanup);
+  capture_retire();_exit(99);
+ }
+ assert(waitpid(child,&status,0)==child);
+ assert(WIFEXITED(status)&&WEXITSTATUS(status)==1);
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'test.c').write_text(code)
+            subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                            '-I', str(ROOT / 'tests'), str(root / 'test.c'),
+                            '-o', str(root / 'test')], check=True)
+            subprocess.run([str(root / 'test')], check=True)
+
     def test_same_fd_restart_requires_an_explicit_cancellation(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / 'client'
@@ -16,7 +94,8 @@ class CaptureClientTests(unittest.TestCase):
                             str(ROOT / 'tests/res-switch-test.c'), '-o', str(binary)], check=True)
             env = {key: value for key, value in os.environ.items()
                    if key not in ('CAPTURE_DMABUF', 'CAPTURE_EXPORT', 'ENCODE_DEVICE',
-                                  'ENCODE_STREAM', 'STREAMOFF_AFTER')}
+                                  'ENCODE_STREAM', 'STREAMOFF_AFTER',
+                                  'CAPTURE_ORPHAN_CHECK')}
             for value, cancel_after in (('1', None), ('1', '0'), ('2', '3')):
                 with self.subTest(value=value, cancel_after=cancel_after):
                     env['RESTART_AFTER_STREAMOFF'] = value
@@ -26,6 +105,15 @@ class CaptureClientTests(unittest.TestCase):
                                             env=env, capture_output=True)
                     self.assertEqual(result.returncode, 2)
                     self.assertIn(b'RESTART_AFTER_STREAMOFF requires', result.stderr)
+            for value, export in (('1', None), ('0', '1'), ('2', '1')):
+                env['CAPTURE_ORPHAN_CHECK'] = value
+                env.pop('CAPTURE_EXPORT', None)
+                if export:
+                    env['CAPTURE_EXPORT'] = export
+                result = subprocess.run([str(binary), '/dev/absent', '/dev/absent'],
+                                        env=env, capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b'CAPTURE_ORPHAN_CHECK requires', result.stderr)
 
     def test_source_change_requires_successful_capture_last(self):
         code = r'''

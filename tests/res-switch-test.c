@@ -12,6 +12,9 @@
  * OUTPUT_BUFFERS=1..4 sets the number of compressed-input buffers (default 4).
  * CAPTURE_DMABUF=/dev/dri/cardN imports DRM dumb buffers into CAPTURE.
  * CAPTURE_EXPORT=1 exports the decoder's MMAP CAPTURE planes with EXPBUF.
+ * CAPTURE_ORPHAN_CHECK=1 retains an exported buffer across CAPTURE reallocation
+ * and checks that subsequent decoding preserves it; requires CAPTURE_EXPORT=1
+ * and a resolution change or RESTART_AFTER_STREAMOFF.
  * COMPOSE_SIZE=WxH sets the visible rectangle via standard S_SELECTION.
  * CAPTURE_SIZE=WxH requests an exact scaled output after SOURCE_CHANGE.
  * CAPTURE_DELAY_MS=0..1000 holds each dequeued picture before returning it.
@@ -70,6 +73,9 @@ struct buffer {
 static int fd;
 static int capture_drm = -1;
 static bool capture_export;
+static bool capture_orphan_check;
+static struct buffer retired_capture;
+static void *retired_contents[VIDEO_MAX_PLANES];
 static bool trace_v4l2;
 static struct buffer outbufs[N_OUT], capbufs[MAX_CAP];
 static int ncap;
@@ -460,6 +466,61 @@ static void capture_sync(struct plane *plane, uint64_t flags)
 		perror("CAPTURE DMA_BUF_SYNC");
 		exit(1);
 	}
+}
+
+static void capture_retired_release(void)
+{
+	for (int i = 0; i < retired_capture.nplanes; i++) {
+		struct plane *plane = &retired_capture.planes[i];
+
+		munmap(plane->start, plane->length);
+		close(plane->dma_fd);
+		free(retired_contents[i]);
+		retired_contents[i] = NULL;
+	}
+	memset(&retired_capture, 0, sizeof(retired_capture));
+}
+
+static void capture_retired_verify(void)
+{
+	for (int i = 0; i < retired_capture.nplanes; i++) {
+		struct plane *plane = &retired_capture.planes[i];
+		bool changed;
+
+		capture_sync(plane, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+		changed = memcmp(plane->start, retired_contents[i], plane->length) != 0;
+		capture_sync(plane, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+		if (changed) {
+			fprintf(stderr, "orphaned CAPTURE plane %d was overwritten\n", i);
+			exit(1);
+		}
+	}
+}
+
+/* Keep both the mapping and exported fd alive after REQBUFS(0). */
+static void capture_retire(void)
+{
+	if (!capture_orphan_check || !ncap)
+		return;
+	capture_retired_verify();
+	capture_retired_release();
+	for (int i = 0; i < capbufs[0].nplanes; i++) {
+		struct plane *plane = &capbufs[0].planes[i];
+
+		retired_contents[i] = malloc(plane->length);
+		if (!retired_contents[i]) {
+			perror("orphaned CAPTURE snapshot");
+			exit(1);
+		}
+		retired_capture.planes[i] = *plane;
+		retired_capture.nplanes++;
+		*plane = (struct plane){ .dma_fd = -1 };
+		plane = &retired_capture.planes[i];
+		capture_sync(plane, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+		memcpy(retired_contents[i], plane->start, plane->length);
+		capture_sync(plane, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+	}
+	memset(&capbufs[0], 0, sizeof(capbufs[0]));
 }
 
 static void capture_cleanup(void)
@@ -982,6 +1043,7 @@ static void reinit_capture(void)
 		encode_stop(true);
 		xioctl(VIDIOC_STREAMOFF, &type, "STREAMOFF(CAPTURE)");
 	}
+	capture_retire();
 	capture_cleanup();
 	{
 		struct v4l2_requestbuffers rb = {0};
@@ -1077,6 +1139,13 @@ int main(int argc, char **argv)
 		}
 		capture_export = true;
 	}
+	if (getenv("CAPTURE_ORPHAN_CHECK")) {
+		if (strcmp(getenv("CAPTURE_ORPHAN_CHECK"), "1") || !capture_export) {
+			fprintf(stderr, "CAPTURE_ORPHAN_CHECK requires 1 and CAPTURE_EXPORT=1\n");
+			return 2;
+		}
+		capture_orphan_check = true;
+	}
 	if (getenv("CAPTURE_DMABUF")) {
 		capture_drm = open(getenv("CAPTURE_DMABUF"), O_RDWR | O_CLOEXEC);
 		if (capture_drm < 0) {
@@ -1084,6 +1153,7 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
+	atexit(capture_retired_release);
 	atexit(capture_cleanup);
 	if (parse_capture_size(getenv("CAPTURE_SIZE"))) {
 		fprintf(stderr, "CAPTURE_SIZE must be an even WxH up to 1920x1088\n");
@@ -1501,6 +1571,7 @@ start_session:
 
 					if (!restart_after_streamoff)
 						return 0;
+					capture_retire();
 					capture_cleanup();
 					xioctl(VIDIOC_REQBUFS, &request, "REQBUFS(0,CAPTURE)");
 					for (unsigned int i = 0; i < output_count; i++) {
@@ -1551,6 +1622,15 @@ start_session:
 						return 1;
 					}
 					encode_stop(true);
+					if (capture_orphan_check) {
+						if (!retired_capture.nplanes) {
+							fprintf(stderr, "orphan check needs CAPTURE reallocation\n");
+							return 1;
+						}
+						capture_retired_verify();
+						printf("CAPTURE_ORPHAN verified planes=%d\n",
+						       retired_capture.nplanes);
+					}
 					if (encode_stream && fclose(encode_stream)) {
 						perror("encoded stream close");
 						return 1;
