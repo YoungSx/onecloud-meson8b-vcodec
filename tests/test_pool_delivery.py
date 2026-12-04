@@ -21,7 +21,8 @@ struct amvdec_picture {u32 timestamp;struct amvdec_picture *next;};
 struct amvdec_frame_pool {int lock,work;struct {u32 len;} state;struct amvdec_picture picture[4];};
 struct core {void *dev;u32 pool_waiting_peak;};
 struct amvdec_session {struct amvdec_frame_pool pool;struct core *core;};
-static int locked,aborted,scheduled;
+static int locked,aborted,scheduled,unbound_wq;
+#define system_unbound_wq (&unbound_wq)
 #define max(a,b) ((a)>(b)?(a):(b))
 #define dev_err(...) ((void)0)
 static void mutex_lock(int *p){(void)p;assert(!locked);locked=1;}
@@ -29,6 +30,7 @@ static void mutex_unlock(int *p){(void)p;assert(locked);locked=0;}
 static int meson8b_pool_push(void *p,u32 slot){if(slot>=4)return -1;((u32*)p)[0]++;return 0;}
 static void amvdec_abort(struct amvdec_session *s){(void)s;assert(!locked);aborted++;}
 static void schedule_work(int *p){(void)p;assert(!locked);scheduled++;}
+static void queue_work(int *wq,int *p){assert(wq==&unbound_wq);schedule_work(p);}
 """
             + source[source.index('void amvdec_picture_free_repeats('):
                      source.index('static void amvdec_pool_forget_pictures(')]

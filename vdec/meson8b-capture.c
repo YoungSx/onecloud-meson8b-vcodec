@@ -8,6 +8,7 @@
 #include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
+#include <linux/workqueue.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-mem2mem.h>
 #include <media/videobuf2-core.h>
@@ -748,7 +749,7 @@ void amvdec_pool_push(struct amvdec_session *sess, u32 slot,
 					    pool->state.len);
 	mutex_unlock(&pool->lock);
 	/* Let the IRQ acknowledge firmware while conversion runs separately. */
-	schedule_work(&pool->work);
+	queue_work(system_unbound_wq, &pool->work);
 }
 
 static void amvdec_pool_work(struct work_struct *work)
@@ -775,7 +776,7 @@ static void amvdec_pool_work(struct work_struct *work)
  */
 void amvdec_pool_capture_queued(struct amvdec_session *sess)
 {
-	schedule_work(&sess->pool.work);
+	queue_work(system_unbound_wq, &sess->pool.work);
 }
 
 /* End the CAPTURE stream as @end describes, after every waiting picture. */
@@ -784,7 +785,7 @@ void amvdec_pool_end(struct amvdec_session *sess, enum amvdec_pool_end end)
 	mutex_lock(&sess->pool.lock);
 	sess->pool.end = end;
 	mutex_unlock(&sess->pool.lock);
-	schedule_work(&sess->pool.work);
+	queue_work(system_unbound_wq, &sess->pool.work);
 }
 
 /*

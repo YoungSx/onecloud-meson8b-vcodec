@@ -568,3 +568,41 @@ encoder copied/copy_ns=0。正式NEON继续使用原模块，可选GE2D修复单
     （稳态均值 `1640 ms / 1225 ms`，`convert_ms` 降低约 **8.6%** 至 `20.42 ms/frame`，
     并消除 `r1` 冷路径毛刺）。实测时钟树显示 `clk81=159.375 MHz`，约 `20 ms/frame` 为当前
     S805 `clk81` 域 GE2D 读写约 6 MiB/帧的内存带宽极限。
+
+## 12-04 默认 NEON 对齐优化与 unbound workqueue 分阶段实测
+
+在禁用 GE2D（`capture_ge2d=N`、`#34` 约束下生产安全路径）前提下，进一步分解 S805
+`5.15.79-meson` 上默认 NEON `1080p` 的 CPU/总线与调度瓶颈：
+
+- **平台物理与调度证据**：
+  - `/proc/zoneinfo` 显示全量 64 MiB CMA（`65536` 页）位于 `ZONE_HIGHMEM`（`Normal`
+    `nr_free_cma=0`）。因此每帧 `1080p`（`765` 页）的 `dma_sync_single_for_cpu`
+    在 `arch/arm/mm/dma-mapping.c` 逐页循环执行 `kmap_atomic`/`kunmap_atomic` 与
+    PL310 `outer_inv_range`（每帧约 `97,920` 次 L2 MMIO 缓存行操作）。
+  - `/proc/interrupts` 显示所有平台与编解码中断（`mmc`、`usb1`、`usb2`、`eth0`、
+    `vdec`、`esparserirq`、`venc`）均在 `CPU0` 上运行；此前 `schedule_work()` 将解码
+    帧池转换、编码与 GE2D 工作项固定派发到同一核。
+  - 时钟树实测：`vdec_1 = 182.142857 MHz`、`vdec_hevc = 255 MHz`、`vdec_hcodec = 318.75 MHz`、
+    `clk81 = 159.375 MHz`。
+- **代码改动与否决项**：
+  - `vdec/meson8b-swap-neon.c` 增加 8 字节起始对齐修整、双路 `+192/+224` 字节 `pld`
+    预取与 ARM `:128`（16 字节对齐）NEON 循环；S805 Cortex-A5 微基准将 3,133,440 B
+    （4 组轮换 L2 冷读取）转换由 `3.59 ms`（`873.0 MB/s`）提升至 `2.84 ms`（`1104.7 MB/s`）。
+  - `vdec/meson8b-capture.c`、`venc/venc.c` 与 `ge2d/meson8b-ge2d.c` 将转换/编码/GE2D
+    工作项改由 `queue_work(system_unbound_wq, ...)` 调度，允许负载均衡到 `CPU1..CPU3`。
+  - 实测否决为编码输入（`venc_stage_input`）引入 `meson8b_copy_neon`：`VENC_INPUT`
+    采用 `DMA_ATTR_WRITE_COMBINE`，在役 `v0.6.28` 内核 `memcpy` 的 `encode-test`
+    已达到 `copy_ms = 3.326..3.382 ms`（`wall = 1.965..2.031 s`、`loop_us = 1706727..1805760`），
+    试验候选改用 NEON 写入未见提速（`wall = 1.995 s`、`loop_us = 1736131`，`vonly_300`
+    `12.80 s` 对比 `12.93 s`、`av_300` `12.24 s` 对比 `12.25 s`），终版已移除该编码端增量。
+- **终版候选实机对照与 `1.3×` 瓶颈结论**（同机保留 5 个运行容器、结束后自动恢复 `v0.6.28`，详见[验证记录](validation-records.md#12-04-默认-neon-16-字节对齐与-system_unbound_wq-候选实测)）：
+  - `encode-test`（`1920x1080` NV12 60 帧）提升至 `1.867 s`（`32.14 fps`、`copy_ms=3.090 ms`、`loop_us=1611286`）。
+  - OpenList 同款 300 帧 `1080p` 解码（`-num_output_buffers 2`）由 `v0.6.28` `8.59 s`
+    改善至 `8.21 s`（`1.23×`，`dec_conv=9.35 ms`）；双进程并发 `dec 150 + enc 150`
+    由 `6.87 s` 缩短至 `6.06 s`（`dec_f=156, enc_f=150`）。
+  - 完整 OpenList 300 帧转码（`vonly_300 13.35 s / 0.75×`、`av_300 12.26 s / 0.82×`，对比
+    `v0.6.28` `12.93 s` / `12.25 s`）仍受限于未修改 FFmpeg MMAP 管道每帧 3 次全帧 1080p
+    传输（`vdec` NEON → FFmpeg 解码 `CAPTURE` → FFmpeg 编码 `OUTPUT` → `VENC_INPUT` WC，
+    加上编解码硬件参考帧合计约 `49 MiB/帧` DRAM 流量），在并行阶段将 `dec_conv` 从约
+    `9.35 ms` 拉高至 `17.77 ms`、`enc_copy` 拉高至 `5.74 ms`，触及 S805 约 `1.1–1.2 GB/s`
+    DDR 总线物理上限；不改用零拷贝传输时无法达到 `1.3×`。

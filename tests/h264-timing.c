@@ -189,7 +189,10 @@ static irqreturn_t vdec_isr(int irq, void *data);
 static irqreturn_t vdec_threaded_isr(int irq, void *data);
 void amvdec_pool_push(struct amvdec_session *, u32, const struct amvdec_picture *);
 
+static int unbound_wq;
+#define system_unbound_wq (&unbound_wq)
 static void schedule_work(struct work_struct *work) { work->pending = true; }
+static void queue_work(int *wq, struct work_struct *work) { assert(wq == &unbound_wq); schedule_work(work); }
 static void cancel_work_sync(struct work_struct *work) { work->pending = false; }
 static u32 amvdec_read_dos(struct amvdec_core *core, u32 reg)
 {

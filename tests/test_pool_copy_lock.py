@@ -42,7 +42,8 @@ struct amvdec_codec_ops {void *recycle;};struct format {struct amvdec_codec_ops 
 struct core {void *dev;u32 pool_waiting_peak;};
 struct amvdec_session {struct meson_capture_geometry capture;struct format *fmt_out;struct core *core;struct amvdec_frame_pool pool;u32 sequence_cap;void *m2m_ctx;};
 static struct amvdec_session session;static struct amvdec_vb2_buffer buffers[3];
-static int pool_locked,delivery_locked,copies,cursor,done,scheduled;
+static int pool_locked,delivery_locked,copies,cursor,done,scheduled,unbound_wq;
+#define system_unbound_wq (&unbound_wq)
 static void mutex_lock(int *p){if(p==&session.pool.lock){assert(!pool_locked);pool_locked=1;}else{assert(!delivery_locked);delivery_locked=1;}}
 static void mutex_unlock(int *p){if(p==&session.pool.lock){assert(pool_locked);pool_locked=0;}else{assert(delivery_locked);delivery_locked=0;}}
 static u32 amvdec_get_output_size_wh(u32 w,u32 h){assert(w==8&&h==8);return 128;}
@@ -53,6 +54,7 @@ static void vb2_set_plane_payload(struct vb2_buffer *b,int p,u32 n){(void)b;asse
 static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,int state){(void)b;assert(state==1);done++;}
 static void amvdec_pool_end_locked(struct amvdec_session *s){assert(!s->pool.state.len);}
 static void schedule_work(int *p){(void)p;assert(!pool_locked);scheduled++;}
+static void queue_work(int *wq,int *p){assert(wq==&unbound_wq);schedule_work(p);}
 static void amvdec_pool_push(struct amvdec_session *,u32,const struct amvdec_picture *);
 static int amvdec_meson8b_copy_capture(struct amvdec_session *s,const struct amvdec_geometry *g,const struct amvdec_shadow *shadow,struct vb2_buffer *b){(void)g;(void)shadow;(void)b;assert(!pool_locked && delivery_locked);assert(s->pool.state.waiting&1);if(!copies){assert(!meson8b_pool_release(&s->pool.state,0));assert(meson8b_pool_take(&s->pool.state)==1);struct amvdec_picture next={.geo={16,16},.timestamp=84,.eos=true};amvdec_pool_push(s,1,&next);}copies++;return 0;}
 """.replace("POOL_HEADER", str(ROOT / "vdec/meson8b-pool.h")).replace("CAPTURE_HEADER", str(ROOT / "vdec/capture-geometry.h"))

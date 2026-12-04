@@ -13,7 +13,7 @@ class Ge2dQueueTests(unittest.TestCase):
         helpers = source[source.index("static bool ge2d_is_nv12("):
                          source.index("static void ge2d_work(")]
         worker = source[source.index("static void ge2d_work("):
-                        source.index("static void ge2d_run(")]
+                        source.index("static const struct v4l2_m2m_ops ge2d_m2m_ops")]
         streaming = source[source.index("static void ge2d_queue("):
                            source.index("static const struct vb2_ops")]
         code = r'''
@@ -48,7 +48,9 @@ struct ge2d_ctx {struct v4l2_fh fh;struct meson8b_ge2d *core;struct v4l2_pix_for
 static struct meson8b_ge2d core;
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define to_vb2_v4l2_buffer(vb) container_of(vb,struct vb2_v4l2_buffer,vb2_buf)
-static int blit_error,finished,flushed;static unsigned commands;
+static int blit_error,finished,flushed,unbound_wq;static unsigned commands,queued_unbound;
+#define system_unbound_wq (&unbound_wq)
+static void queue_work(int *wq,struct work_struct *w){(void)w;assert(wq==&unbound_wq);queued_unbound++;}
 static int *locked;
 static int control_lock;
 static bool controls_sampled;
@@ -227,6 +229,8 @@ int main(void){
  s.vb2_buf.vb2_queue=&m.src;d.vb2_buf.vb2_queue=&m.dst;
  test_start_retry(&c,&m.src,&m.dst,&s,&d,false);
  test_start_retry(&c,&m.dst,&m.src,&d,&s,true);
+ unsigned before_run=queued_unbound;ge2d_run(&c);
+ assert(core.active==&c&&queued_unbound==before_run+1);
  return 0;
 }
 '''

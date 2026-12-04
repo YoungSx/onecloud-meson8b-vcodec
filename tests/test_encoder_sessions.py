@@ -98,3 +98,19 @@ int main(void){
 }
 '''
         self.compile_run(code)
+
+    def test_device_run_queues_on_unbound_workqueue(self):
+        source = (ROOT / "venc/venc.c").read_text()
+        body = source[source.index("static void venc_device_run("):
+                      source.index("static void venc_job_abort(")]
+        code = r'''
+#include <assert.h>
+struct work_struct {int unused;};
+struct venc_ctx {struct work_struct work;};
+static int unbound_wq,queued;
+#define system_unbound_wq (&unbound_wq)
+static void queue_work(int *wq,struct work_struct *w){assert(wq==&unbound_wq&&w);queued++;}
+''' + body + r'''
+int main(void){struct venc_ctx ctx={0};venc_device_run(&ctx);assert(queued==1);return 0;}
+'''
+        self.compile_run(code)

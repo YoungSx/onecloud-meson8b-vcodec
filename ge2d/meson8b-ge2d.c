@@ -1100,7 +1100,7 @@ static void ge2d_run(void *priv)
 	struct ge2d_ctx *ctx = priv;
 
 	ctx->core->active = ctx;
-	schedule_work(&ctx->core->work);
+	queue_work(system_unbound_wq, &ctx->core->work);
 }
 
 static const struct v4l2_m2m_ops ge2d_m2m_ops = {

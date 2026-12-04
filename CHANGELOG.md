@@ -7,6 +7,14 @@ changed.
 
 ## Unreleased
 
+- Align `meson8b_swap64_neon()` to 16-byte boundaries (`8`-byte peel plus `:128`
+  NEON load/store pairs with dual `+192/+224`-byte read-ahead) and switch
+  decoder capture pool, encoder job, and GE2D workers from `CPU0`-bound
+  `schedule_work()` to `system_unbound_wq`.
+- Document S805 HighMem CMA `dma_sync_single_for_cpu` overhead, `CPU0`-pinned
+  IRQs, write-combine encoder staging behavior, and the ~1.2 GB/s DDR bus limit
+  observed under unmodified FFmpeg 3-copy MMAP 1080p transcode (`#7`, `#14`).
+
 ## v0.6.28 — 2026-12-04
 
 - Add an opt-in CAPTURE orphan check to the direct decoder client. It retains

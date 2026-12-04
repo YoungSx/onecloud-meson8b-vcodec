@@ -18,6 +18,7 @@
 #include <linux/seq_file.h>
 #include <linux/platform_device.h>
 #include <linux/mfd/syscon.h>
+#include <linux/workqueue.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-ioctl.h>
 
@@ -1736,7 +1737,7 @@ static void venc_device_run(void *priv)
 {
 	struct venc_ctx *ctx = priv;
 
-	schedule_work(&ctx->work);
+	queue_work(system_unbound_wq, &ctx->work);
 }
 
 static void venc_job_abort(void *priv)
