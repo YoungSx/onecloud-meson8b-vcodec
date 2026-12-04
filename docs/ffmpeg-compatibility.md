@@ -40,6 +40,23 @@ standard driver controls. A saturated hardware target is not a missing bitrate
 option. OpenList can downscale from measured output with those explicit limits
 left blank; that is a measured average policy, not a CPB guarantee.
 
+## MPEG-1/2 解码时间戳
+
+FFmpeg 8.1.3 的裸 MPEG 视频 demuxer 声明 `AVFMT_NOTIMESTAMPS`。
+即使指定 `-fflags +genpts`，其 CLI 也会在解码前清除 PTS/DTS，实机
+OUTPUT QBUF 的时间戳为零。需要保留时间轴时使用携带 PTS 的容器，
+例如以下已验证的 MPEG-2 MPEG-TS 输入。MPEG-1 用 `mpeg1_v4l2m2m`。
+
+```sh
+ffmpeg -nostdin -copyts -c:v mpeg2_v4l2m2m -num_capture_buffers 4 \
+  -i input.ts -an -c:v rawvideo -pix_fmt yuv420p -threads:v 1 \
+  -fps_mode passthrough -enc_time_base demux -f nut output.nut
+```
+
+[裸流标记](https://github.com/FFmpeg/FFmpeg/blob/n8.1.3/libavformat/rawdec.h) ·
+[CLI 解码路径](https://github.com/FFmpeg/FFmpeg/blob/n8.1.3/fftools/ffmpeg_dec.c) ·
+[逐帧验收](validation-records.md#v0627-正式发行包与热部署)
+
 ## 编码 SPS 像素比例
 
 当前driver源码提供标准V4L2的SAR_ENABLE、SAR_IDC、EXT_SAR_WIDTH/HEIGHT。
