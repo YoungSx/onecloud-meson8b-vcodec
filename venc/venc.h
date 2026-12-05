@@ -18,6 +18,7 @@
 #include <media/v4l2-mem2mem.h>
 #include <media/videobuf2-v4l2.h>
 #include <media/videobuf2-vmalloc.h>
+#include <media/videobuf2-dma-contig.h>
 #include <linux/soc/amlogic/meson-canvas.h>
 
 #include "hcodec_regs.h"
@@ -170,6 +171,7 @@ static inline void *venc_stream_vaddr(struct venc_ctx *ctx)
 void venc_jpeg_init(struct venc_ctx *ctx);
 
 extern const struct vb2_mem_ops venc_input_memops;
+extern bool venc_input_contiguous;
 int venc_input_wait(struct vb2_buffer *vb);
 dma_addr_t venc_input_dma(struct vb2_buffer *vb, unsigned int plane);
 void venc_input_sync_for_device(struct vb2_buffer *vb);

@@ -1,4 +1,4 @@
-"""Both queue allocators use the advertised visible-plane image sizes."""
+"""Imported planes use visible sizes; direct MMAP includes hardware padding."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -18,19 +18,24 @@ class EncoderQueueLayoutTests(unittest.TestCase):
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <string.h>
 #include <linux/videodev2.h>
 typedef uint32_t u32;
 #define ALIGN(x,a) (((x)+(a)-1)&~((a)-1))
+#define max(a,b) ((a)>(b)?(a):(b))
+static bool venc_input_contiguous;
 struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3];};
 struct venc_ctx {u32 width,height,src_fourcc,dst_fmt;const struct venc_format *src;};
 struct device {int unused;};
-struct vb2_queue {u32 type,memory;struct venc_ctx *ctx;};
+struct vb2_queue {u32 type,memory;const void *mem_ops;struct venc_ctx *ctx;};
 struct vb2_buffer {struct vb2_queue *vb2_queue;u32 type,size[3],used[3];struct {u32 data_offset;} planes[3];};
 static struct venc_ctx *vb2_get_drv_priv(struct vb2_queue *q){return q->ctx;}
 static u32 vb2_plane_size(struct vb2_buffer *b,unsigned p){return b->size[p];}
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,unsigned p){return b->used[p];}
 static void vb2_set_plane_payload(struct vb2_buffer *b,unsigned p,u32 n){b->used[p]=n;}
+static u32 venc_coded_width(struct venc_ctx *c){return ALIGN(c->width,16);}
+static u32 venc_canvas_bytes(const struct venc_format *f,u32 w,unsigned p){return ALIGN(w,32)*f->halves[p]/2;}
 static void venc_fill_cap_fmt(struct venc_ctx *c,struct v4l2_pix_format_mplane *p,u32 f){
  (void)c;(void)f;p->num_planes=1;p->plane_fmt[0].sizeimage=1024*1024;
 }
@@ -64,6 +69,17 @@ int main(void){
   c.src_fourcc=V4L2_PIX_FMT_NV12;planes=0;
   assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL)&&planes==1&&sizes[0]==1280*c.height*3/2);
   c.src_fourcc=V4L2_PIX_FMT_NV12M;
+  venc_input_contiguous=true;planes=0;
+  assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL));
+  assert(sizes[0]==1280*ALIGN(c.height,16)&&sizes[1]==sizes[0]/2);
+  assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL));
+  sizes[1]--;assert(venc_queue_setup(&q,&buffers,&planes,sizes,NULL)==-EINVAL);
+  sizes[1]++;
+  if(c.height!=ALIGN(c.height,16)){
+   sizes[1]=1280*c.height/2;
+   assert(venc_queue_setup(&q,&buffers,&planes,sizes,NULL)==-EINVAL);
+  }
+  venc_input_contiguous=false;
  }
  return 0;
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
- * OUTPUT (raw frame) buffer memory. MMAP buffers stay vmalloc and are
- * copied into the staging buffer, so queued frames cost no CMA. DMA-BUF
+ * OUTPUT (raw frame) buffer memory. MMAP defaults to vmalloc with a
+ * staging copy; opt-in CMA allocation permits direct NV12M reads. DMA-BUF
  * imports are attached to the encoder for DMA: one that maps to a single
  * contiguous range can feed MFDIN directly, any other is read through a
  * CPU mapping into the staging buffer.
@@ -96,43 +96,49 @@ static void venc_in_unmap(void *buf_priv)
 	dma_buf_unmap_attachment(buf->attach, buf->sgt, DMA_TO_DEVICE);
 	buf->sgt = NULL;
 }
+
+static const struct vb2_mem_ops *venc_mmap_ops(void)
+{
+	return venc_input_contiguous ? &vb2_dma_contig_memops : &vb2_vmalloc_memops;
+}
+
 static void *venc_in_vaddr(struct vb2_buffer *vb, void *buf_priv)
 {
 	struct venc_import *buf = buf_priv;
 
 	if (vb->memory != V4L2_MEMORY_DMABUF)
-		return vb2_vmalloc_memops.vaddr(vb, buf_priv);
+		return venc_mmap_ops()->vaddr(vb, buf_priv);
 	if (!buf->map.vaddr && dma_buf_vmap(buf->attach->dmabuf, &buf->map))
 		return NULL;
 	return buf->map.is_iomem ? NULL : buf->map.vaddr;
 }
 
-/* MMAP buffers are plain vb2-vmalloc ones. */
+/* Imports retain their scatter-gather handling with either MMAP allocator. */
 static void *venc_in_alloc(struct vb2_buffer *vb, struct device *dev,
 			   unsigned long size)
 {
-	return vb2_vmalloc_memops.alloc(vb, dev, size);
+	return venc_mmap_ops()->alloc(vb, dev, size);
 }
 
 static void venc_in_put(void *buf_priv)
 {
-	vb2_vmalloc_memops.put(buf_priv);
+	venc_mmap_ops()->put(buf_priv);
 }
 
 static struct dma_buf *venc_in_get_dmabuf(struct vb2_buffer *vb, void *buf_priv,
 					  unsigned long flags)
 {
-	return vb2_vmalloc_memops.get_dmabuf(vb, buf_priv, flags);
+	return venc_mmap_ops()->get_dmabuf(vb, buf_priv, flags);
 }
 
 static int venc_in_mmap(void *buf_priv, struct vm_area_struct *vma)
 {
-	return vb2_vmalloc_memops.mmap(buf_priv, vma);
+	return venc_mmap_ops()->mmap(buf_priv, vma);
 }
 
 static unsigned int venc_in_num_users(void *buf_priv)
 {
-	return vb2_vmalloc_memops.num_users(buf_priv);
+	return venc_mmap_ops()->num_users(buf_priv);
 }
 
 const struct vb2_mem_ops venc_input_memops = {
@@ -165,17 +171,19 @@ int venc_input_wait(struct vb2_buffer *vb)
 	return 0;
 }
 
-/* Bus address of a DMA-BUF plane mapped as one contiguous range, else 0 */
+/* Bus address of a plane mapped as one contiguous range, else 0. */
 dma_addr_t venc_input_dma(struct vb2_buffer *vb, unsigned int plane)
 {
 	struct venc_import *buf = vb->planes[plane].mem_priv;
 
+	if (vb->memory == V4L2_MEMORY_MMAP && venc_input_contiguous)
+		return *(dma_addr_t *)vb2_dma_contig_memops.cookie(vb, buf);
 	if (vb->memory != V4L2_MEMORY_DMABUF || !buf->sgt || !buf->contiguous)
 		return 0;
 	return buf->dma_addr;
 }
 
-/* Refresh validated direct DMA-BUF planes before MFDIN reads them. */
+/* Refresh validated direct planes before MFDIN reads them. */
 void venc_input_sync_for_device(struct vb2_buffer *vb)
 {
 	unsigned int i;
@@ -183,7 +191,10 @@ void venc_input_sync_for_device(struct vb2_buffer *vb)
 	for (i = 0; i < vb->num_planes; i++) {
 		struct venc_import *buf = vb->planes[i].mem_priv;
 
-		dma_sync_sgtable_for_device(buf->attach->dev, buf->sgt, DMA_TO_DEVICE);
+		if (vb->memory == V4L2_MEMORY_MMAP && venc_input_contiguous)
+			vb2_dma_contig_memops.prepare(buf);
+		else
+			dma_sync_sgtable_for_device(buf->attach->dev, buf->sgt, DMA_TO_DEVICE);
 	}
 }
 

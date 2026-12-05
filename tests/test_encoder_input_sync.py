@@ -18,6 +18,7 @@ class EncoderInputSyncTests(unittest.TestCase):
 #include <errno.h>
 #include <stddef.h>
 #define V4L2_MEMORY_DMABUF 4
+#define V4L2_MEMORY_MMAP 1
 #define DMA_TO_DEVICE 1
 #define DMA_FROM_DEVICE 2
 typedef uintptr_t dma_addr_t;
@@ -25,7 +26,14 @@ struct dma_resv {long result;};struct device {int unused;};
 struct dma_buf {struct dma_resv *resv;};
 struct dma_buf_attachment {struct dma_buf *dmabuf;struct device *dev;};
 struct venc_import {struct dma_buf_attachment *attach;void *sgt;bool contiguous;dma_addr_t dma_addr;};
-struct vb2_buffer {unsigned memory,num_planes;struct {void *mem_priv;struct dma_buf *dbuf;void *vaddr;} planes[3];};
+static unsigned dc_syncs;
+static bool venc_input_contiguous;
+static dma_addr_t cma_address=0x200000;
+static void dc_prepare(void *p){assert(p);dc_syncs++;}
+static void *dc_cookie(void *vb,void *p){(void)vb;assert(p);return &cma_address;}
+static const struct {void (*prepare)(void *);void *(*cookie)(void *,void *);} vb2_dma_contig_memops={dc_prepare,dc_cookie};
+struct vb2_queue {const void *mem_ops;};
+struct vb2_buffer {unsigned memory,num_planes;struct vb2_queue *vb2_queue;struct {void *mem_priv;struct dma_buf *dbuf;void *vaddr;} planes[3];};
 static unsigned waits,syncs,begins,ends,vmaps;static int begin_error,end_error;static bool cpu_access;
 static void *expected_sgt[3];
 static unsigned msecs_to_jiffies(unsigned ms){assert(ms==1000);return 100;}
@@ -52,7 +60,8 @@ int main(void){
   attach[i]=(struct dma_buf_attachment){&dbuf[i],&dev};expected_sgt[i]=&attach[i];
   imports[i]=(struct venc_import){.attach=&attach[i],.sgt=&attach[i],.contiguous=true,.dma_addr=0x100000+i*0x10000};
  }
- int data=17;struct vb2_buffer b={.memory=V4L2_MEMORY_DMABUF,.num_planes=3,
+ struct vb2_queue queue={0};
+ int data=17;struct vb2_buffer b={.memory=V4L2_MEMORY_DMABUF,.num_planes=3,.vb2_queue=&queue,
   .planes={{&imports[0],&dbuf[0],&data},{&imports[1],&dbuf[1],&data},{&imports[2],&dbuf[2],&data}}};
  assert(!venc_input_wait(&b)&&waits==3);
  /* Each queued read checks the producer fence and refreshes its DMA view. */
@@ -82,6 +91,13 @@ int main(void){
  assert(!venc_input_dma(&b,0)&&syncs==12);
  assert(venc_input_begin_cpu(&b,0)==&data&&!venc_input_end_cpu(&b,0));
  assert(begins==old_begins&&ends==old_ends&&!cpu_access);
+ venc_input_contiguous=true;
+ assert(venc_input_dma(&b,0)==0x200000);
+ venc_input_sync_for_device(&b);
+ assert(dc_syncs==3&&syncs==12);
+ b.memory=V4L2_MEMORY_DMABUF;
+ assert(venc_input_dma(&b,0)==0x100000);
+ imports[0].contiguous=false;assert(!venc_input_dma(&b,0));
  return 0;
 }
 '''

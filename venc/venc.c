@@ -52,6 +52,10 @@
 #define ENC_HCODEC_RATE		318750000
 #define VENC_MAX_INSTANCES	8
 
+bool venc_input_contiguous;
+module_param_named(input_contiguous, venc_input_contiguous, bool, 0444);
+MODULE_PARM_DESC(input_contiguous, "Allocate raw MMAP input in CMA for direct hardware reads");
+
 /*
  * Chroma QP derived from luma QP (H.264 chroma QP table, clipped at 39
  * like the vendor driver).
@@ -1295,7 +1299,7 @@ static void venc_copy_rows(u8 *dst, u32 dst_stride, u8 *src, u32 src_stride,
 }
 
 /*
- * Point ctx->input at this frame's planes. A DMA-BUF NV12/NV21 frame whose
+ * Point ctx->input at this frame's planes. An NV12/NV21 frame whose
  * planes each map to one contiguous range with the canvas line width feeds
  * MFDIN in place. Single-plane NV12 also requires complete macroblock rows.
  * Anything else is copied into the staging buffer as the
@@ -1373,6 +1377,25 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 			  (u64)ctx->input[i] + plane_bytes <= (u64)U32_MAX + 1;
 	}
 	if (direct) {
+		if (b->memory == V4L2_MEMORY_MMAP &&
+		    venc_input_contiguous) {
+			for (i = 0; i < fmt->planes; i++) {
+				u32 stride = pix.plane_fmt[i].bytesperline;
+				u32 visible_rows = ctx->height / fmt->vsub[i];
+				u32 plane_rows = rows / fmt->vsub[i];
+				u32 row_bytes = ctx->width * fmt->halves[i] / 2;
+				u32 row;
+
+				dst = vb2_plane_vaddr(b, i);
+				if (!dst)
+					return -EFAULT;
+				for (row = 0; row < visible_rows; row++)
+					memset(dst + row * stride + row_bytes, 0,
+					       stride - row_bytes);
+				memset(dst + visible_rows * stride, 0,
+				       (plane_rows - visible_rows) * stride);
+			}
+		}
 		venc_input_sync_for_device(b);
 		ctx->core->direct_frames++;
 		return 0;
@@ -1579,6 +1602,12 @@ static int venc_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
 	} else {
 		venc_fill_cap_fmt(ctx, &pix, ctx->dst_fmt);
 	}
+	if (V4L2_TYPE_IS_OUTPUT(vq->type) && vq->memory == V4L2_MEMORY_MMAP &&
+	    venc_input_contiguous && ctx->src->planes == 2)
+		for (i = 0; i < pix.num_planes; i++)
+			pix.plane_fmt[i].sizeimage = max(pix.plane_fmt[i].sizeimage,
+				venc_canvas_bytes(ctx->src, venc_coded_width(ctx), i) *
+				ALIGN(ctx->height, 16) / ctx->src->vsub[i]);
 	if (*nplanes) {
 		if (*nplanes != pix.num_planes)
 			return -EINVAL;
@@ -1715,6 +1744,7 @@ static int venc_queue_init(void *priv, struct vb2_queue *src_vq,
 	src_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
 	src_vq->ops = &venc_vb2_ops;
 	src_vq->mem_ops = &venc_input_memops;
+	src_vq->dma_attrs = DMA_ATTR_WRITE_COMBINE;
 	src_vq->dev = ctx->core->dev;	/* DMA-BUF imports attach to the encoder */
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	src_vq->lock = &ctx->core->lock;
@@ -2047,7 +2077,8 @@ static int venc_try_fmt(struct file *file, void *fh, struct v4l2_format *f)
 		f->fmt.pix_mp.width = ALIGN(f->fmt.pix_mp.width, 2);
 		f->fmt.pix_mp.height = ALIGN(f->fmt.pix_mp.height, 2);
 		/* FFmpeg only knows packed RGB32/BGR32 by their old names */
-		fourcc = f->fmt.pix_mp.pixelformat == V4L2_PIX_FMT_NV12 ?
+		fourcc = f->fmt.pix_mp.pixelformat == V4L2_PIX_FMT_NV12 &&
+			 !venc_input_contiguous ?
 			 V4L2_PIX_FMT_NV12 :
 			 fmt->planes == 1 && f->fmt.pix_mp.pixelformat == fmt->alias ?
 			 fmt->alias : fmt->fourcc;

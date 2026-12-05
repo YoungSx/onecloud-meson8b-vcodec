@@ -36,6 +36,7 @@ typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
 #include "rate-limit.h"
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define U32_MAX UINT32_MAX
+#define V4L2_MEMORY_MMAP 1
 #define min(a,b) ((a)<(b)?(a):(b))
 #define VENC_INPUT 0
 #define VENC_STREAM 1
@@ -61,7 +62,9 @@ struct venc_ctx {struct venc_core *core;const struct venc_format *src;u32 src_fo
  u32 idr_pic_id,poc_lsb,frame_number,dblk_canvas,ref_canvas;
  bool picture_rc;struct venc_rc rc;struct venc_rate_limit limit;
  bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps;struct {u32 bitstream_start;} mem;};
-struct vb2_buffer {unsigned num_planes;u8 *data[3];u32 size[3],payload[3];bool imported;};
+static bool venc_input_contiguous;
+struct vb2_queue {const void *mem_ops;};
+struct vb2_buffer {unsigned num_planes,memory;struct vb2_queue *vb2_queue;u8 *data[3];u32 size[3],payload[3];bool imported;};
 static unsigned waits,begins,ends,kicks,barriers,active,staging_requests,accounts,resets,syncs;
 static int wait_error,begin_fail=-1,end_fail=-1,staging_error,publish_error;static bool direct;
 static u32 retry_size;
@@ -85,6 +88,7 @@ static void venc_input_sync_for_device(struct vb2_buffer *b){
 }
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,unsigned i){return b->payload[i];}
 static u32 vb2_plane_size(struct vb2_buffer *b,unsigned i){return b->size[i];}
+static void *vb2_plane_vaddr(struct vb2_buffer *b,unsigned i){return b->data[i];}
 static int venc_capture_write(struct vb2_buffer *b,const void *hdr,u32 hn,const void *stream,u32 sn){
  assert(!active);if(publish_error)return publish_error;
  assert(hn+sn<=b->size[0]);if(hn)memcpy(b->data[0],hdr,hn);memcpy(b->data[0]+hn,stream,sn);b->payload[0]=hn+sn;return 0;
@@ -213,6 +217,26 @@ int main(void){
  }
   /* Exercise the single-plane and multi-plane fast paths at real DMA limits. */
  u8 *input=malloc(4*1024*1024),*stage_buffer=malloc(4*1024*1024);assert(input&&stage_buffer);
+ memset(input,0x65,4*1024*1024);
+ /* Contiguous MMAP pads only invisible rows and columns before DMA reads. */
+ for(unsigned bad_map=0;bad_map<2;bad_map++){
+  struct venc_core core={0};struct vb2_queue queue={0};venc_input_contiguous=true;
+  struct venc_ctx c={.core=&core,.src=&formats[0],.src_fourcc=V4L2_PIX_FMT_NV12M,
+   .width=62,.height=18,.coded_width=64,.buffers={{0x100000,stage_buffer}}};
+  struct vb2_buffer b={.num_planes=2,.memory=V4L2_MEMORY_MMAP,.vb2_queue=&queue,
+   .data={input,input+2048},.size={2048,1024},.payload={1152,576}};
+  reset();direct=true;memset(input,0x65,4096);memset(stage_buffer,0xa5,4096);
+  if(bad_map)b.data[1]=NULL;
+  assert(venc_stage_input(&c,&b)==(bad_map?-EFAULT:0));
+  assert(!begins&&!ends&&!staging_requests);
+  if(bad_map){assert(!syncs&&!core.direct_frames);continue;}
+  assert(syncs==2&&core.direct_frames==1);
+  for(unsigned plane=0;plane<2;plane++)for(unsigned row=0;row<(plane?16u:32u);row++)
+   for(unsigned x=0;x<64;x++)
+    assert(b.data[plane][row*64+x]==(row<(plane?9u:18u)&&x<62?0x65:0));
+  for(unsigned i=0;i<4096;i++)assert(stage_buffer[i]==0xa5);
+ }
+ venc_input_contiguous=false;
  memset(input,0x65,4*1024*1024);
  for(unsigned i=0;i<2;i++){
   struct venc_core core={0};
