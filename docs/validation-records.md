@@ -5081,3 +5081,24 @@ DMA-BUF CAPTURE 各通过 6 幅，另有 JPEG 4 幅。1080p H.264 OUTPUT 先停
 DMA-BUF 归零，独立回退后 v0.6.30 模块标识、五个容器和五项 HTTP 通过。
 [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) 继续跟踪
 历史异常的写入归因和复发情况。
+
+### v0.6.31 正式发行包与热部署
+
+源提交 `4b3325537262e51720a0365264ee97ee8cec1ef6`。main CI 和标签 Release
+均通过，标签与主线 CI 的运行、源码归档分别逐字节一致。正式运行包
+SHA-256 为 `a8e8a0a6cb43fc066fae38fe12ade98d1a459f0b04ad93e5a36d27620b7c0a08`，
+源码包为 `c49ac552784b3bff519d155b9696e35d19aee48facdc24f6057d7a34b1b1bd00`。
+正式 encoder 与通过候选验收的模块逐字节一致。decoder、GE2D、固件及官方
+FFmpeg 与 v0.6.30 一致。
+
+正式包在 S805 上通过 DivX/MPEG 194/194 幅完整内容、PTS 和 LAST/EOS，
+原版 FFmpeg 7.0.2 硬解及硬转码各 50/50 幅，直接编码 H.264/JPEG 12/12
+及 4/4 幅。H.264/HEVC 两种取消顺序的 60/60 幅和 H.264/JPEG 编码 CAPTURE
+三种内存路径的 60/60 幅均通过独立软解与逐帧 Y/U/V 检查。1920×1088
+额外验证 6/6 幅，最低逐帧 PSNR 为 39.47/47.98/40.50 dB。H.264 OUTPUT
+先停再开后，受保护快照和旧导出缓冲的两个平面与原始字节一致。
+
+00:56 UTC 接受部署。模块标识、原启动标识、五个容器、五项 HTTP、默认
+NEON、帧池及 DMA-BUF 归零均通过。`tailscaled` 与 `containerd` 的缓存和
+O_DIRECT 读取一致。已执行候选模块的独立回退，正式安装保留校验过的
+v0.6.30 整包回退，接受后撤销独立计时器。#34 继续跟踪历史异常和复发。
