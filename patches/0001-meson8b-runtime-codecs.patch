@@ -21862,7 +21862,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/input.c
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,209 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * OUTPUT (raw frame) buffer memory. MMAP buffers stay vmalloc and are
@@ -22037,9 +22037,19 @@
 +
 +	if (vb->memory != V4L2_MEMORY_DMABUF || !buf->sgt || !buf->contiguous)
 +		return 0;
-+	/* The same import can be queued again after the producer updated it. */
-+	dma_sync_sgtable_for_device(buf->attach->dev, buf->sgt, DMA_TO_DEVICE);
 +	return buf->dma_addr;
++}
++
++/* Refresh validated direct DMA-BUF planes before MFDIN reads them. */
++void venc_input_sync_for_device(struct vb2_buffer *vb)
++{
++	unsigned int i;
++
++	for (i = 0; i < vb->num_planes; i++) {
++		struct venc_import *buf = vb->planes[i].mem_priv;
++
++		dma_sync_sgtable_for_device(buf->attach->dev, buf->sgt, DMA_TO_DEVICE);
++	}
 +}
 +
 +/* CPU view of a plane for the copy path; imports are bracketed for access. */
@@ -22731,7 +22741,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,2660 @@
+@@ -0,0 +1,2662 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -24068,6 +24078,7 @@
 +		/* A partial macroblock row would read chroma beyond the NV12 plane. */
 +		if (address && !(address & 7) && stride == width && rows == ctx->height &&
 +		    (u64)address + offset + offset / 2 <= (u64)U32_MAX + 1) {
++			venc_input_sync_for_device(b);
 +			ctx->input[0] = address;
 +			ctx->input[1] = address + offset;
 +			ctx->core->direct_frames++;
@@ -24095,7 +24106,7 @@
 +		ctx->core->copy_ns += ktime_to_ns(ktime_sub(ktime_get(), start));
 +		return 0;
 +	}
-+	for (i = 0; i < fmt->planes; i++) {
++	for (i = 0; direct && i < fmt->planes; i++) {
 +		u32 plane_width = venc_canvas_bytes(fmt, ctx->coded_width, i);
 +		u32 plane_bytes = plane_width * (rows / fmt->vsub[i]);
 +
@@ -24106,6 +24117,7 @@
 +			  (u64)ctx->input[i] + plane_bytes <= (u64)U32_MAX + 1;
 +	}
 +	if (direct) {
++		venc_input_sync_for_device(b);
 +		ctx->core->direct_frames++;
 +		return 0;
 +	}
@@ -25394,7 +25406,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.h
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,205 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Amlogic Meson8b (S805) HCODEC H.264 hardware encoder,
@@ -25569,6 +25581,7 @@
 +extern const struct vb2_mem_ops venc_input_memops;
 +int venc_input_wait(struct vb2_buffer *vb);
 +dma_addr_t venc_input_dma(struct vb2_buffer *vb, unsigned int plane);
++void venc_input_sync_for_device(struct vb2_buffer *vb);
 +void *venc_input_begin_cpu(struct vb2_buffer *vb, unsigned int plane);
 +int venc_input_end_cpu(struct vb2_buffer *vb, unsigned int plane);
 +int venc_capture_write(struct vb2_buffer *vb, const void *header, u32 header_size,

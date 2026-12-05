@@ -62,7 +62,7 @@ struct venc_ctx {struct venc_core *core;const struct venc_format *src;u32 src_fo
  bool picture_rc;struct venc_rc rc;struct venc_rate_limit limit;
  bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps;struct {u32 bitstream_start;} mem;};
 struct vb2_buffer {unsigned num_planes;u8 *data[3];u32 size[3],payload[3];bool imported;};
-static unsigned waits,begins,ends,kicks,barriers,active,staging_requests,accounts,resets;
+static unsigned waits,begins,ends,kicks,barriers,active,staging_requests,accounts,resets,syncs;
 static int wait_error,begin_fail=-1,end_fail=-1,staging_error,publish_error;static bool direct;
 static u32 retry_size;
 static bool retry_error;
@@ -79,6 +79,9 @@ static int venc_input_end_cpu(struct vb2_buffer *b,unsigned i){
 }
 static dma_addr_t venc_input_dma(struct vb2_buffer *b,unsigned i){
  assert(!active&&i<b->num_planes);return direct?imported_address+i*0x10000:0;
+}
+static void venc_input_sync_for_device(struct vb2_buffer *b){
+ assert(waits==1&&direct&&!active&&!begins&&!kicks);syncs+=b->num_planes;
 }
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,unsigned i){return b->payload[i];}
 static u32 vb2_plane_size(struct vb2_buffer *b,unsigned i){return b->size[i];}
@@ -122,7 +125,7 @@ static int venc_account_picture(struct venc_ctx *c,bool idr,u32 bytes,int ret){
  return ret;
 }
 static void reset(void){
- waits=begins=ends=kicks=barriers=active=staging_requests=accounts=resets=0;
+ waits=begins=ends=kicks=barriers=active=staging_requests=accounts=resets=syncs=0;
  wait_error=staging_error=publish_error=0;begin_fail=end_fail=-1;direct=false;retry_size=0;retry_error=false;
 }
 int main(void){
@@ -156,6 +159,7 @@ int main(void){
    reset();core=(struct venc_core){0};direct=true;
    assert(!(jpeg?venc_encode_jpeg(&c,&src,&dst):venc_encode_frame(&c,&src,&dst,false)));
    assert(waits==1&&!staging_requests&&!begins&&!ends&&kicks==1&&core.direct_frames==1&&!core.copied_frames);
+   assert(syncs==planes);
    assert(c.input[0]==0x200000&&c.input[1]==0x200000+(layout?0x10000:32*16));
   }
  }
@@ -219,9 +223,10 @@ int main(void){
   memset(stage_buffer,0xa5,4*1024*1024);
   assert(!venc_stage_input(&c,&b)&&waits==1&&!active);
   assert(core.direct_frames==(i==0)&&core.copied_frames==(i!=0));
+  assert(syncs==(i==0?2u:0u));
   /* Short backing allocation also rejects the multi-plane fast path cleanly. */
   reset();core=(struct venc_core){0};b.size[0]=504;b.size[1]=256;imported_address=0x200000;
-  assert(!venc_stage_input(&c,&b)&&!core.direct_frames&&core.copied_frames==1);
+  assert(!venc_stage_input(&c,&b)&&!core.direct_frames&&core.copied_frames==1&&!syncs);
  }
  struct {u32 width,height,coded;dma_addr_t address;bool mapped,expected;} cases[]={
   {1280,720,1280,0x200000,true,true},{854,480,864,0x200000,true,true},
@@ -242,6 +247,7 @@ int main(void){
   reset();direct=cases[k].mapped;imported_address=cases[k].address;memset(stage_buffer,0xa5,4*1024*1024);
   assert(!venc_stage_input(&c,&b)&&waits==1&&!active);
   assert(core.direct_frames==cases[k].expected&&core.copied_frames==!cases[k].expected);
+  assert(syncs==cases[k].expected);
   if(cases[k].expected){
    assert(!begins&&!ends&&!barriers&&c.input[0]==cases[k].address&&c.input[1]==cases[k].address+offset);
    for(unsigned i=0;i<4*1024*1024;i++)assert(stage_buffer[i]==0xa5);

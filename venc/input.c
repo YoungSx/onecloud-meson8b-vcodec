@@ -172,9 +172,19 @@ dma_addr_t venc_input_dma(struct vb2_buffer *vb, unsigned int plane)
 
 	if (vb->memory != V4L2_MEMORY_DMABUF || !buf->sgt || !buf->contiguous)
 		return 0;
-	/* The same import can be queued again after the producer updated it. */
-	dma_sync_sgtable_for_device(buf->attach->dev, buf->sgt, DMA_TO_DEVICE);
 	return buf->dma_addr;
+}
+
+/* Refresh validated direct DMA-BUF planes before MFDIN reads them. */
+void venc_input_sync_for_device(struct vb2_buffer *vb)
+{
+	unsigned int i;
+
+	for (i = 0; i < vb->num_planes; i++) {
+		struct venc_import *buf = vb->planes[i].mem_priv;
+
+		dma_sync_sgtable_for_device(buf->attach->dev, buf->sgt, DMA_TO_DEVICE);
+	}
 }
 
 /* CPU view of a plane for the copy path; imports are bracketed for access. */

@@ -7,6 +7,12 @@ changed.
 
 ## Unreleased
 
+## v0.6.32 — 2026-12-05
+
+- Synchronize imported encoder input for the device only after all direct-DMA
+  layout checks pass; keep CPU access pairing on the staging-copy path.
+- Cover per-plane refresh on requeue and direct/fallback input boundaries.
+
 ## v0.6.31 — 2026-12-05
 
 - Size H.264 bits-info DMA buffers for the firmware's padded macroblock rows

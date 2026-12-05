@@ -1334,6 +1334,7 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 		/* A partial macroblock row would read chroma beyond the NV12 plane. */
 		if (address && !(address & 7) && stride == width && rows == ctx->height &&
 		    (u64)address + offset + offset / 2 <= (u64)U32_MAX + 1) {
+			venc_input_sync_for_device(b);
 			ctx->input[0] = address;
 			ctx->input[1] = address + offset;
 			ctx->core->direct_frames++;
@@ -1361,7 +1362,7 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 		ctx->core->copy_ns += ktime_to_ns(ktime_sub(ktime_get(), start));
 		return 0;
 	}
-	for (i = 0; i < fmt->planes; i++) {
+	for (i = 0; direct && i < fmt->planes; i++) {
 		u32 plane_width = venc_canvas_bytes(fmt, ctx->coded_width, i);
 		u32 plane_bytes = plane_width * (rows / fmt->vsub[i]);
 
@@ -1372,6 +1373,7 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 			  (u64)ctx->input[i] + plane_bytes <= (u64)U32_MAX + 1;
 	}
 	if (direct) {
+		venc_input_sync_for_device(b);
 		ctx->core->direct_frames++;
 		return 0;
 	}

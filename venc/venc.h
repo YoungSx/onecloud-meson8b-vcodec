@@ -172,6 +172,7 @@ void venc_jpeg_init(struct venc_ctx *ctx);
 extern const struct vb2_mem_ops venc_input_memops;
 int venc_input_wait(struct vb2_buffer *vb);
 dma_addr_t venc_input_dma(struct vb2_buffer *vb, unsigned int plane);
+void venc_input_sync_for_device(struct vb2_buffer *vb);
 void *venc_input_begin_cpu(struct vb2_buffer *vb, unsigned int plane);
 int venc_input_end_cpu(struct vb2_buffer *vb, unsigned int plane);
 int venc_capture_write(struct vb2_buffer *vb, const void *header, u32 header_size,
