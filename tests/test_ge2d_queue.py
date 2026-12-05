@@ -8,6 +8,64 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Ge2dQueueTests(unittest.TestCase):
+    def test_capture_dma_direction_includes_blend_background_reads(self):
+        source = (ROOT / "ge2d/meson8b-ge2d.c").read_text()
+        body = source[source.index("static int ge2d_queue_init("):
+                      source.index("static int ge2d_querycap(")]
+        # This is the pinned 5.15 vb2 direction rule; no local kernel is needed.
+        direction = """if (q->bidirectional)
+        q->dma_dir = DMA_BIDIRECTIONAL;
+    else
+        q->dma_dir = q->is_output ? DMA_TO_DEVICE : DMA_FROM_DEVICE;"""
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <linux/videodev2.h>
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define VB2_MMAP 1
+#define VB2_DMABUF 2
+#define DMA_TO_DEVICE 1
+#define DMA_FROM_DEVICE 2
+#define DMA_BIDIRECTIONAL 3
+struct vb2_queue {
+    unsigned type,io_modes,buf_struct_size,timestamp_flags,dma_dir;
+    bool bidirectional,is_output;
+    void *drv_priv,*lock,*dev;
+    const void *ops,*mem_ops;
+};
+struct v4l2_m2m_buffer { int unused; };
+struct meson8b_ge2d { int lock; void *dev; };
+struct ge2d_ctx { struct meson8b_ge2d *core; };
+static const int ge2d_queue_ops,vb2_dma_contig_memops;
+static int vb2_queue_init(struct vb2_queue *q)
+{
+    q->is_output = V4L2_TYPE_IS_OUTPUT(q->type);
+''' + direction + r'''
+    return 0;
+}
+''' + body + r'''
+int main(void)
+{
+    struct meson8b_ge2d core = {0};
+    struct ge2d_ctx ctx = {.core=&core};
+    struct vb2_queue src = {0}, dst = {0};
+    assert(!ge2d_queue_init(&ctx,&src,&dst));
+    assert(!src.bidirectional && src.dma_dir==DMA_TO_DEVICE);
+    assert(dst.bidirectional && dst.dma_dir==DMA_BIDIRECTIONAL);
+    assert(src.mem_ops==&vb2_dma_contig_memops && dst.mem_ops==src.mem_ops);
+    assert(src.drv_priv==&ctx && dst.drv_priv==&ctx);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "test.c").write_text(code)
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-O1",
+                            "-fsanitize=address,undefined", "-fno-pie", "-no-pie",
+                            str(path / "test.c"), "-o", str(path / "test")], check=True)
+            subprocess.run([str(path / "test")], check=True)
+
     def test_two_plane_delivery_error_and_streamoff(self):
         source = (ROOT / "ge2d/meson8b-ge2d.c").read_text()
         helpers = source[source.index("static bool ge2d_is_nv12("):

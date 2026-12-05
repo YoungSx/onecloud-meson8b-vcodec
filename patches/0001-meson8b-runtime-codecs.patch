@@ -26041,7 +26041,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/meson8b-ge2d.c
-@@ -0,0 +1,1875 @@
+@@ -0,0 +1,1877 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* S805 canvas GE2D; register protocol from Hardkernel Linux 5aed95d35d25.
 + * A byte-plane self-test proves endian conversion before exposing the device.
@@ -27283,6 +27283,8 @@
 +		queue->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
 +		queue->ops = &ge2d_queue_ops;
 +		queue->mem_ops = &vb2_dma_contig_memops;
++		/* BLEND_OVER also reads the CAPTURE image as its background. */
++		queue->bidirectional = V4L2_TYPE_IS_CAPTURE(queue->type);
 +		queue->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 +		queue->lock = &ctx->core->lock;
 +		queue->dev = ctx->core->dev;

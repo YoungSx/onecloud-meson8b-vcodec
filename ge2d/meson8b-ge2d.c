@@ -1239,6 +1239,8 @@ static int ge2d_queue_init(void *priv, struct vb2_queue *src, struct vb2_queue *
 		queue->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
 		queue->ops = &ge2d_queue_ops;
 		queue->mem_ops = &vb2_dma_contig_memops;
+		/* BLEND_OVER also reads the CAPTURE image as its background. */
+		queue->bidirectional = V4L2_TYPE_IS_CAPTURE(queue->type);
 		queue->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 		queue->lock = &ctx->core->lock;
 		queue->dev = ctx->core->dev;

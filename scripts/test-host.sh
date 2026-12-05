@@ -35,7 +35,7 @@ if printf '#include <arm_neon.h>\n' | cc -E -x c - >/dev/null 2>&1; then
 else
     echo 'skip: no arm_neon.h on this host' >&2
 fi
-for client in encode-test overflow-queue ge2d-copy decoder-cancel-test; do
+for client in encode-test overflow-queue ge2d-copy ge2d-rgb decoder-cancel-test; do
     cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined "tests/$client.c" -pthread \
       -o "build/host-tests/$client"
 done

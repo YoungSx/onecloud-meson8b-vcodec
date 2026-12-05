@@ -7,6 +7,10 @@ changed.
 
 ## Unreleased
 
+- Map GE2D CAPTURE buffers for both DMA reads and writes so BLEND_OVER can
+  read a refreshed background, including imported buffers reused between jobs.
+- Add a reusable RGB/blend content client with changing background pixels.
+
 ## v0.6.33 — 2026-12-05
 
 - Refresh imported GE2D DMA mappings after producer and consumer fences finish,
