@@ -37,8 +37,9 @@ struct vb2_v4l2_buffer;
 struct vb2_queue {u32 type;struct ge2d_ctx *ctx;struct vb2_v4l2_buffer *buffer;};
 struct v4l2_fh {struct m2m *m2m_ctx;};
 struct dma_resv {long writer,readers;unsigned waits;};struct dma_buf {struct dma_resv *resv;};
+struct imported_memory {struct dma_resv *resv;unsigned syncs,producer_value,device_value;};
 struct vb2_buffer {u32 num_planes,type,memory;struct vb2_queue *vb2_queue;u32 payload[2];dma_addr_t address[2];u64 timestamp;
- struct {struct dma_buf *dbuf;} planes[2];};
+ struct {struct dma_buf *dbuf;void *mem_priv;} planes[2];};
 enum vb2_buffer_state { VB2_BUF_STATE_ACTIVE, VB2_BUF_STATE_DONE, VB2_BUF_STATE_ERROR, VB2_BUF_STATE_QUEUED };
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 sequence;enum vb2_buffer_state state;
  struct vb2_v4l2_buffer *next;};
@@ -49,16 +50,29 @@ static struct meson8b_ge2d core;
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define to_vb2_v4l2_buffer(vb) container_of(vb,struct vb2_v4l2_buffer,vb2_buf)
 static int blit_error,finished,flushed,unbound_wq;static unsigned commands,queued_unbound;
+static struct vb2_v4l2_buffer *submitted_source,*submitted_destination;
 #define system_unbound_wq (&unbound_wq)
 static void queue_work(int *wq,struct work_struct *w){(void)w;assert(wq==&unbound_wq);queued_unbound++;}
 static int *locked;
 static int control_lock;
 static bool controls_sampled;
 static unsigned msecs_to_jiffies(unsigned ms){assert(ms==1000);return 100;}
+static struct imported_memory imports[4];
 static long __attribute__((unused)) dma_resv_wait_timeout(struct dma_resv *r,bool all,bool intr,unsigned timeout){
  assert(!locked&&intr&&timeout==msecs_to_jiffies(1000));r->waits++;
- return r->writer<=0?r->writer:all?r->readers:r->writer;
+ long result=r->writer<=0?r->writer:all?r->readers:r->writer;
+ if(result>0)for(unsigned i=0;i<4;i++)if(imports[i].resv==r)imports[i].producer_value++;
+ return result;
 }
+static void prepare_import(void *priv){
+ struct imported_memory *memory=priv;
+ assert(memory&&memory->resv->waits&&!locked);
+ /* All fences of a buffer finish before any of its planes are refreshed. */
+ unsigned first=memory>=imports+2?2:0;
+ for(unsigned i=first;i<first+2;i++)assert(imports[i].resv->waits);
+ memory->device_value=memory->producer_value;memory->syncs++;
+}
+static const struct {void (*prepare)(void *);} vb2_dma_contig_memops __attribute__((unused))={prepare_import};
 static void mutex_lock(int *l){
  assert(!locked&&l);locked=l;
  if (l==&control_lock) {
@@ -91,11 +105,17 @@ static struct vb2_v4l2_buffer *remove_buffer(struct vb2_queue *q){
  }
  return b;
 }
-static struct vb2_v4l2_buffer *v4l2_m2m_src_buf_remove(struct m2m *m){return remove_buffer(&m->src);}
-static struct vb2_v4l2_buffer *v4l2_m2m_dst_buf_remove(struct m2m *m){return remove_buffer(&m->dst);}
+static struct vb2_v4l2_buffer *v4l2_m2m_src_buf_remove(struct m2m *m){submitted_source=remove_buffer(&m->src);return submitted_source;}
+static struct vb2_v4l2_buffer *v4l2_m2m_dst_buf_remove(struct m2m *m){submitted_destination=remove_buffer(&m->dst);return submitted_destination;}
 static int ge2d_blit(struct meson8b_ge2d *c,const struct meson8b_ge2d_image *s,
  const struct meson8b_ge2d_image *d,const struct meson8b_ge2d_crop *crop){
  assert(locked==&c->hardware_lock);
+ struct vb2_v4l2_buffer *buffers[]={submitted_source,submitted_destination};
+ for(unsigned j=0;j<2;j++)if(buffers[j]->vb2_buf.memory==V4L2_MEMORY_DMABUF)
+  for(unsigned i=0;i<buffers[j]->vb2_buf.num_planes;i++){
+   struct imported_memory *memory=buffers[j]->vb2_buf.planes[i].mem_priv;
+   assert(memory->device_value==memory->producer_value&&memory->syncs);
+  }
  assert(s->nv12&&d->nv12&&s->address[1]==0x200000&&d->address[1]==0x400000);
  /* Change the live control during the first command. Only the next job sees it. */
  if (!commands) {
@@ -172,7 +192,11 @@ int main(void){
  struct dma_buf dbuf[4]={{&resv[0]},{&resv[1]},{&resv[2]},{&resv[3]}};
  s.vb2_buf.type=m.src.type;d.vb2_buf.type=m.dst.type;
  s.vb2_buf.memory=d.vb2_buf.memory=V4L2_MEMORY_DMABUF;
- for(unsigned i=0;i<2;i++){s.vb2_buf.planes[i].dbuf=&dbuf[i];d.vb2_buf.planes[i].dbuf=&dbuf[i+2];}
+ for(unsigned i=0;i<4;i++)imports[i].resv=&resv[i];
+ for(unsigned i=0;i<2;i++){
+  s.vb2_buf.planes[i].dbuf=&dbuf[i];d.vb2_buf.planes[i].dbuf=&dbuf[i+2];
+  s.vb2_buf.planes[i].mem_priv=&imports[i];d.vb2_buf.planes[i].mem_priv=&imports[i+2];
+ }
  core.ready=true;blit_error=0;
  core.offline=true;
  unsigned before_offline=commands;
@@ -186,8 +210,10 @@ int main(void){
  core.offline=false;
  for(unsigned plane=0;plane<4;plane++)for(unsigned error=0;error<2;error++){
   unsigned before=commands;resv[plane].writer=error?-ERESTARTSYS:0;
+  unsigned sync_before[4];for(unsigned i=0;i<4;i++)sync_before[i]=imports[i].syncs;
   core.active=&c;m.src.buffer=&s;m.dst.buffer=&d;ge2d_work(&core.work);
   assert(commands==before&&s.state==2&&d.state==2&&!d.vb2_buf.payload[0]&&!d.vb2_buf.payload[1]);
+  for(unsigned i=0;i<4;i++)assert(imports[i].syncs==sync_before[i]+(plane>=2&&i<2));
   assert(!core.active&&!locked);resv[plane].writer=1;
  }
  /* A shared reader must not block reading the source, but blocks writing dst. */
@@ -201,19 +227,26 @@ int main(void){
  }
  /* Requeuing the same imports observes new fences every time. */
  unsigned old_waits[4];for(unsigned i=0;i<4;i++)old_waits[i]=resv[i].waits;
+ unsigned old_syncs[4];for(unsigned i=0;i<4;i++)old_syncs[i]=imports[i].syncs;
  for(unsigned frame=0;frame<3;frame++){
   core.active=&c;m.src.buffer=&s;m.dst.buffer=&d;ge2d_work(&core.work);
   assert(s.state==1&&d.state==1);
  }
- for(unsigned i=0;i<4;i++)assert(resv[i].waits==old_waits[i]+3);
+ for(unsigned i=0;i<4;i++){
+  assert(resv[i].waits==old_waits[i]+3&&imports[i].syncs==old_syncs[i]+3);
+  assert(imports[i].device_value==imports[i].producer_value);
+ }
  /* Each side independently supports MMAP or imports. */
  for(unsigned src_dma=0;src_dma<2;src_dma++)for(unsigned dst_dma=0;dst_dma<2;dst_dma++){
   s.vb2_buf.memory=src_dma?V4L2_MEMORY_DMABUF:V4L2_MEMORY_MMAP;
   d.vb2_buf.memory=dst_dma?V4L2_MEMORY_DMABUF:V4L2_MEMORY_MMAP;
-  for(unsigned i=0;i<4;i++)old_waits[i]=resv[i].waits;
+  for(unsigned i=0;i<4;i++){old_waits[i]=resv[i].waits;old_syncs[i]=imports[i].syncs;}
   core.active=&c;m.src.buffer=&s;m.dst.buffer=&d;ge2d_work(&core.work);
   assert(s.state==1&&d.state==1);
-  for(unsigned i=0;i<4;i++)assert(resv[i].waits==old_waits[i]+(i<2?src_dma:dst_dma));
+  for(unsigned i=0;i<4;i++){
+   assert(resv[i].waits==old_waits[i]+(i<2?src_dma:dst_dma));
+   assert(imports[i].syncs==old_syncs[i]+(i<2?src_dma:dst_dma));
+  }
  }
  /* GREY and contiguous NV12 have one import; preserve its exact wait error. */
  s.vb2_buf.num_planes=d.vb2_buf.num_planes=1;

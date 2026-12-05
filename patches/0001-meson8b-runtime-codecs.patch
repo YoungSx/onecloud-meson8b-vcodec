@@ -26041,7 +26041,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/meson8b-ge2d.c
-@@ -0,0 +1,1872 @@
+@@ -0,0 +1,1875 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* S805 canvas GE2D; register protocol from Hardkernel Linux 5aed95d35d25.
 + * A byte-plane self-test proves endian conversion before exposing the device.
@@ -27093,6 +27093,9 @@
 +		if (ret <= 0)
 +			return ret ? ret : -ETIMEDOUT;
 +	}
++	/* vb2 leaves imported-buffer cache maintenance to the driver. */
++	for (i = 0; i < buffer->num_planes; i++)
++		vb2_dma_contig_memops.prepare(buffer->planes[i].mem_priv);
 +	return 0;
 +}
 +

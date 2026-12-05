@@ -1049,6 +1049,9 @@ static int ge2d_wait_buffer(struct vb2_buffer *buffer)
 		if (ret <= 0)
 			return ret ? ret : -ETIMEDOUT;
 	}
+	/* vb2 leaves imported-buffer cache maintenance to the driver. */
+	for (i = 0; i < buffer->num_planes; i++)
+		vb2_dma_contig_memops.prepare(buffer->planes[i].mem_priv);
 	return 0;
 }
 

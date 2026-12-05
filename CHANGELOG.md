@@ -7,6 +7,12 @@ changed.
 
 ## Unreleased
 
+## v0.6.33 — 2026-12-05
+
+- Refresh imported GE2D DMA mappings after producer and consumer fences finish,
+  including every plane on repeated queueing.
+- Cover delayed producer writes, wait failures and mixed MMAP/imported queues.
+
 ## v0.6.32 — 2026-12-05
 
 - Synchronize imported encoder input for the device only after all direct-DMA

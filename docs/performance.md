@@ -219,7 +219,9 @@ RGB 与 YUV 互转的矩阵只支持全量程 RGB。明确指定有限量程 RGB
 
 独立GE2D M2M在每次处理导入缓冲前等待已有的DMA-BUF fence：读OUTPUT只等
 exclusive写者，写CAPTURE等shared读者与exclusive写者，每平面最多1 s且可
-中断。等待在硬件锁外，超时/中断归还两端ERROR、输出零payload，不启动
+中断。全部平面等待成功后，使用既有 `vb2_dma_contig_memops.prepare` 刷新
+该导入的 DMA 映射；目标内核不会为 DMA-BUF 自动执行队列 prepare 回调，
+重复入队须再次刷新。等待在硬件锁外，超时/中断归还两端ERROR、输出零payload，不启动
 命令。MMAP不增加等待。完成/所有权仍由V4L2 QBUF/DQBUF交接，没有发布新的
 DMA-BUF completion fence；不能让其他设备在本次任务完成前并发使用这些面。
 
