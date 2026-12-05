@@ -115,6 +115,18 @@ gst-launch-1.0 -e filesrc location=input.mp4 ! qtdemux name=d \
 与 O_DIRECT 失配，恢复与根因继续由 #34 跟踪；详见
 [共享路径与异常记录](validation-records.md#12-04-默认-neon-共享路径与新异常)。
 
+## 编码原始输入的连续 MMAP
+
+meson-venc 默认用 `vb2-vmalloc` 分配原始 MMAP 输入，每幅由 CPU 复制到
+连续 staging，再由 MFDIN 读取。加载模块时显式设置 `input_contiguous=1`
+后，原始 MMAP 输入改用 CMA 中写合并的 `vb2-dma-contig` 缓冲。NV12 请求
+协商为双平面 NV12M，`sizeimage` 覆盖硬件画布。MFDIN 直接读取应用写入的
+缓冲，驱动只清零行尾和底部填充，计入 `direct_frames`，不分配 staging。
+
+该参数只读，默认关闭。每个输入缓冲都占用 CMA，1080p 约 3 MiB，与解码
+帧池、GE2D 和编码参考共享 64 MiB。导入 DMA-BUF 的判定不受影响。验收与
+完整应用耗时见[连续输入记录](validation-records.md#12-05-ge2d-导入完成同步与编码连续输入)。
+
 ## 编码结果的 DMA-BUF 同步
 
 编码 CAPTURE 的 MMAP 与 DMA-BUF 都由 CPU 写入编码结果。导入目标写入前

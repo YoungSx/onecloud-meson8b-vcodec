@@ -10,6 +10,11 @@ changed.
 - Map GE2D CAPTURE buffers for both DMA reads and writes so BLEND_OVER can
   read a refreshed background, including imported buffers reused between jobs.
 - Add a reusable RGB/blend content client with changing background pixels.
+- Finish CPU cache maintenance on imported GE2D buffers after the hardware
+  job, pairing every manual prepare; add a test-only reservation fence module
+  and client.
+- Add the read-only `input_contiguous` meson-venc parameter: raw MMAP input
+  in write-combined CMA buffers that the encoder reads without a staging copy.
 
 ## v0.6.33 — 2026-12-05
 
