@@ -240,6 +240,12 @@ AVS JiZhun 的 S805 固件和厂商帧协议存在，不属于已证明的硬件
 固定内核与 v4l-utils 1.22.1 中未占用。后续 driver 可用这个值验证
 stateful 接口，正式枚举和原版 FFmpeg M2M 映射仍待接入。
 
+12-05 再核对当前 [Linux UAPI](https://github.com/torvalds/linux/blob/c3500c5ef648855b0063e763d3847688fe68711d/include/uapi/linux/videodev2.h)：
+已有 `RV30`、`RV40`、`H264_MVC`，仍无 AVS JiZhun 或 `DIV3`。固定
+[官方 FFmpeg](https://github.com/FFmpeg/FFmpeg/blob/b4379bc263491fc5c2dad21378fcabbacfe99454/libavcodec/v4l2_fmt.c)
+及其 M2M decoder 表仍无 CAVS、RV30/RV40、MSMPEG4V3、WMV3 或 MVC
+独立映射。硬件、原生驱动与标准工具的验收仍分别按上述范围完成。
+
 固定的原版 FFmpeg [`f45a79f`](https://github.com/FFmpeg/FFmpeg/commit/f45a79f62997ee2ee23611a121ec67325e8a7395)
 可严格软解 [FATE 样片库](https://fate-suite.ffmpeg.org/cavs/)的
 `jizhun-lowdelay-broadcom.avs` 5 帧和 `jizhun-field-cesi.avs` 7 帧。
@@ -267,10 +273,11 @@ P/B 图可使用按帧周期推算的时间戳。接入时须实测偏移基准�
 
 主线 Linux 已通过 [`ec9aa62a1e4d`](https://github.com/torvalds/linux/commit/ec9aa62a1e4d151e9f14b7bda0b13438a901f904)
 定义 `RV30` 和 `RV40`，可作为 5.15.79 的 UAPI 回移植依据。S805
-厂商实现使用 RM 专用解析器，RV8 另外经 LMEM 加载尺寸表。工作机已将
-两条 FATE 样片的 FFmpeg 解复用包重建为 RM 分包，再用原版 FFmpeg
-验证包字节、解码帧散列和时间戳。下一步须验证 S805 解析器接收重建
-分包后的 FIFO 内容、RV8 尺寸切换和参考槽回收。
+厂商实现使用 RM 专用转发器，RV8 另外经 LMEM 加载尺寸表。已校验的
+OEM V2.5.1 路径直接提交 FFmpeg 解复用后的切片表与图像字节，不重新
+封装 RM 容器。现有 RM 分包往返仅用于验证解复用参考；实机接入应使用
+原始解复用包，核对 FIFO、RV8 尺寸切换和参考槽回收。
+[OEM 字节路径与尺寸表](validation-records.md#12-03-网心云-v251-rm-字节路径与-rv30-尺寸表参数)。
 两个原始 RV30 样片已确认使用静态非零 RPR 索引，并选中不同于容器
 声明的尺寸。流内切换和 S805 的 LMEM 表接入仍待验证。
 [分包与微码对照](validation-records.md#realvideo-rm-分包往返与微码对照) ·
