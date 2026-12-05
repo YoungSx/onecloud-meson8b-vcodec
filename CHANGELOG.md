@@ -7,8 +7,10 @@ changed.
 
 ## Unreleased
 
-## v0.6.31 — 2026-12-04
+## v0.6.31 — 2026-12-05
 
+- Size H.264 bits-info DMA buffers for the firmware's padded macroblock rows
+  so 1080p encoding fits within the allocation.
 - Synchronize encoded H.264/JPEG writes to imported CAPTURE DMA-BUFs, waiting
   for existing readers and writers and propagating mapping/cache failures.
 - Keep failed H.264 output from advancing its reference and restart with an IDR.

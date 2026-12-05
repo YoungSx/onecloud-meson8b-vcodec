@@ -1,6 +1,7 @@
 """Reference DMA allocations must cover the negotiated NV12 canvases."""
 from pathlib import Path
 import subprocess
+import struct
 import tempfile
 import unittest
 
@@ -9,6 +10,31 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class EncoderBufferTests(unittest.TestCase):
     def test_reference_geometry_and_partial_allocation_cleanup(self):
+        firmware = struct.unpack('<4096I',
+            (ROOT / 'firmware/meson/venc/meson8b_avc_enc.bin').read_bytes())
+        # The pinned microcode loads width_mbs - 1, rounds its halfword
+        # count to 32, writes LMEM_DMA_COUNT, then advances the byte address.
+        self.assertEqual(firmware[2180:2190], (
+            0x07800309, 0x04001249, 0x05401249, 0x0401f249,
+            0x05805249, 0x05405249, 0x06035209, 0x05401249,
+            0x02008248, 0x060ad608))
+        geometry = [(32, 32), (96, 64), (320, 240), (854, 480),
+                    (1280, 720), (1440, 1080), (1920, 1080), (1920, 1088)]
+        cases = []
+        for width, height in geometry:
+            count = (width + 15) // 16 - 1
+            for word in firmware[2181:2186]:
+                opcode, shift = word >> 22, (word >> 12) & 0x3ff
+                if opcode == 16:
+                    count += shift
+                elif opcode == 21:
+                    count <<= shift
+                else:
+                    self.assertEqual(opcode, 22)
+                    count >>= shift
+            row_bytes = count << ((firmware[2187] >> 12) & 0x3ff)
+            cases.append(f'{{{width},{height},{row_bytes * ((height + 15) // 16)}}}')
+        self.assertEqual(cases[-1], '{1920,1088,34816}')
         source = (ROOT / 'venc/venc.c').read_text()
         body = source[source.index('static void venc_free_buffers('):
                       source.index('/*\n * FIXED_SLICE_CFG')]
@@ -26,6 +52,7 @@ typedef uint32_t u32;typedef uintptr_t dma_addr_t;
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define PAGE_ALIGN(n) ALIGN(n,4096)
 #define PAGE_SIZE 4096
+#define DIV_ROUND_UP(n,d) (((n)+(d)-1)/(d))
 #define VENC_BITSTREAM_SIZE 0x100000
 #define GFP_KERNEL 0
 #define DMA_ATTR_WRITE_COMBINE 1
@@ -58,7 +85,7 @@ static void dma_free_attrs(void *dev,u32 n,void *p,dma_addr_t dma,unsigned attrs
 }
 ''' + body + r'''
 int main(void){
- struct core core={0};u32 geometry[][2]={{32,32},{96,64},{320,240},{854,480},{1280,720},{1440,1080},{1920,1080},{1920,1088}};
+ struct core core={0};u32 geometry[][3]={GEOMETRY};
  for(unsigned k=0;k<ARRAY_SIZE(geometry);k++){
   struct venc_ctx c={.core=&core,.coded_width=ALIGN(geometry[k][0],16),.height=geometry[k][1]};
   attempts=allocated=freed=0;assert(!venc_alloc_buffers(&c));
@@ -71,7 +98,12 @@ int main(void){
   }
   assert(c.buffers[VENC_WORKSPACE].size==0xc0000);
   assert(c.buffers[VENC_STREAM].size==VENC_BITSTREAM_SIZE);
-  assert(c.buffers[VENC_INTER_BITS].size==0x8000&&c.buffers[VENC_INTRA_BITS].size==0x8000);
+  /* Replay the firmware's complete bits-info DMA extent under ASan. */
+  for(unsigned i=VENC_INTER_BITS;i<=VENC_INTRA_BITS;i+=VENC_INTRA_BITS-VENC_INTER_BITS){
+   unsigned char *p=c.buffers[i].vaddr;
+   memset(p,0x5a,geometry[k][2]);
+   assert(c.buffers[i].size>=geometry[k][2]);
+  }
   assert(c.buffers[VENC_INTER_MV].size==0x80000&&c.buffers[VENC_INTRA_PRED].size==0x80000);
   assert(c.buffers[VENC_QDCT].size==PAGE_SIZE&&allocated==9);
   assert(!c.buffers[VENC_INPUT].vaddr);
@@ -104,7 +136,7 @@ int main(void){
  }
  return 0;
 }
-'''
+'''.replace('GEOMETRY', ','.join(cases))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'test.c').write_text(code)

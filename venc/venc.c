@@ -873,9 +873,7 @@ static int venc_alloc_buffers(struct venc_ctx *ctx)
 	static const u32 sizes[VENC_BUFFER_COUNT] = {
 		[VENC_WORKSPACE] = 0xc0000,
 		[VENC_STREAM] = VENC_BITSTREAM_SIZE,
-		[VENC_INTER_BITS] = 0x8000,
 		[VENC_INTER_MV] = 0x80000,
-		[VENC_INTRA_BITS] = 0x8000,
 		[VENC_INTRA_PRED] = 0x80000,
 		/* MFDIN supplies raw input independently of the QDCT ring. */
 		[VENC_QDCT] = PAGE_SIZE,
@@ -892,6 +890,10 @@ static int venc_alloc_buffers(struct venc_ctx *ctx)
 			/* Reference canvases are NV12, independent of input format. */
 			ctx->buffers[i].size = PAGE_ALIGN(ALIGN(ctx->coded_width, 32) *
 					ALIGN(ctx->height, 16) * 3 / 2);
+		else if (i == VENC_INTER_BITS || i == VENC_INTRA_BITS)
+			/* LMEM DMA writes 4 bytes/MB with each row aligned to 64 bytes. */
+			ctx->buffers[i].size = PAGE_ALIGN(ALIGN(ctx->coded_width / 16 * 4, 64) *
+					DIV_ROUND_UP(ctx->height, 16));
 		ctx->buffers[i].vaddr = dma_alloc_coherent(ctx->core->dev,
 			ctx->buffers[i].size, &ctx->buffers[i].paddr, GFP_KERNEL);
 		if (!ctx->buffers[i].vaddr) {
