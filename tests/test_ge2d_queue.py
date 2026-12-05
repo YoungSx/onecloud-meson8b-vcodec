@@ -95,7 +95,7 @@ struct vb2_v4l2_buffer;
 struct vb2_queue {u32 type;struct ge2d_ctx *ctx;struct vb2_v4l2_buffer *buffer;};
 struct v4l2_fh {struct m2m *m2m_ctx;};
 struct dma_resv {long writer,readers;unsigned waits;};struct dma_buf {struct dma_resv *resv;};
-struct imported_memory {struct dma_resv *resv;unsigned syncs,producer_value,device_value;};
+struct imported_memory {struct dma_resv *resv;unsigned syncs,finishes,producer_value,device_value;};
 struct vb2_buffer {u32 num_planes,type,memory;struct vb2_queue *vb2_queue;u32 payload[2];dma_addr_t address[2];u64 timestamp;
  struct {struct dma_buf *dbuf;void *mem_priv;} planes[2];};
 enum vb2_buffer_state { VB2_BUF_STATE_ACTIVE, VB2_BUF_STATE_DONE, VB2_BUF_STATE_ERROR, VB2_BUF_STATE_QUEUED };
@@ -128,9 +128,15 @@ static void prepare_import(void *priv){
  /* All fences of a buffer finish before any of its planes are refreshed. */
  unsigned first=memory>=imports+2?2:0;
  for(unsigned i=first;i<first+2;i++)assert(imports[i].resv->waits);
+ assert(memory->syncs==memory->finishes);
  memory->device_value=memory->producer_value;memory->syncs++;
 }
-static const struct {void (*prepare)(void *);} vb2_dma_contig_memops __attribute__((unused))={prepare_import};
+static void finish_import(void *priv){
+ struct imported_memory *memory=priv;
+ assert(memory&&!locked&&memory->syncs==memory->finishes+1);
+ memory->finishes++;
+}
+static const struct {void (*prepare)(void *);void (*finish)(void *);} vb2_dma_contig_memops __attribute__((unused))={prepare_import,finish_import};
 static void mutex_lock(int *l){
  assert(!locked&&l);locked=l;
  if (l==&control_lock) {
@@ -185,7 +191,14 @@ static int ge2d_blit(struct meson8b_ge2d *c,const struct meson8b_ge2d_image *s,
  assert(crop->width==512&&crop->height==32);commands++;return blit_error;
 }
 static void v4l2_m2m_buf_copy_metadata(struct vb2_v4l2_buffer *s,struct vb2_v4l2_buffer *d,bool copy){assert(copy);d->vb2_buf.timestamp=s->vb2_buf.timestamp;}
-static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,enum vb2_buffer_state state){b->state=state;}
+static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,enum vb2_buffer_state state){
+ if(b->vb2_buf.memory==V4L2_MEMORY_DMABUF)
+  for(unsigned i=0;i<b->vb2_buf.num_planes;i++){
+   struct imported_memory *memory=b->vb2_buf.planes[i].mem_priv;
+   assert(memory->syncs==memory->finishes);
+  }
+ b->state=state;
+}
 static void v4l2_m2m_job_finish(void *dev,struct m2m *m){(void)dev;(void)m;assert(!core.active);finished++;}
 static void flush_work(struct work_struct *w){(void)w;assert(!core.active);flushed++;}
 ''' + helpers + worker + streaming + r'''
@@ -310,6 +323,7 @@ int main(void){
  s.vb2_buf.num_planes=d.vb2_buf.num_planes=1;
  unsigned waits=resv[1].waits+resv[3].waits;
  assert(!ge2d_wait_buffer(&s.vb2_buf)&&!ge2d_wait_buffer(&d.vb2_buf));
+ ge2d_finish_buffer(&s.vb2_buf);ge2d_finish_buffer(&d.vb2_buf);
  assert(resv[1].waits+resv[3].waits==waits);
  resv[0].writer=0;assert(ge2d_wait_buffer(&s.vb2_buf)==-ETIMEDOUT);
  resv[0].writer=-ERESTARTSYS;assert(ge2d_wait_buffer(&s.vb2_buf)==-ERESTARTSYS);

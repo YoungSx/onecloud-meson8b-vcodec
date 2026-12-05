@@ -1055,6 +1055,16 @@ static int ge2d_wait_buffer(struct vb2_buffer *buffer)
 	return 0;
 }
 
+static void ge2d_finish_buffer(struct vb2_buffer *buffer)
+{
+	unsigned int i;
+
+	if (buffer->memory != V4L2_MEMORY_DMABUF)
+		return;
+	for (i = 0; i < buffer->num_planes; i++)
+		vb2_dma_contig_memops.finish(buffer->planes[i].mem_priv);
+}
+
 static void ge2d_work(struct work_struct *work)
 {
 	struct meson8b_ge2d *core = container_of(work, struct meson8b_ge2d, work);
@@ -1062,6 +1072,7 @@ static void ge2d_work(struct work_struct *work)
 	struct vb2_v4l2_buffer *src = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
 	struct vb2_v4l2_buffer *dst = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
 	unsigned int i;
+	bool src_prepared = false, dst_prepared = false;
 	int ret = -EINVAL;
 
 	if (src && dst) {
@@ -1069,8 +1080,11 @@ static void ge2d_work(struct work_struct *work)
 		struct meson8b_ge2d_image output = ge2d_buffer_image(&dst->vb2_buf, &ctx->output);
 		/* Offline jobs do not access either buffer. */
 		ret = READ_ONCE(core->offline) ? -EIO : ge2d_wait_buffer(&src->vb2_buf);
-		if (!ret)
+		src_prepared = !ret;
+		if (!ret) {
 			ret = ge2d_wait_buffer(&dst->vb2_buf);
+			dst_prepared = !ret;
+		}
 		if (!ret) {
 			struct meson8b_ge2d_crop crop;
 
@@ -1086,6 +1100,11 @@ static void ge2d_work(struct work_struct *work)
 		v4l2_m2m_buf_copy_metadata(src, dst, true);
 		dst->sequence = ctx->sequence++;
 	}
+	/* vb2 skips imported-buffer finish; pair only successful prepares. */
+	if (src_prepared)
+		ge2d_finish_buffer(&src->vb2_buf);
+	if (dst_prepared)
+		ge2d_finish_buffer(&dst->vb2_buf);
 	if (dst)
 		for (i = 0; i < ctx->output.num_planes; i++)
 			vb2_set_plane_payload(&dst->vb2_buf, i,
