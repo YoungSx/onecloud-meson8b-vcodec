@@ -22752,7 +22752,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,2693 @@
+@@ -0,0 +1,2695 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -24357,7 +24357,9 @@
 +	} else {
 +		venc_fill_cap_fmt(ctx, &pix, ctx->dst_fmt);
 +	}
-+	if (V4L2_TYPE_IS_OUTPUT(vq->type) && vq->memory == V4L2_MEMORY_MMAP &&
++	/* CREATE_BUFS may use the advertised visible size and take the copy path. */
++	if (!*nplanes && V4L2_TYPE_IS_OUTPUT(vq->type) &&
++	    vq->memory == V4L2_MEMORY_MMAP &&
 +	    venc_input_contiguous && ctx->src->planes == 2)
 +		for (i = 0; i < pix.num_planes; i++)
 +			pix.plane_fmt[i].sizeimage = max(pix.plane_fmt[i].sizeimage,

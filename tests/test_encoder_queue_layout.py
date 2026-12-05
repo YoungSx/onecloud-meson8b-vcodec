@@ -73,11 +73,13 @@ int main(void){
   assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL));
   assert(sizes[0]==1280*ALIGN(c.height,16)&&sizes[1]==sizes[0]/2);
   assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL));
-  sizes[1]--;assert(venc_queue_setup(&q,&buffers,&planes,sizes,NULL)==-EINVAL);
-  sizes[1]++;
-  if(c.height!=ALIGN(c.height,16)){
-   sizes[1]=1280*c.height/2;
+  /* G_FMT/TRY_FMT sizes are valid for CREATE_BUFS, including partial rows. */
+  for(unsigned p=0;p<2;p++)sizes[p]=pix.plane_fmt[p].sizeimage;
+  assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL));
+  for(unsigned p=0;p<2;p++){
+   sizes[p]--;
    assert(venc_queue_setup(&q,&buffers,&planes,sizes,NULL)==-EINVAL);
+   sizes[p]++;
   }
   venc_input_contiguous=false;
  }

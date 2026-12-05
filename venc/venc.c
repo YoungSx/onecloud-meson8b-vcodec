@@ -1602,7 +1602,9 @@ static int venc_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
 	} else {
 		venc_fill_cap_fmt(ctx, &pix, ctx->dst_fmt);
 	}
-	if (V4L2_TYPE_IS_OUTPUT(vq->type) && vq->memory == V4L2_MEMORY_MMAP &&
+	/* CREATE_BUFS may use the advertised visible size and take the copy path. */
+	if (!*nplanes && V4L2_TYPE_IS_OUTPUT(vq->type) &&
+	    vq->memory == V4L2_MEMORY_MMAP &&
 	    venc_input_contiguous && ctx->src->planes == 2)
 		for (i = 0; i < pix.num_planes; i++)
 			pix.plane_fmt[i].sizeimage = max(pix.plane_fmt[i].sizeimage,
