@@ -120,8 +120,10 @@ gst-launch-1.0 -e filesrc location=input.mp4 ! qtdemux name=d \
 meson-venc 默认用 `vb2-vmalloc` 分配原始 MMAP 输入，每幅由 CPU 复制到
 连续 staging，再由 MFDIN 读取。加载模块时显式设置 `input_contiguous=1`
 后，原始 MMAP 输入改用 CMA 中写合并的 `vb2-dma-contig` 缓冲。NV12 请求
-协商为双平面 NV12M，`sizeimage` 覆盖硬件画布。MFDIN 直接读取应用写入的
-缓冲，驱动只清零行尾和底部填充，计入 `direct_frames`，不分配 staging。
+协商为双平面 NV12M，`VIDIOC_REQBUFS` 分配的缓冲覆盖 16 行对齐的硬件画布。
+MFDIN 直接读取应用写入的缓冲，驱动只清零行尾和底部填充，计入
+`direct_frames`，不分配 staging。`VIDIOC_CREATE_BUFS` 接受 `G_FMT`/`TRY_FMT`
+给出的可见尺寸；容量不足画布的缓冲走 staging 复制，计入 `copied_frames`。
 
 该参数只读，默认关闭。每个输入缓冲都占用 CMA，1080p 约 3 MiB，与解码
 帧池、GE2D 和编码参考共享 64 MiB。导入 DMA-BUF 的判定不受影响。验收与
@@ -232,10 +234,29 @@ RGB 与 YUV 互转的矩阵只支持全量程 RGB。明确指定有限量程 RGB
 独立GE2D M2M在每次处理导入缓冲前等待已有的DMA-BUF fence：读OUTPUT只等
 exclusive写者，写CAPTURE等shared读者与exclusive写者，每平面最多1 s且可
 中断。全部平面等待成功后，使用既有 `vb2_dma_contig_memops.prepare` 刷新
-该导入的 DMA 映射；目标内核不会为 DMA-BUF 自动执行队列 prepare 回调，
-重复入队须再次刷新。等待在硬件锁外，超时/中断归还两端ERROR、输出零payload，不启动
+该导入的 DMA 映射；目标内核不会为 DMA-BUF 自动执行队列 prepare/finish 回调，
+重复入队须再次刷新。硬件访问结束、交付缓冲前，对同一平面执行配对的
+`finish`。等待在硬件锁外，超时/中断归还两端ERROR、输出零payload，不启动
 命令。MMAP不增加等待。完成/所有权仍由V4L2 QBUF/DQBUF交接，没有发布新的
 DMA-BUF completion fence；不能让其他设备在本次任务完成前并发使用这些面。
+
+实机 fence 检查使用仅供测试的控制模块，在导入面上挂接人工触发的预留
+fence；模块随 `scripts/build-kernel.sh` 构建，不进入运行包：
+
+```sh
+arm-linux-gnueabihf-gcc-11 -O2 -Wall -Wextra -Werror -static \
+  tests/ge2d-fence.c -o build/ge2d-fence
+# 临时 GE2D overlay 与模块加载之后：
+insmod tests/kernel/meson8b-test-fence.ko
+./ge2d-fence /dev/video2 /dev/meson8b-test-fence
+rmmod meson8b_test_fence
+```
+
+[客户端](../tests/ge2d-fence.c)覆盖 GREY、NV12M、BGRA32 的源/目的面、
+共享/独占 fence、超时及两种停流顺序，每组输出一行 `PASS`。导出方是另一
+GE2D 句柄的 dma-contig 缓冲，在 ARM32 上为非缓存映射；目标配置也未启用
+DMA-BUF heaps 或 udmabuf。因此实机只能验收 fence 等待，prepare/finish
+的配对与顺序由主机检查约束。
 
 当前通过实际命令、格式、裁剪、队列和客户端的主机 ASan/UBSan 回归与 ARM
 构建。取消/重开、不同 DMA-BUF 导出器、纹理缩放及共享时钟/业务仍需实机。

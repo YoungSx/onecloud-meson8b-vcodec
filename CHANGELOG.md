@@ -15,6 +15,10 @@ changed.
   and client.
 - Add the read-only `input_contiguous` meson-venc parameter: raw MMAP input
   in write-combined CMA buffers that the encoder reads without a staging copy.
+  `VIDIOC_CREATE_BUFS` accepts the advertised `sizeimage`; buffers smaller
+  than the hardware canvas use the staging copy.
+- Build the GE2D fence client in host checks and the test-only fence module
+  with the kernel check.
 
 ## v0.6.33 — 2026-12-05
 
