@@ -7,6 +7,13 @@ changed.
 
 ## Unreleased
 
+- Release decoder M2M contexts when control initialization fails and release
+  per-session controls on close; initialize session state before queue setup.
+- Publish shared HLS output atomically without replacing existing paths, and
+  validate finite input metadata and the requested video/audio format.
+- Stop baseline sampling threads after failed commands and reject invalid
+  nonfinite quality values.
+- Validate every RV30 slice's RPR prefix and within-picture size consistency.
 - Unload candidate codec engines and stop their service before checking the
   installed payload during recovery, while retaining target and unit guards.
 - Propagate decoder GE2D command failures to CAPTURE with ERROR and zero payload.

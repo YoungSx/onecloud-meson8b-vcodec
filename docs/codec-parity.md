@@ -280,6 +280,9 @@ OEM V2.5.1 路径直接提交 FFmpeg 解复用后的切片表与图像字节，�
 [OEM 字节路径与尺寸表](validation-records.md#12-03-网心云-v251-rm-字节路径与-rv30-尺寸表参数)。
 两个原始 RV30 样片已确认使用静态非零 RPR 索引，并选中不同于容器
 声明的尺寸。流内切换和 S805 的 LMEM 表接入仍待验证。
+`scripts/rm-rpr-scan.py` 检查每个 slice 的偏移、RPR 前缀保留位和索引，
+并拒绝同一编码图像内选中不同尺寸；保留首 slice 统计并另报全部 slice
+统计。该检查仅覆盖切片表和尺寸选择，完整熵解码仍使用独立软件参考。
 [分包与微码对照](validation-records.md#realvideo-rm-分包往返与微码对照) ·
 [备用尺寸复验](validation-records.md#rv30-备用尺寸选择)
 

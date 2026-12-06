@@ -145,8 +145,10 @@ GE2D 直接写入 CAPTURE，编码器归还导入输入后缓冲才能复用。1
 运行包的 `scripts/shared-transcode.py` 将共享链编码后的视频和原 AAC 音轨
 封装为 MPEG-TS 管道，再交给官方原版 FFmpeg 编码音频和生成 HLS。入口
 接受本地 MP4 的单路 H.264/HEVC 及可选单路 AAC，输出与输入同尺寸。
-输出先写到独立临时目录，两个进程成功并核对完整帧数后发布 HLS 目录。
-失败和超时会停止两端进程，媒体保留在独立的 `-failed` 目录供诊断。
+输出先写到独立临时目录，两个进程成功并核对视频包数、H.264 格式、原尺寸
+和可选的双声道 48 kHz AAC 后，用 Linux 原子 no-replace rename 发布 HLS
+目录；已有路径不会被覆盖。像素、PTS 和完整软解仍须独立验收。
+失败和超时会停止两端进程，媒体保留在独立的 `-failed-*/media` 目录供诊断。
 取消会停止两端进程并清理本次临时输出。
 
 运行包的 `runtime-device.py load --shared-capture` 加载上述共享配置。默认
