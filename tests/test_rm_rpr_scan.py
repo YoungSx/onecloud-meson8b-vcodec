@@ -31,6 +31,8 @@ class Rv30RprTests(unittest.TestCase):
         self.assertIn("-nofind_stream_info", probe.call_args.args[0])
         self.assertEqual(result["container_size"], (516, 384))
         self.assertEqual(result["first_slice_rpr"], {3: 1})
+        self.assertEqual(result["slice_rpr"], {3: 1})
+        self.assertEqual(result["slices"], 1)
         self.assertEqual(result["selected_sizes"], [(352, 288)])
         self.assertFalse(result["uses_multiple_sizes"])
 
@@ -63,6 +65,33 @@ class Rv30RprTests(unittest.TestCase):
         self.assertEqual(words, [0x2b1d, 0x3f2b, 0x2b1f])
         with self.assertRaisesRegex(ValueError, "truncated RV30 size table"):
             SCAN.vendor_size_words(EXTRADATA[:-1], (516, 384))
+
+    def test_every_slice_is_validated_with_mixed_endian_offsets(self):
+        table = (b"\x01" + TABLE[1:] +
+                 b"\x00\x00\x00\x01\x00\x00\x00\x04")
+        header = (3 << 5).to_bytes(4, 'big')
+        self.assertEqual(SCAN.slice_rpr_indices(table + header * 2, 3), [3, 3])
+        for tail, limit in [(b'\0' * 3, 3), (b'\x80\0\0\0', 3),
+                            (header, 2)]:
+            first = b'\0' * 4
+            with self.subTest(tail=tail), self.assertRaisesRegex(ValueError, 'slice 2'):
+                SCAN.first_slice_rpr(table + first + tail, limit)
+        for limit in [-1, 8]:
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                SCAN.first_slice_rpr(TABLE + header, limit)
+
+    def test_scan_rejects_a_size_change_inside_one_picture(self):
+        packet = (b'\x01' + TABLE[1:] + b'\x01\0\0\0\x04\0\0\0' +
+                  b'\0' * 4 + (3 << 5).to_bytes(4, 'big'))
+        def dump(data):
+            return '\n00000000: ' + data.hex() + '  ignored\n'
+        data = {'streams': [{'codec_name': 'rv30', 'width': 516, 'height': 384,
+                             'extradata': dump(EXTRADATA)}],
+                'packets': [{'data': dump(packet), 'size': len(packet)}]}
+        with mock.patch.object(SCAN.subprocess, 'check_output',
+                               return_value=json.dumps(data).encode()):
+            with self.assertRaisesRegex(ValueError, 'packet 1:.*dimensions differ'):
+                SCAN.scan(Path('input.rm'))
 
     def test_vendor_lmem_words(self):
         table = SCAN.vendor_lmem_words(EXTRADATA, (516, 384))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report first-slice RV30 RPR indexes using ffprobe's demuxed packets."""
+"""Check every RV30 slice's RPR index using ffprobe's demuxed packets."""
 import argparse
 from collections import Counter
 import json
@@ -73,7 +73,9 @@ def vendor_lmem_words(extradata, base_size):
             "copied_words": count, "lmem_words": lmem}
 
 
-def first_slice_rpr(packet, max_rpr):
+def slice_rpr_indices(packet, max_rpr):
+    if not 0 <= max_rpr <= 7:
+        raise ValueError("invalid RV30 RPR table size")
     if not packet:
         raise ValueError("empty RV30 packet")
     count = packet[0] + 1
@@ -90,18 +92,24 @@ def first_slice_rpr(packet, max_rpr):
             or any(a >= b for a, b in zip(offsets, offsets[1:]))):
         raise ValueError("invalid RV30 slice offsets")
 
-    # RPR follows the first 25 bits of the RV30 slice header.
-    first_end = offsets[1] if count > 1 else end
-    if first_end < 4:
-        raise ValueError("truncated RV30 slice header")
-    header = int.from_bytes(packet[payload:payload + 4], "big")
-    if header & 0xe4000000:
-        raise ValueError("reserved RV30 slice header bits are set")
     width = (max_rpr | 1).bit_length()
-    index = (header >> (7 - width)) & ((1 << width) - 1)
-    if index > max_rpr:
-        raise ValueError("RV30 RPR index exceeds the declared table")
-    return index
+    indices = []
+    for number, (start, stop) in enumerate(zip(offsets, offsets[1:] + [end]), 1):
+        if stop - start < 4:
+            raise ValueError(f"slice {number}: truncated RV30 slice header")
+        # RPR follows the first 25 bits of each RV30 slice header.
+        header = int.from_bytes(packet[payload + start:payload + start + 4], "big")
+        if header & 0xe4000000:
+            raise ValueError(f"slice {number}: reserved RV30 slice header bits are set")
+        index = (header >> (7 - width)) & ((1 << width) - 1)
+        if index > max_rpr:
+            raise ValueError(f"slice {number}: RV30 RPR index exceeds the declared table")
+        indices.append(index)
+    return indices
+
+
+def first_slice_rpr(packet, max_rpr):
+    return slice_rpr_indices(packet, max_rpr)[0]
 
 
 def scan(path):
@@ -121,12 +129,17 @@ def scan(path):
     sizes = rpr_sizes(extradata, (stream["width"], stream["height"]))
     vendor = vendor_lmem_words(extradata, (stream["width"], stream["height"]))
     histogram = Counter()
+    slice_histogram = Counter()
     for number, entry in enumerate(data.get("packets", []), 1):
         try:
             packet = hexdump_bytes(entry["data"])
             if len(packet) != int(entry["size"]):
                 raise ValueError("packet length differs from ffprobe size")
-            histogram[first_slice_rpr(packet, len(sizes) - 1)] += 1
+            indices = slice_rpr_indices(packet, len(sizes) - 1)
+            if len({sizes[index] for index in indices}) != 1:
+                raise ValueError("RV30 slice dimensions differ within one picture")
+            histogram[indices[0]] += 1
+            slice_histogram.update(indices)
         except (KeyError, IndexError, ValueError) as error:
             raise ValueError(f"packet {number}: {error}") from error
     if not histogram:
@@ -136,6 +149,8 @@ def scan(path):
         "sample": str(path), "container_size": sizes[0], "rpr_sizes": sizes[1:],
         "packets": sum(histogram.values()),
         "first_slice_rpr": dict(sorted(histogram.items())),
+        "slices": sum(slice_histogram.values()),
+        "slice_rpr": dict(sorted(slice_histogram.items())),
         "selected_sizes": selected_sizes, "uses_multiple_sizes": len(selected_sizes) > 1,
         "vendor_extra": vendor["extra"],
         "vendor_size_words": vendor["size_words"],
