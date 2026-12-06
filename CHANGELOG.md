@@ -7,6 +7,9 @@ changed.
 
 ## Unreleased
 
+- Unload candidate codec engines and stop their service before checking the
+  installed payload during recovery, while retaining target and unit guards.
+- Propagate decoder GE2D command failures to CAPTURE with ERROR and zero payload.
 - Add an explicit fixed contiguous decoder CAPTURE pool and a checked
   `load --shared-capture` configuration using five exportable buffers.
 - Add a shared H.264/HEVC MP4-to-HLS entry using standard GStreamer DMA-BUF

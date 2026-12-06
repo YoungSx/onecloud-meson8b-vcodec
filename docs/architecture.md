@@ -68,7 +68,8 @@ V4L2设备链接/模块引用保持供应者，硬件锁串行用户态与内核
 当前未实机的缩放候选按图片保存的reference/crop几何读取源，CAPTURE可
 独立协商较小输出；尺寸变化后重新协商，已有缓冲时S_FMT返回EBUSY。
 缓冲检查、DMA-BUF同步/映射失败直接报错；MJPEG、暂存面分配或GE2D引擎
-故障可在原尺寸输出时回退CPU，缩放输出禁止该回退。转换失败返回ERROR和
+Motion JPEG 和提交前的中转面分配失败可在原尺寸输出时回退 CPU。GE2D 调用错误
+直接传回 CAPTURE，缩放输出保留其错误。转换失败返回ERROR和
 零payload，同时保留时间戳、序号、LAST/EOS及source-change序号重置。
 独立GE2D M2M等待导入面已有的读写fence，但完成/所有权仍通过QBUF/DQBUF
 交接。候选的真实缓存/缩放/回压与吞吐范围见[性能入口](performance.md)。

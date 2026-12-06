@@ -386,10 +386,11 @@ flock -n /run/lock/meson8b-codec-restore.lock \
   python3 scripts/runtime-device.py restore-autoload
 ```
 
-先结束测试客户端，确保它们归还缓冲。命令检查原安装包、内核/板型、unit与
+先结束测试客户端，确保它们归还缓冲。命令检查内核/板型、unit与
 包内副本且systemd实际加载的unit路径一致、无drop-in或待reload变更，再按
-encoder、decoder、GE2D、runtime顺序卸载，
-停止/reset-failed/启动原unit。最后检查enabled/active、实际模块与设备、
+encoder、decoder、GE2D、runtime顺序卸载并停止原unit。随后校验完整安装包，
+校验通过后reset-failed/启动原unit。包校验失败时保留候选模块已卸载、服务
+已停止的状态并返回失败，独立恢复任务继续重试。最后检查enabled/active、实际模块与设备、
 `pool_bytes=0`及包清单仍一致。若解码器提供 `capture_ge2d`，其值须为
 `N`。节点缺失时以 `modinfo` 核对已校验的包内模块，允许 v0.4.0 等
 没有声明该参数的旧版本。全部检查通过才返回 0。每条外部
