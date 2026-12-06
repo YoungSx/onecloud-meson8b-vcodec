@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('encode_baseline', ROOT / 'scripts/encode-baseline.py')
@@ -223,6 +224,35 @@ int main(void){
 
 
 class BaselineReportTests(unittest.TestCase):
+    def test_failed_measurement_always_stops_the_sampler(self):
+        sampler_class = baseline.Sampler
+        for error in [subprocess.TimeoutExpired('client', 1), OSError('exec failed'),
+                      KeyboardInterrupt()]:
+            samplers = []
+            def create_sampler():
+                sampler = sampler_class()
+                samplers.append(sampler)
+                return sampler
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(baseline, 'Sampler', side_effect=create_sampler), \
+                    patch.object(baseline.subprocess, 'run', side_effect=error):
+                try:
+                    with self.assertRaises(type(error)):
+                        baseline.measured(['client'], 1, 0)
+                    alive = any(s.is_alive() for s in samplers)
+                finally:
+                    for sampler in samplers:
+                        sampler.result()
+                self.assertFalse(alive, 'a failed measurement left its sampling thread running')
+
+    def test_nonfinite_quality_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'psnr.log'
+            for value in ['nan', '-inf']:
+                path.write_text('n:1 psnr_y:' + value + ' psnr_avg:30\n')
+                with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, 'finite'):
+                    baseline.read_psnr(path, 1)
+
     def test_frame_statistics(self):
         lines = ['frame %d bytes %d flags %s latency_us %d' % (i, 1000 * (i + 1),
                                                                 '0x4009' if i % 3 == 0 else '0x4001',

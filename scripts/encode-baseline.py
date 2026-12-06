@@ -15,6 +15,7 @@ FFmpeg so no raw video is stored on the target.
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -98,11 +99,14 @@ def measured(args, timeout, idle_seconds, stdin=None, stdout=subprocess.DEVNULL)
     sampler.start()
     usage0 = resource.getrusage(resource.RUSAGE_CHILDREN)
     started = time.monotonic()
-    result = subprocess.run(args, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE,
-                            universal_newlines=True, timeout=timeout)
-    wall = time.monotonic() - started
-    usage1 = resource.getrusage(resource.RUSAGE_CHILDREN)
-    busy2, total2 = cpu_ticks()
+    try:
+        result = subprocess.run(args, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE,
+                                universal_newlines=True, timeout=timeout)
+        wall = time.monotonic() - started
+        usage1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+        busy2, total2 = cpu_ticks()
+    finally:
+        samples = sampler.result()
     metrics = {
         "returncode": result.returncode,
         "wall_seconds": round(wall, 3),
@@ -114,7 +118,7 @@ def measured(args, timeout, idle_seconds, stdin=None, stdout=subprocess.DEVNULL)
             ((busy2 - busy1) - idle_rate * (total2 - total1)) / CLOCK_TICKS, 3),
         "background_busy_fraction": round(idle_rate, 4),
     }
-    metrics.update(sampler.result())
+    metrics.update(samples)
     return result, metrics
 
 
@@ -148,6 +152,8 @@ def read_psnr(path, frames):
     # Identical frames report inf; cap so the JSON stays finite.
     y = [min(float(row["psnr_y"]), 99.0) for row in rows]
     average = [min(float(row["psnr_avg"]), 99.0) for row in rows]
+    if not all(math.isfinite(value) for value in y + average):
+        raise RuntimeError("PSNR comparison must produce finite quality values")
     return {"psnr_y_mean": round(statistics.mean(y), 3), "psnr_y_min": round(min(y), 3),
             "psnr_avg_mean": round(statistics.mean(average), 3),
             "psnr_avg_min": round(min(average), 3), "frame_psnr_y": [round(v, 2) for v in y]}
