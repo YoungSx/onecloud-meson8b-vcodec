@@ -728,3 +728,26 @@ main `74a0e4b` 的 meson-venc（build ID SHA-256
 21.3/10.7 ms。测后独立恢复，模块标识、启动标识、五业务和五项 HTTP 通过；
 最低 `CmaFree` 为 0。原件按 SHA-256 归档。下一步继续降低并发下的转换与
 共享 DRAM 流量，见 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)。
+
+## 12-06 GE2D 连续 CAPTURE 在 1080p 的 64 MiB 预算边界
+
+在役 v0.6.33 解码与运行时、main `74a0e4b` 的 GE2D 与编码候选
+（build ID SHA-256 分别为 `e289e5ae...`、`0be0c8f7...`），
+`capture_ge2d=1 capture_contiguous=1`、`input_contiguous=1`，
+以测试用 Overlay 连接 GE2D→decoder→encoder，跑标准应用同源 60 秒 1080p
+H.264/AAC。`CmaTotal` 为 65536 kB。三档 CAPTURE 缓冲数的结果：
+
+- 24 个：解码会话在画布配置阶段失败。1 MiB 的 OUTPUT DMA 分配、3 MiB
+  shadow canvas 均为 `-12`，7 槽帧池（每槽 3 MiB）得到 0 槽，未交付任何图像。
+- 6 个：解码经 GE2D 直通交付 10 幅后，编码会话启动无法分配第 3 个
+  3 MiB DMA 区（`-12`），未编码。
+- 4 个：命令以退出码 0 结束，但只输出 60/1800 幅、1 个 2 秒分段，
+  客户端反复报告 `All capture buffers returned to userspace`；
+  解码 GE2D 63 幅、编码 60 幅。这是静默提前结束，只有完整帧数检查能发现。
+
+帧池 21 MiB、VIFIFO 4 MiB、解码 workspace 与每幅约 3 MiB 的连续 CAPTURE
+缓冲（FFmpeg 默认请求 20，本组配置 24）加上编码器连续的 4 个输入缓冲，
+在本机 64 MiB CMA 内无法同时满足。默认 NEON 路径的 CAPTURE 使用 vmalloc，
+因此不受此预算限制。该链路的完整应用验收需要先改变缓冲共享方式或 CMA
+预算，暂不以减少缓冲数规避——4 个缓冲已出现静默截断。各次测试后均独立
+恢复，模块/启动标识、五业务和五项 HTTP 通过；#14/#32 的完整应用门槛继续保留。
