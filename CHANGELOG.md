@@ -19,6 +19,8 @@ changed.
   than the hardware canvas use the staging copy.
 - Build the GE2D fence client in host checks and the test-only fence module
   with the kernel check.
+- Retry an over-budget H.264 P picture once at a coarser QP, up to the rate
+  control P ceiling, as IDR pictures already were.
 
 ## v0.6.33 — 2026-12-05
 

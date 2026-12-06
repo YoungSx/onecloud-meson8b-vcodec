@@ -1499,6 +1499,7 @@ static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
 	u32 hdr = idr && ctx->sps_pps_valid ? ctx->sps_pps_size : 0;
 	unsigned long room = vb2_plane_size(dst, 0);
 	s32 qp = ctx->quant;
+	s32 ceiling = idr ? ctx->rc.qp_max : venc_rc_p_ceiling(&ctx->rc);
 	int size, ret;
 
 	ret = venc_stage_input(ctx, src);
@@ -1509,14 +1510,20 @@ static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
 	if (size < 0)
 		return venc_account_picture(ctx, idr, 0, size);
 
-	/* An IDR can be repeated before advancing its picture number and reference. */
-	if (idr && ctx->picture_rc && qp < ctx->rc.qp_max &&
+	/*
+	 * A completed picture over the explicit budget is encoded once more at
+	 * a coarser QP, at most the ceiling rate control may pick for its type.
+	 * Its picture number and reference are not advanced yet, so the retry
+	 * reads the same reference and rewrites the same reconstruction.
+	 */
+	if (ctx->picture_rc && qp < ceiling &&
 	    !venc_rate_limit_fits(&ctx->limit, hdr + size) &&
 	    ctx->limit.credit_bits / 8 > hdr) {
 		u64 complexity = venc_rc_scale((u64)size * 8, qp - VENC_RC_REFERENCE_QP);
 		u64 target = ctx->limit.credit_bits - (u64)hdr * 8;
 
-		ctx->quant = max_t(s32, qp + 1, venc_rc_qp_for(&ctx->rc, complexity, target));
+		ctx->quant = clamp_t(s32, venc_rc_qp_for(&ctx->rc, complexity, target),
+				     qp + 1, ceiling);
 		ret = venc_encode_picture(ctx, idr, room);
 		if (ret < 0)
 			return venc_account_picture(ctx, idr, hdr + size, ret);

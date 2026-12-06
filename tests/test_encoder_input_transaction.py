@@ -32,6 +32,7 @@ typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
 #define div64_u64(a,b) ((a)/(b))
 #define div64_s64(a,b) ((a)/(s64)(b))
 #define max_t(t,a,b) ((t)(a)>(t)(b)?(t)(a):(t)(b))
+#define clamp_t(t,v,lo,hi) ((t)(v)<(t)(lo)?(t)(lo):(t)(v)>(t)(hi)?(t)(hi):(t)(v))
 #include "rate-control.h"
 #include "rate-limit.h"
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
@@ -67,8 +68,10 @@ struct vb2_queue {const void *mem_ops;};
 struct vb2_buffer {unsigned num_planes,memory;struct vb2_queue *vb2_queue;u8 *data[3];u32 size[3],payload[3];bool imported;};
 static unsigned waits,begins,ends,kicks,barriers,active,staging_requests,accounts,resets,syncs;
 static int wait_error,begin_fail=-1,end_fail=-1,staging_error,publish_error;static bool direct;
-static u32 retry_size;
-static bool retry_error;
+/* Result of each H.264 command of one picture and the state it started with. */
+static u32 command_bytes[2],accounted_quant;static int command_error[2];
+struct command {u32 cmd,quant,idr_pic_id,frame_number,poc_lsb,dblk_canvas,ref_canvas;unsigned accounts;};
+static struct command started[2];
 static dma_addr_t imported_address=0x200000;
 static int venc_alloc_staging(struct venc_ctx *c){
  assert(c->buffers[VENC_INPUT].vaddr&&!active);staging_requests++;return staging_error;
@@ -99,19 +102,17 @@ static u64 ktime_to_ns(ktime_t t){return t;}
 static void dma_wmb(void){assert(!active);barriers++;}
 static void dma_rmb(void){}
 static int venc_start_cmd(struct venc_ctx *c,u32 cmd){
- assert(!active&&(cmd==ENCODER_IDR||cmd==ENCODER_NON_IDR));kicks++;
- if(kicks==2){
-  assert(cmd==ENCODER_IDR&&c->quant==32);
-  assert(c->idr_pic_id==3&&c->frame_number==15&&c->poc_lsb==30);
-  assert(c->dblk_canvas==1&&c->ref_canvas==2&&!accounts);
-  memset(c->buffers[VENC_STREAM].vaddr,0x66,retry_size);
- }
+ /* A picture runs its first command and at most one retry. */
+ assert(!active&&(cmd==ENCODER_IDR||cmd==ENCODER_NON_IDR)&&kicks<2);
+ started[kicks]=(struct command){cmd,c->quant,c->idr_pic_id,c->frame_number,c->poc_lsb,
+  c->dblk_canvas,c->ref_canvas,accounts};
+ if(kicks++)memset(c->buffers[VENC_STREAM].vaddr,0x66,command_bytes[1]);
  return 0;
 }
-static int venc_wait_cmd(struct venc_core *c,u32 cmd){(void)c;(void)cmd;return kicks==2&&retry_error?-ETIMEDOUT:0;}
+static int venc_wait_cmd(struct venc_core *c,u32 cmd){(void)c;(void)cmd;return command_error[kicks-1];}
 static void venc_light_reset(struct venc_ctx *c){(void)c;resets++;}
 static void venc_hw_stop(struct venc_ctx *c){(void)c;assert(0);}
-static u32 venc_read(struct venc_core *c,u32 reg){(void)c;return reg==VLC_TOTAL_BYTES?(kicks==2?retry_size:128):0x500000+128;}
+static u32 venc_read(struct venc_core *c,u32 reg){(void)c;return reg==VLC_TOTAL_BYTES?command_bytes[kicks-1]:0x500000+128;}
 static void *venc_stream_vaddr(struct venc_ctx *c){return c->buffers[VENC_STREAM].vaddr;}
 static void venc_amrisc_stop(struct venc_core *c){(void)c;assert(!active);}
 static void venc_set_input_format(struct venc_ctx *c){(void)c;assert(!active);}
@@ -121,7 +122,7 @@ static void reinit_completion(int *c){(void)c;}
 static void venc_amrisc_start(struct venc_core *c){(void)c;assert(!active);kicks++;}
 ''' + canvas + layout + stage + encode + r'''
 static int venc_account_picture(struct venc_ctx *c,bool idr,u32 bytes,int ret){
- (void)idr;accounts++;
+ (void)idr;accounts++;accounted_quant=c->quant;
  if(bytes||!ret){
   bool accepted=venc_rate_limit_accept(&c->limit,bytes);
   if(!accepted&&!ret)return -EOVERFLOW;
@@ -130,7 +131,9 @@ static int venc_account_picture(struct venc_ctx *c,bool idr,u32 bytes,int ret){
 }
 static void reset(void){
  waits=begins=ends=kicks=barriers=active=staging_requests=accounts=resets=syncs=0;
- wait_error=staging_error=publish_error=0;begin_fail=end_fail=-1;direct=false;retry_size=0;retry_error=false;
+ wait_error=staging_error=publish_error=0;begin_fail=end_fail=-1;direct=false;
+ memset(started,0,sizeof(started));command_bytes[0]=128;command_bytes[1]=0;
+ command_error[0]=command_error[1]=0;accounted_quant=0;
 }
 int main(void){
  u8 y[2048],u[1024],v[1024],staging[2048],bitstream[1024],output[2048];
@@ -167,53 +170,97 @@ int main(void){
    assert(c.input[0]==0x200000&&c.input[1]==0x200000+(layout?0x10000:32*16));
   }
  }
- /* The explicit CPB budget is checked before a picture can become a reference. */
+ /*
+  * The explicit CPB budget is checked before a picture can become a reference.
+  * The first command always yields 128 bytes; an over-budget picture may be
+  * retried once at a QP predicted from them, capped for its picture type.
+  */
  struct {
-  bool idr,rc,active,timeout;
-  s32 qp_max;
-  u32 credit,retry_bytes,commands;
+  bool idr,rc,active;
+  s32 qp,qp_min,qp_max;
+  u32 credit;
+  int first_error,retry_error;
+  u32 retry_bytes;
+  s32 retry_qp;
+  u32 commands;
   int result;
  } budget_cases[]={
-  {true, true, true, false, 40, 80, 62, 2, 0},
-  {true, true, true, false, 40, 80, 66, 2, -EOVERFLOW},
-  {true, true, true, true,  40, 80, 62, 2, -ETIMEDOUT},
-  {true, true, true, false, 26, 80,  0, 1, -EOVERFLOW},
-  {true, true, true, false, 40, 16,  0, 1, -EOVERFLOW},
-  {true, false,true, false, 40, 80,  0, 1, -EOVERFLOW},
-  {false,true, true, false, 40, 80,  0, 1, -EOVERFLOW},
-  {true, true, true, false, 40,144,  0, 1, 0},
-  {true, true, false,false, 40,  0,  0, 1, 0},
+  /* IDR: SPS/PPS count against the budget and the retry target. */
+  {true, true, true, 26,20,40, 80,   0,          0, 62,32,2,0},
+  {true, true, true, 26,20,40, 80,   0,          0, 66,32,2,-EOVERFLOW},
+  {true, true, true, 26,20,40, 80,   0,-ETIMEDOUT, 62,32,2,-ETIMEDOUT},
+  {true, true, true, 26,20,26, 80,   0,          0,  0, 0,1,-EOVERFLOW},
+  {true, true, true, 26,20,40, 16,   0,          0,  0, 0,1,-EOVERFLOW},
+  {true, false,true, 26,20,40, 80,   0,          0,  0, 0,1,-EOVERFLOW},
+  {true, true, true, 26,20,40,144,   0,          0,  0, 0,1,0},
+  {true, true, false,26,20,40,  0,   0,          0,  0, 0,1,0},
+  {true, true, true, 26,20,40, 80,-EIO,          0,  0, 0,1,-EIO},
+  /* P: no headers; the retry stops at the silicon QP32 or user ceiling. */
+  {false,true, true, 26,20,40, 80,   0,          0, 80,31,2,0},
+  {false,true, true, 26,20,40, 80,   0,          0, 81,31,2,-EOVERFLOW},
+  {false,true, true, 26,20,40, 80,   0,-ETIMEDOUT, 80,31,2,-ETIMEDOUT},
+  {false,true, true, 26,20,40,  1,   0,          0,  1,32,2,0},
+  {false,true, true, 31,20,40,127,   0,          0,127,32,2,0},
+  {false,true, true, 26,20,28, 80,   0,          0, 80,28,2,0},
+  {false,true, true, 32,20,40, 80,   0,          0,  0, 0,1,-EOVERFLOW},
+  {false,true, true, 28,20,28, 80,   0,          0,  0, 0,1,-EOVERFLOW},
+  {false,true, true, 40,40,51, 80,   0,          0,  0, 0,1,-EOVERFLOW},
+  {false,false,true, 26,20,40, 80,   0,          0,  0, 0,1,-EOVERFLOW},
+  {false,true, true, 26,20,40,128,   0,          0,  0, 0,1,0},
+  {false,true, false,26,20,40,  0,   0,          0,  0, 0,1,0},
+  {false,true, true, 26,20,40, 80,-EIO,          0,  0, 0,1,-EIO},
  };
  for(unsigned i=0;i<sizeof(budget_cases)/sizeof(budget_cases[0]);i++){
   struct venc_core core={0};
   u8 headers[16];
+  bool idr=budget_cases[i].idr,terminal=budget_cases[i].result&&!budget_cases[i].first_error;
+  u32 credit=budget_cases[i].credit,hdr=idr?sizeof(headers):0;
   struct venc_ctx c={.core=&core,.src=&formats[0],.src_fourcc=V4L2_PIX_FMT_NV12M,
    .width=32,.height=16,.coded_width=32,.buffers={{0x100000,staging},{0x500000,bitstream}},
-   .picture_rc=budget_cases[i].rc,.quant=26,.rc={.qp_min=20,.qp_max=budget_cases[i].qp_max},
-   .limit={.active=budget_cases[i].active,.credit_bits=budget_cases[i].credit*8},
+   .picture_rc=budget_cases[i].rc,.quant=budget_cases[i].qp,
+   .rc={.qp_min=budget_cases[i].qp_min,.qp_max=budget_cases[i].qp_max},
+   .limit={.active=budget_cases[i].active,.credit_bits=credit*8},
    .idr_pic_id=3,.frame_number=15,.poc_lsb=30,.dblk_canvas=1,.ref_canvas=2,
    .sps_pps_valid=true,.sps_pps_size=sizeof(headers),.sps_pps=headers};
   struct vb2_buffer src={.num_planes=2,.data={y,u},.size={512,256},.payload={512,256}};
   struct vb2_buffer dst={.num_planes=1,.data={output},.size={sizeof(output)}};
-  reset();retry_size=budget_cases[i].retry_bytes;retry_error=budget_cases[i].timeout;
+  reset();command_error[0]=budget_cases[i].first_error;
+  command_bytes[1]=budget_cases[i].retry_bytes;command_error[1]=budget_cases[i].retry_error;
   memset(output,0xa5,sizeof(output));memset(headers,0x11,sizeof(headers));
   memset(bitstream,0x55,sizeof(bitstream));
-  assert(venc_encode_frame(&c,&src,&dst,budget_cases[i].idr)==budget_cases[i].result);
-  assert(kicks==budget_cases[i].commands&&waits==1&&accounts==1);
-  assert(c.limit.terminal==!!budget_cases[i].result&&resets==budget_cases[i].timeout);
+  assert(venc_encode_frame(&c,&src,&dst,idr)==budget_cases[i].result);
+  /* Input is staged once; the budget is charged once, after the last command. */
+  assert(kicks==budget_cases[i].commands&&waits==1&&core.copied_frames==1&&accounts==1);
+  assert(resets==(unsigned)(!!budget_cases[i].first_error+!!budget_cases[i].retry_error));
+  assert(c.limit.terminal==terminal&&c.limit.violations==terminal);
+  for(unsigned k=0;k<kicks;k++){
+   assert(started[k].cmd==(idr?ENCODER_IDR:ENCODER_NON_IDR)&&!started[k].accounts);
+   assert(started[k].quant==(u32)(k?budget_cases[i].retry_qp:budget_cases[i].qp));
+   assert(started[k].idr_pic_id==3&&started[k].frame_number==15&&started[k].poc_lsb==30);
+   assert(started[k].dblk_canvas==1&&started[k].ref_canvas==2);
+  }
   if(budget_cases[i].result){
    assert(!dst.payload[0]&&output[0]==0xa5);
    assert(c.idr_pic_id==3&&c.frame_number==15&&c.poc_lsb==30);
    assert(c.dblk_canvas==1&&c.ref_canvas==2);
-   assert(c.limit.violations==1&&c.limit.credit_bits==budget_cases[i].credit*8);
-  }else{
-   u32 bytes=kicks==2?retry_size:128;
-   assert(c.idr_pic_id==4&&c.frame_number==1&&c.poc_lsb==2);
-   assert(c.dblk_canvas==2&&c.ref_canvas==1);
-   assert(!memcmp(output,headers,sizeof(headers))&&dst.payload[0]==sizeof(headers)+bytes);
-   for(unsigned j=sizeof(headers);j<dst.payload[0];j++)assert(output[j]==(kicks==2?0x66:0x55));
-   assert(c.limit.credit_bits==(c.limit.active?(budget_cases[i].credit-dst.payload[0])*8:0));
+   assert(c.limit.credit_bits==credit*8);
+   continue;
   }
+  /* Only the accepted command is published, accounted and promoted. */
+  u32 bytes=command_bytes[kicks-1];
+  assert(accounted_quant==started[kicks-1].quant);
+  assert(dst.payload[0]==hdr+bytes&&!memcmp(output,headers,hdr)&&output[hdr+bytes]==0xa5);
+  for(unsigned j=hdr;j<hdr+bytes;j++)assert(output[j]==(kicks==2?0x66:0x55));
+  assert(c.limit.credit_bits==(c.limit.active?(credit-hdr-bytes)*8:0));
+  assert(c.idr_pic_id==(idr?4u:3u)&&c.frame_number==(idr?1u:16u)&&c.poc_lsb==(idr?2u:32u));
+  assert(c.dblk_canvas==2&&c.ref_canvas==1);
+  /* The next P predicts from that reconstruction with the next picture number. */
+  reset();c.limit=(struct venc_rate_limit){0};
+  assert(!venc_encode_frame(&c,&src,&dst,false)&&kicks==1);
+  assert(started[0].cmd==ENCODER_NON_IDR&&started[0].ref_canvas==1&&started[0].dblk_canvas==2);
+  assert(started[0].idr_pic_id==(idr?4u:3u)&&started[0].frame_number==(idr?1u:16u));
+  assert(started[0].poc_lsb==(idr?2u:32u)&&c.dblk_canvas==1&&c.ref_canvas==2);
+  assert(c.frame_number==(idr?2u:17u)&&c.poc_lsb==(idr?4u:34u));
  }
   /* Exercise the single-plane and multi-plane fast paths at real DMA limits. */
  u8 *input=malloc(4*1024*1024),*stage_buffer=malloc(4*1024*1024);assert(input&&stage_buffer);

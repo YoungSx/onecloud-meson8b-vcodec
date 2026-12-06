@@ -69,8 +69,12 @@ S805 实机 `-p motion -r 30/1`（`NV12`）对照已观测到该饱和边界：`
 `60/60`（`current_bps=1232701`、`qp=32`、`saturated=57/60`），提至 `1600k` 时收敛为
 `1496926` bps（`qp=26`、`saturated=0`），`1920×1080 @ 1000k` 则饱和在 `11414056` bps
 （`qp=32`、`saturated=28/30`），三组均完成独立软解。
-开启帧码控且 IDR 超出显式预算时，驱动可以用更高 QP 重试一次。
-预算包含 SPS/PPS，只有符合预算的结果才会交付并成为下一幅的参考。
+开启帧码控且已完成图像超出显式预算时，驱动按首次码量预测更高 QP 并重试一次。
+IDR 最高到 MAX_QP；P 帧最高到码控的 P 帧上限（QP32，受用户 QP 范围限制），
+已在该上限的 P 帧不重试，仍按预算失败终止。失败或超时的命令不重试。
+预算包含 SPS/PPS，只有符合预算的结果才会交付、扣除额度并成为下一幅的参考。
+S805 实机上超出预算的首个 P 帧以 QP23 重试后交付，后续 P 帧与同一 QP 序列的直接编码一致，
+见[实机记录](validation-records.md#12-06-h264-p-帧峰值预算重试)。
 预算仍无法满足时，AU 的 payload 清零，两个队列进入错误状态，后续已排队帧跳过硬件。
 进行中的 drain 被取消，后续 START 和 STOP 返回 `EIO`，不产生 LAST 或 EOS。
 客户端须报告失败。此处是 VBR 码量约束，没有严格 CBR、HRD signaling 或填充字节，
@@ -78,13 +82,21 @@ S805 实机 `-p motion -r 30/1`（`NV12`）对照已观测到该饱和边界：`
 同时核对固定 `encoder.c`：S805 并无主机可控 `CBR` 微码路径（`ME_F_SKIP_SAD`/`WEIGHT` 已与 `me_mode != 3` 一致）。
 厂商驱动在图像完成后读出码量，单独的提交操作才更新帧号、POC 和参考画布。
 固定编码库中的 M8 Fast 源码也用 FULL 模式在提交前重发同一幅 IDR。
+同一库的 M8 源码为一幅 P 帧先后运行 FULL 模式的 IDR 和 P 预编码命令，再单独提交。
 [厂商提交操作](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/encoder.c#L2066) ·
-[M8 Fast 重试命令](https://github.com/khadas/libencoder/blob/bfee62dad4f7ebb6d1705df8522da871dcad861e/amvenc_264/bjunion_enc/enc/m8_enc_fast/m8venclib_fast.cpp#L309)
+[M8 Fast 重试命令](https://github.com/khadas/libencoder/blob/bfee62dad4f7ebb6d1705df8522da871dcad861e/amvenc_264/bjunion_enc/enc/m8_enc_fast/m8venclib_fast.cpp#L309) ·
+[M8 P 帧预编码](https://github.com/khadas/libencoder/blob/bfee62dad4f7ebb6d1705df8522da871dcad861e/amvenc_264/bjunion_enc/enc/m8_enc/m8venclib.cpp#L3935)
 
 Prediction may raise QP within the verified range. Hardware cannot reach every
-target for every scene. With frame rate control enabled, the driver can retry
-an IDR once at a higher QP when it exceeds the explicit budget. Only a result
-within budget, including SPS/PPS, is delivered and becomes the next reference.
+target for every scene. With frame rate control enabled, a completed picture
+that exceeds the explicit budget is encoded once more at a QP predicted from
+its size. IDR retries may reach MAX_QP. P retries stop at the rate-control P
+ceiling: QP32 within the user's QP range. A P picture already at that ceiling
+is not retried and still fails the budget. Failed or timed-out commands are not
+retried. Only a result within budget, including SPS/PPS, is delivered, charged
+and becomes the next reference. On the S805, an over-budget first P picture
+was retried at QP23 and delivered; later P pictures match a direct encode of
+the same QP schedule.
 An unresolved budget violation clears the access unit payload, fails both
 queues, and cancels any pending drain. Later queued pictures skip
 hardware. START and STOP return `EIO` until stream reset, with no LAST or EOS
@@ -93,9 +105,12 @@ VBR output envelope. It does not implement strict CBR, HRD signaling, filler byt
 network-time pacing.
 The vendor driver reads picture size at completion. A separate submit operation
 advances the frame number, POC and reference canvas. The pinned M8 Fast source
-repeats the same IDR in FULL mode before submitting it.
+repeats the same IDR in FULL mode before submitting it. The M8 source in the
+same library runs FULL-mode IDR and P pre-encode commands for one P picture
+before its separate submit.
 [Vendor submit operation](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/encoder.c#L2066) ·
-[M8 Fast retry command](https://github.com/khadas/libencoder/blob/bfee62dad4f7ebb6d1705df8522da871dcad861e/amvenc_264/bjunion_enc/enc/m8_enc_fast/m8venclib_fast.cpp#L309)
+[M8 Fast retry command](https://github.com/khadas/libencoder/blob/bfee62dad4f7ebb6d1705df8522da871dcad861e/amvenc_264/bjunion_enc/enc/m8_enc_fast/m8venclib_fast.cpp#L309) ·
+[M8 P pre-encode](https://github.com/khadas/libencoder/blob/bfee62dad4f7ebb6d1705df8522da871dcad861e/amvenc_264/bjunion_enc/enc/m8_enc/m8venclib.cpp#L3935)
 
 官方 FFmpeg 是兼容目标，使用标准 `-b:v`、`-qmin/-qmax`、`-g` 和输出帧率；
 不依赖私有扩展。驱动 `BITRATE_PEAK`/`H264_CPB_SIZE` 仍供直接 V4L2 客户端
