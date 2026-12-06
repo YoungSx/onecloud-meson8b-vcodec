@@ -5314,3 +5314,22 @@ unit 正常启动并 probe 两个设备。包内静态 FFmpeg 6.1.1 的
 计时器还原，第三次完整通过。该演练覆盖热降级运行与还原，不包含冷启动、
 异常重启或长期停留在 v0.4.0 的验收。原件按 SHA-256 归档。
 见 [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)。
+
+### 12-06 GE2D 命令超时隔离与重载恢复
+
+OneCloud S805 / Linux 5.15.79-meson，在役 v0.6.33 运行时上临时加载
+GE2D 候选（build ID `e289e5ae...`，文件 SHA-256
+`c56ce12ed581f6471b4ae9f6aa89b2ed3d2ec058eedd2286e7b1c0a51007a23b`）。
+测试 Overlay 只暴露 GE2D 节点，`command_timeout_us` 设为 1，执行
+`ge2d-copy` 1920×1088 三幅。第三幅命令等待超时，驱动记录
+`command interrupt timed out, switching to polling` 和
+`GE2D command failed: -110`（`-ETIMEDOUT`），客户端该幅带
+`V4L2_BUF_FLAG_ERROR`；随后再次 STREAMON 被以 `EIO` 拒绝，离线隔离生效。
+卸载并重新加载同一模块后，探针自检通过，64×64 五幅复制的内容与时间戳
+PASS，说明复位和重初始化可恢复。
+
+之后卸载候选模块，恢复正式编解码服务；三个模块 build ID、五业务、
+五项 HTTP、容器列表和启动标识与测试前一致。该轮覆盖独立 GE2D 命令的
+强制超时、隔离和重载恢复，不包含 decoder 共享链内的转换超时、复位控制
+失败注入或 1080p 完整管道。原件按 SHA-256 归档。
+见 [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)。
