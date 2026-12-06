@@ -16,7 +16,7 @@ class RuntimeRestoreTests(unittest.TestCase):
     def scenario(self, failure=None, overrides='', wrong_unit=False, changed_package=False,
                  missing_module=False, ge2d=False, enabled='N', pool='0', missing_node=False,
                  wrong_fragment=False, stale=False, ge2d_parameter=True,
-                 declares_ge2d=True):
+                 declares_ge2d=True, package_error=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             package, sysfs = root / 'package', root / 'sys'
@@ -72,13 +72,15 @@ class RuntimeRestoreTests(unittest.TestCase):
 
             files = {'modules/meson-vdec.ko': 'unchanged'}
             manifests = [files, {'modules/meson-vdec.ko': 'changed'}] if changed_package else [files, files]
+            if package_error:
+                manifests = [ValueError('package checksum mismatch')]
             with patch.object(RUNTIME, 'checked_package', side_effect=manifests), \
                     patch.object(RUNTIME, 'check_target'), \
                     patch.object(RUNTIME, 'loaded', side_effect=lambda: modules.copy()), \
                     patch.object(RUNTIME.subprocess, 'run', side_effect=run):
                 if (failure or overrides or wrong_unit or changed_package or missing_module or
                         ge2d or enabled != 'N' or pool != '0' or missing_node or wrong_fragment or
-                        stale or (not ge2d_parameter and declares_ge2d)):
+                        stale or package_error or (not ge2d_parameter and declares_ge2d)):
                     with self.assertRaises((ValueError, subprocess.CalledProcessError,
                                             subprocess.TimeoutExpired)):
                         RUNTIME.restore_autoload(package, unit, sysfs)
@@ -127,12 +129,17 @@ class RuntimeRestoreTests(unittest.TestCase):
                 calls = self.scenario(**changes)
                 self.assertFalse(any(c[0] == 'rmmod' or c[:2] == ['systemctl', 'start'] for c in calls))
 
-    def test_package_or_target_failure_precedes_all_mutations(self):
-        for name in ['checked_package', 'check_target']:
-            with self.subTest(name=name), patch.object(RUNTIME, 'checked_package', return_value={}), \
-                    patch.object(RUNTIME, 'check_target'), \
-                    patch.object(RUNTIME.subprocess, 'run') as run:
-                with patch.object(RUNTIME, name, side_effect=ValueError('invalid')):
-                    with self.assertRaises(ValueError):
-                        RUNTIME.restore_autoload()
-                run.assert_not_called()
+    def test_target_failure_precedes_all_mutations(self):
+        with patch.object(RUNTIME, 'checked_package') as checked, \
+                patch.object(RUNTIME, 'check_target', side_effect=ValueError('invalid')), \
+                patch.object(RUNTIME.subprocess, 'run') as run:
+            with self.assertRaises(ValueError):
+                RUNTIME.restore_autoload()
+            checked.assert_not_called()
+            run.assert_not_called()
+
+    def test_corrupt_package_leaves_candidates_unloaded_and_service_stopped(self):
+        calls = self.scenario(package_error=True)
+        self.assertEqual([c[1] for c in calls if c[0] == 'rmmod'],
+                         ['meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'])
+        self.assertEqual([c[1] for c in calls if c[0] == 'systemctl'], ['show', 'stop'])

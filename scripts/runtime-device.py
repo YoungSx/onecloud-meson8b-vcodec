@@ -174,10 +174,9 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
                      sysfs=Path('/sys')):
     """Restore the installed codec service; errors leave external retry armed."""
     package = package.resolve()
-    files = checked_package(package)
     check_target(package)
     if unit.read_bytes() != (package / 'systemd' / unit.name).read_bytes():
-        raise ValueError('autoload unit differs from the checked installed package')
+        raise ValueError('autoload unit differs from the installed package')
     effective = subprocess.run(['systemctl', 'show', unit.name, '-p', 'FragmentPath',
                                '-p', 'DropInPaths', '-p', 'NeedDaemonReload'],
                               check=True, capture_output=True, text=True, timeout=45)
@@ -190,6 +189,8 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
         if module in loaded():
             subprocess.run(['rmmod', module], check=True, timeout=45)
     subprocess.run(['systemctl', 'stop', unit.name], check=True, timeout=45)
+    # A damaged payload must not keep the candidate engines loaded.
+    files = checked_package(package)
     subprocess.run(['systemctl', 'reset-failed', unit.name], check=True, timeout=45)
     subprocess.run(['systemctl', 'start', unit.name], check=True, timeout=45)
     subprocess.run(['systemctl', 'is-active', '--quiet', unit.name], check=True, timeout=45)
