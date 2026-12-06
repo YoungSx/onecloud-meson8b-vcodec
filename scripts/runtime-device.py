@@ -22,6 +22,7 @@ MODULE_FILES = ['meson8b-runtime.ko', 'meson-vdec.ko', 'meson-venc.ko']
 PROVIDERS = ['clkc', 'canvas', 'pmu', 'reset']
 FIRMWARE_ROOT = Path('/lib/firmware')
 OVERLAY_FILE = 'meson/vdec/meson8b-runtime.dtbo'
+SHARED_OVERLAY_FILE = 'meson/vdec/meson8b-ge2d.dtbo'
 
 
 def sha(path):
@@ -63,6 +64,7 @@ def checked_package(package):
     }
     firmware_files = {n for n in files if n.startswith('firmware/')}
     optional_fw = {
+        'firmware/' + SHARED_OVERLAY_FILE,
         'firmware/meson/vdec/meson8b_h263.bin',
         'firmware/meson/vdec/meson8b_jpeg.bin',
         'firmware/meson/vdec/meson8b_mpeg4_3.bin',
@@ -162,7 +164,7 @@ def restore_firmware(state, firmware_root=Path('/lib/firmware')):
 
 
 def unload():
-    for module in reversed(MODULES):
+    for module in ('meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'):
         if module in loaded():
             subprocess.run(['rmmod', module], check=True)
 
@@ -213,12 +215,16 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
         raise ValueError('installed package changed during restore')
 
 
-def load_package(package, temporary_overlay=False):
+def load_package(package, temporary_overlay=False, shared_capture=False):
     files = checked_package(package)
     check_target(package)
+    overlay_file = SHARED_OVERLAY_FILE if shared_capture else OVERLAY_FILE
+    if shared_capture and not {
+            'firmware/' + overlay_file, 'modules/meson8b-ge2d.ko'} <= files.keys():
+        raise ValueError('shared capture requires the checked GE2D module and overlay')
     for name, digest in files.items():
         if name.startswith('firmware/'):
-            if temporary_overlay and name == 'firmware/' + OVERLAY_FILE:
+            if temporary_overlay and name == 'firmware/' + overlay_file:
                 continue
             deployed = FIRMWARE_ROOT / Path(name).relative_to('firmware')
             if not deployed.is_file() or sha(deployed) != digest:
@@ -228,23 +234,31 @@ def load_package(package, temporary_overlay=False):
     started = []
     overlay_directory = None
     try:
-        overlay_arguments = []
+        overlay_arguments = ['overlay_file=' + overlay_file] if shared_capture else []
         if temporary_overlay:
             # A reboot must still load the installed overlay after a failed test.
             overlay_directory = tempfile.TemporaryDirectory(
                 prefix='meson8b-runtime-', dir=FIRMWARE_ROOT / 'meson/vdec')
             overlay = Path(overlay_directory.name) / 'overlay.dtbo'
-            shutil.copyfile(package / 'firmware' / OVERLAY_FILE, overlay)
+            shutil.copyfile(package / 'firmware' / overlay_file, overlay)
             overlay_arguments = ['overlay_file=' + str(overlay.relative_to(FIRMWARE_ROOT))]
         for dependency in ('v4l2_mem2mem', 'videobuf2_dma_contig', 'videobuf2_vmalloc'):
             subprocess.run(['modprobe', dependency], check=True)
-        for name, module in zip(MODULE_FILES, MODULES):
+        modules = list(zip(MODULE_FILES, MODULES))
+        if shared_capture:
+            modules.insert(1, ('meson8b-ge2d.ko', 'meson8b_ge2d'))
+        for name, module in modules:
             arguments = overlay_arguments if module == 'meson8b_runtime' else []
+            if shared_capture and module == 'meson_vdec':
+                arguments = ['capture_ge2d=1', 'capture_contiguous=1', 'capture_buffers=5']
             subprocess.run(['insmod', str(package / 'modules' / name), *arguments], check=True)
             started.append(module)
         # insmod may succeed even when a platform probe failed.
         names = {p.read_text().strip() for p in Path('/sys/class/video4linux').glob('*/name')}
-        if not {'meson-video-decoder', 'meson-video-encoder'} <= names:
+        expected_names = {'meson-video-decoder', 'meson-video-encoder'}
+        if shared_capture:
+            expected_names.add('meson8b-ge2d')
+        if not expected_names <= names:
             raise ValueError('both codec devices must probe successfully')
     except Exception:
         for module in reversed(started):
@@ -263,6 +277,8 @@ def main():
         p = sub.add_parser(command)
         p.add_argument('package', type=Path)
         if command == 'load':
+            p.add_argument('--shared-capture', action='store_true',
+                           help='enable a fixed GE2D CAPTURE pool exported to the encoder')
             p.add_argument('--temporary-overlay', action='store_true',
                            help='load the checked overlay without replacing the installed file; '
                                 'requires a runtime module with overlay_file support')
@@ -282,7 +298,7 @@ def main():
         unload()
         return
     if args.command == 'load':
-        load_package(args.package.resolve(), args.temporary_overlay)
+        load_package(args.package.resolve(), args.temporary_overlay, args.shared_capture)
         return
     if args.command == 'rollback':
         if os.geteuid():

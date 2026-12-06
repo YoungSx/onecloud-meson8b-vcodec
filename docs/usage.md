@@ -276,3 +276,31 @@ ffmpeg -c:v mpeg2_v4l2m2m -i input.ts -c:v h264_v4l2m2m -b:v 0 -c:a copy output.
 OpenList fork 已通过标准 V4L2 自动选择设备，并按实际切片码量与时长声明
 HLS 带宽；接入边界见[通用性说明](portability.md)。故障、空输出或卡住按[排查指南](troubleshooting.md)
 核查，不用成功退出码替代完整帧数与内容检查。
+
+## 共享缓冲与官方 FFmpeg HLS
+
+运行包附带 `scripts/shared-transcode.py`，使用标准 GStreamer V4L2 元素共享
+视频 DMA-BUF，官方原版 FFmpeg 编码音频并封装 HLS。输入为本地 MP4 的
+单路 H.264/HEVC 和可选单路 AAC，输出为同尺寸 H.264。该入口需要原版
+GStreamer 1.16.3 或兼容版本及 `qtdemux`、H.264/HEVC parser、V4L2 和
+MPEG-TS mux 插件。Ubuntu 对应 `gstreamer1.0-tools`、
+`gstreamer1.0-plugins-good` 和 `gstreamer1.0-plugins-bad`。
+
+目标机在专用共享会话中显式加载 GE2D 连续 CAPTURE 和固定五缓冲共享池。
+使用[临时测试的独立恢复计时器](installation.md#临时测试后恢复已安装服务)，
+并先确认本项目设备没有活动客户端。
+
+```sh
+package=/opt/meson8b-vcodec/current
+systemctl stop meson8b-vcodec.service
+python3 "$package/scripts/runtime-device.py" load "$package" --shared-capture
+python3 "$package/scripts/shared-transcode.py" input.mp4 output-hls \
+  --ffmpeg "$package/tools/ffmpeg" --ffprobe "$package/tools/ffprobe"
+python3 "$package/scripts/runtime-device.py" restore-autoload
+```
+
+输出目录须为新目录。两个媒体进程退出成功并核对视频包数后发布 HLS 目录。
+失败媒体保留在独立的 `-failed` 目录，取消会清理本次临时输出。
+完整像素、PTS 和音轨质量继续通过
+[独立内容验收入口](performance.md)验证。默认 systemd 服务加载 NEON，
+原版 FFmpeg 的普通硬解和硬编码命令使用原有入口。

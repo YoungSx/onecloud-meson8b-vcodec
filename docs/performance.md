@@ -129,6 +129,31 @@ MFDIN 直接读取应用写入的缓冲，驱动只清零行尾和底部填充�
 帧池、GE2D 和编码参考共享 64 MiB。导入 DMA-BUF 的判定不受影响。验收与
 完整应用耗时见[连续输入记录](validation-records.md#12-05-ge2d-导入完成同步与编码连续输入)。
 
+## 固定连续 CAPTURE 共享池
+
+`capture_ge2d=1 capture_contiguous=1 capture_buffers=5` 创建固定五缓冲
+连续 CAPTURE 池。`REQBUFS` 返回实际容量，MMAP CAPTURE 的 `CREATE_BUFS`
+返回 `EOPNOTSUPP`，标准 GStreamer 据此限定 allocation query 的最大容量，
+缓冲耗尽时等待归还。默认 `capture_buffers=0` 允许增长并保留 `CREATE_BUFS`。
+固定池要求启用连续 CAPTURE，允许 2 到 32 个缓冲。
+
+标准 GStreamer 使用 `v4l2h264dec capture-io-mode=dmabuf` 与
+`v4l2h264enc output-io-mode=dmabuf-import` 交接 decoder 导出的平面。
+GE2D 直接写入 CAPTURE，编码器归还导入输入后缓冲才能复用。1080p 的
+五个共享缓冲约占 15 MiB，帧池、VIFIFO、workspace 和编码参考另计 CMA。
+
+运行包的 `scripts/shared-transcode.py` 将共享链编码后的视频和原 AAC 音轨
+封装为 MPEG-TS 管道，再交给官方原版 FFmpeg 编码音频和生成 HLS。入口
+接受本地 MP4 的单路 H.264/HEVC 及可选单路 AAC，输出与输入同尺寸。
+输出先写到独立临时目录，两个进程成功并核对完整帧数后发布 HLS 目录。
+失败和超时会停止两端进程，媒体保留在独立的 `-failed` 目录供诊断。
+取消会停止两端进程并清理本次临时输出。
+
+运行包的 `runtime-device.py load --shared-capture` 加载上述共享配置。默认
+服务加载 NEON，原版 FFmpeg 的普通 V4L2 命令使用既有缓存 MMAP 入口。
+硬件 CAPTURE 缩放通过标准 V4L2 selection/格式协商调用。用法见
+[共享 HLS 入口](usage.md#共享缓冲与官方-ffmpeg-hls)。
+
 ## 编码结果的 DMA-BUF 同步
 
 编码 CAPTURE 的 MMAP 与 DMA-BUF 都由 CPU 写入编码结果。导入目标写入前

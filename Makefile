@@ -23,5 +23,6 @@ endif
 # running tree, so the output is NOT portable between boards.
 DTC ?= dtc
 .PHONY: dtbo
-dtbo: meson8b-runtime.dts
+dtbo: meson8b-runtime.dts meson8b-ge2d.dts
 	$(DTC) -I dts -O dtb -o firmware/meson/vdec/meson8b-runtime.dtbo $<
+	$(DTC) -I dts -O dtb -o firmware/meson/vdec/meson8b-ge2d.dtbo meson8b-ge2d.dts

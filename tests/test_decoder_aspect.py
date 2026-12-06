@@ -14,7 +14,7 @@ class DecoderAspectTests(unittest.TestCase):
         helper = helpers[helpers.index(marker):helpers.index("\nvoid amvdec_set_par_from_dar(")]
         core = (ROOT / "vdec/vdec.c").read_text()
         ioctl = core[core.index("static int vdec_g_selection("):
-                     core.index("static const struct v4l2_ioctl_ops vdec_ioctl_ops")]
+                     core.index("static int vdec_create_bufs(")]
         for codec, ratio_reg, mailbox in (("mpeg4", "MP4_PIC_RATIO", "MREG_BUFFEROUT"),
                                            ("vc1", "VC1_PIC_RATIO", "VC1_BUFFEROUT")):
             with self.subTest(codec=codec):

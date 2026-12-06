@@ -11,6 +11,54 @@ spec.loader.exec_module(runtime)
 
 
 class RuntimeDeviceTests(unittest.TestCase):
+    def test_shared_capture_loads_suppliers_before_consumers_and_unwinds(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as directory:
+                package = pathlib.Path(directory)
+                files = {'firmware/' + runtime.SHARED_OVERLAY_FILE: 'checked',
+                         'modules/meson8b-ge2d.ko': 'checked'}
+                modules = set()
+                started = []
+
+                def run(args, check):
+                    self.assertTrue(check)
+                    if args[0] == 'insmod':
+                        name = pathlib.Path(args[1]).stem.replace('-', '_')
+                        if name == 'meson8b_runtime':
+                            self.assertEqual(args[2], 'overlay_file=' + runtime.SHARED_OVERLAY_FILE)
+                        elif name == 'meson_vdec':
+                            self.assertIn('meson8b_ge2d', modules)
+                            self.assertEqual(args[2:], ['capture_ge2d=1', 'capture_contiguous=1',
+                                                       'capture_buffers=5'])
+                        elif name == 'meson_venc':
+                            self.assertEqual(args[2:], [])
+                            if fail:
+                                raise runtime.subprocess.CalledProcessError(1, args)
+                        modules.add(name)
+                        started.append(name)
+                    elif args[0] == 'rmmod':
+                        modules.remove(args[1])
+
+                nodes = [Mock() for _ in range(3)]
+                for node, name in zip(nodes, ['meson8b-ge2d', 'meson-video-decoder',
+                                             'meson-video-encoder']):
+                    node.read_text.return_value = name
+                with patch.object(runtime, 'checked_package', return_value=files), \
+                        patch.object(runtime, 'check_target'), \
+                        patch.object(runtime, 'sha', return_value='checked'), \
+                        patch.object(runtime.Path, 'is_file', return_value=True), \
+                        patch.object(runtime.Path, 'glob', return_value=nodes), \
+                        patch.object(runtime, 'loaded', side_effect=lambda: modules.copy()), \
+                        patch.object(runtime.subprocess, 'run', side_effect=run):
+                    if fail:
+                        with self.assertRaises(runtime.subprocess.CalledProcessError):
+                            runtime.load_package(package, shared_capture=True)
+                        self.assertFalse(modules)
+                    else:
+                        runtime.load_package(package, shared_capture=True)
+                        self.assertEqual(started, ['meson8b_runtime', 'meson8b_ge2d',
+                                                   'meson_vdec', 'meson_venc'])
+
     def test_temporary_overlay_preserves_installed_file_and_cleans_up_on_failure(self):
         for fail in (False, True):
             with self.subTest(fail=fail), tempfile.TemporaryDirectory() as directory:

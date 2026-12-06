@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+- Add an explicit fixed contiguous decoder CAPTURE pool and a checked
+  `load --shared-capture` configuration using five exportable buffers.
+- Add a shared H.264/HEVC MP4-to-HLS entry using standard GStreamer DMA-BUF
+  handoff and unmodified FFmpeg for audio and muxing. Retain failed media
+  and probe diagnostics for independent validation.
 - Map GE2D CAPTURE buffers for both DMA reads and writes so BLEND_OVER can
   read a refreshed background, including imported buffers reused between jobs.
 - Add a reusable RGB/blend content client with changing background pixels.

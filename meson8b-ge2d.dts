@@ -1,0 +1,20 @@
+/include/ "meson8b-runtime.dts"
+
+/ {
+    fragment@0 {
+        __overlay__ {
+            video-decoder@d0050000 {
+                amlogic,ge2d = <&ge2d>;
+            };
+            ge2d: blitter@c1106280 {
+                compatible = "amlogic,meson8b-ge2d";
+                reg = <0xc1106280 0x12c>;
+                interrupts = <0 150 1>;
+                clocks = <3 49>;
+                resets = <8 70>;
+                amlogic,canvas = <49>;
+                status = "okay";
+            };
+        };
+    };
+};

@@ -38,6 +38,9 @@ MODULE_PARM_DESC(capture_ge2d, "Use explicitly linked GE2D for CAPTURE conversio
 static bool capture_contiguous;
 module_param(capture_contiguous, bool, 0444);
 MODULE_PARM_DESC(capture_contiguous, "Use contiguous MMAP CAPTURE (requires capture_ge2d)");
+static unsigned int capture_buffers;
+module_param(capture_buffers, uint, 0444);
+MODULE_PARM_DESC(capture_buffers, "Fixed contiguous MMAP CAPTURE pool size (0 permits growth)");
 
 static void vdec_release_ge2d(void *data)
 {
@@ -53,6 +56,9 @@ static int vdec_acquire_ge2d(struct amvdec_core *core)
 	int ret;
 
 	if (capture_contiguous && !capture_ge2d)
+		return -EINVAL;
+	if (capture_buffers && (!capture_contiguous || capture_buffers < 2 ||
+				capture_buffers > VIDEO_MAX_FRAME))
 		return -EINVAL;
 	if (!capture_ge2d)
 		return 0;
@@ -290,6 +296,12 @@ static int vdec_queue_setup(struct vb2_queue *q, unsigned int *num_buffers,
 							 sess->width, sess->height);
 	u32 output_size = amvdec_get_output_size_wh(capture.width, capture.height);
 
+	if (capture_buffers && q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+	    q->memory == V4L2_MEMORY_MMAP) {
+		if (q->num_buffers >= capture_buffers)
+			return -ENOMEM;
+		*num_buffers = min(*num_buffers, capture_buffers - q->num_buffers);
+	}
 	if (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE &&
 	    sess->core->platform->revision == VDEC_REVISION_MESON8B) {
 		if (q->num_buffers >= 4)
@@ -1414,6 +1426,16 @@ static int vdec_g_pixelaspect(struct file *file, void *fh, int type,
 	return 0;
 }
 
+static int vdec_create_bufs(struct file *file, void *fh,
+			    struct v4l2_create_buffers *create)
+{
+	/* Fixed pools expose backpressure through the standard allocation query. */
+	if (capture_buffers && create->format.type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+	    create->memory == V4L2_MEMORY_MMAP)
+		return -EOPNOTSUPP;
+	return v4l2_m2m_ioctl_create_bufs(file, fh, create);
+}
+
 static const struct v4l2_ioctl_ops vdec_ioctl_ops = {
 	.vidioc_querycap = vdec_querycap,
 	.vidioc_enum_fmt_vid_cap = vdec_enum_fmt,
@@ -1430,7 +1452,7 @@ static const struct v4l2_ioctl_ops vdec_ioctl_ops = {
 	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
 	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
 	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
-	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
+	.vidioc_create_bufs = vdec_create_bufs,
 	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
 	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
 	.vidioc_enum_framesizes = vdec_enum_framesizes,
