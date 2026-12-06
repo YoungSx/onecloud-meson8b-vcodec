@@ -5285,3 +5285,32 @@ Y PSNR 36.01 dB（无预算的原模块流为 36.05 dB）。
 测试后独立恢复原模块，模块标识、启动标识、系统文件读取和五业务/五 HTTP
 通过。原件按 SHA-256 归档。普通平均码率可达性与严格 CBR 继续由
 [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) 跟踪。
+
+### 12-06 v0.4.0 热回退演练
+
+OneCloud S805 / Linux 5.15.79-meson，在役 v0.6.33（`621d6bc`）上演练
+整包退回已发布 v0.4.0（源 `89dd558`，运行包 SHA-256
+`32f0e975e800a67d8b96e69c592a79e176d7aa297c1e29454431008195bf77aa`）。
+演练套件先在设备上只读预检：v0.4.0 包清单、内核、板级 compatible 和
+Overlay provider phandle 全部匹配，生产 state journal 覆盖全部 12 份
+在役固件，生成不可变生产快照与演练 state。
+
+独立恢复计时器先行武装。停止编解码 unit 后切换固件与 journal 指针：
+`meson8b-runtime.dtbo`、`meson8b_mpeg12.bin`、`meson8b_mpeg4.bin` 换为
+v0.4.0 版本，移除 v0.4.0 不存在的 `meson8b_h263.bin`、`meson8b_jpeg.bin`
+和 `meson8b_mpeg4_3.bin`，其余九份逐字节相同；随后原子交换运行目录。
+v0.4.0 三个模块实测 build ID 为 `5f0c8cd1`、`e05af579`、`2da4bdcc`，
+unit 正常启动并 probe 两个设备。包内静态 FFmpeg 6.1.1 的
+`h264_v4l2m2m` 解码 `h264-smoke.mp4`，50/50 帧 MD5 与软件参考逐字节一致。
+直接 V4L2 客户端编码 320×240 NV12 10 幅，帧数、所有权、时间戳和 EOS
+通过；主机严格软解 10/10 幅，仅首幅为关键帧。v0.4.0 下五业务、五项 HTTP、
+容器列表和启动标识与演练前一致，解码池归零。
+
+演练结束后恢复流程实际执行：停止 unit、交换回生产运行目录、恢复 12 份
+固件与 journal 指针、重启 unit。v0.6.33 模块 build ID、五业务、五项 HTTP、
+启动标识和系统文件读取复核通过。首次尝试在自定义健康脚本的
+`capture_ge2d` 参数检查处失败（v0.4.0 无此参数），第二次因残留演练目录
+使交换后多出一层目录，v0.4.0 的包清单校验正确拒绝加载；两次均由恢复
+计时器还原，第三次完整通过。该演练覆盖热降级运行与还原，不包含冷启动、
+异常重启或长期停留在 v0.4.0 的验收。原件按 SHA-256 归档。
+见 [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)。
