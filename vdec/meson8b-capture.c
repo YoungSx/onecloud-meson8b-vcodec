@@ -403,7 +403,7 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 	}
 	ret = core->ge2d_api->convert(core->ge2d_dev, &input, &output, &crop);
 	if (ret)
-		goto fallback;
+		return ret;
 	core->ge2d_frames++;
 	if (direct) {
 		core->ge2d_direct_frames++;

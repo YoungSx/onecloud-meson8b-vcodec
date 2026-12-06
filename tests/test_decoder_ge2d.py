@@ -109,14 +109,14 @@ int main(void){
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&gpu_calls==1&&!cpu_calls&&c.ge2d_frames==1);
  assert(y[0]==0xa5&&y[33]==0xa5&&uv[33]==0xa5);
  conversion_error=-ETIMEDOUT;b.planes[0].dbuf=&dbuf[0];b.planes[1].dbuf=&dbuf[1];
- assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&gpu_calls==2&&cpu_calls==1&&begin_calls==4&&end_calls==4&&resv_waits==2);
- f.pixfmt=1;assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&gpu_calls==2&&cpu_calls==2&&resv_waits==4);
- begin_error=-EIO;assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EIO&&cpu_calls==2);
+ assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ETIMEDOUT&&gpu_calls==2&&!cpu_calls&&begin_calls==2&&end_calls==2&&resv_waits==2);
+ f.pixfmt=1;assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&gpu_calls==2&&cpu_calls==1&&resv_waits==4);
+ begin_error=-EIO;assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EIO&&cpu_calls==1);
  b.planes[1].dbuf=&dbuf[1];begin_failure=&dbuf[1];int ends=end_calls;
- assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EIO&&cpu_calls==2&&end_calls==ends+1);
+ assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EIO&&cpu_calls==1&&end_calls==ends+1);
  c.ge2d_dev=NULL;b.planes[0].dbuf=b.planes[1].dbuf=NULL;
- assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==3);
- assert(c.converted_frames==4&&c.ge2d_frames==1);
+ assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==2);
+ assert(c.converted_frames==3&&c.ge2d_frames==1);
  /* Cached MMAP pictures reuse one coherent destination, including padding. */
  c.ge2d_dev=&api;f.pixfmt=2;b.memory=1;b.planes[0].dbuf=b.planes[1].dbuf=NULL;
  begin_error=0;conversion_error=0;staged=true;
@@ -139,7 +139,7 @@ int main(void){
  for(unsigned p=0;p<2;p++)for(unsigned row=0;row<(p?8u:16u);row++)for(unsigned x=0;x<64;x++)
   assert((p?uv:y)[row*64+x]==(x<34?0x37+p:0));
  conversion_error=-ETIMEDOUT;int calls=cpu_calls;
- assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==calls+1);
+ assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ETIMEDOUT&&cpu_calls==calls);
  assert(allocations==1&&!releases);
  /* COMPOSE writes a smaller view at the original buffer stride/capacity. */
  conversion_error=0;expected_width=18;expected_height=8;expected_stride=64;
@@ -260,13 +260,17 @@ int main(void){
  b.planes[1].data_offset=0;b.planes[1].size=511;
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EINVAL&&cpu_calls==calls&&gpu_calls==old_gpu);
  b.planes[1].size=512;
- /* An engine error still falls back; CPU errors finish every acquired plane. */
- conversion_error=-ETIMEDOUT;cpu_error=-ERANGE;u64 converted=c.converted_frames;
+ /* Engine failures stay visible; CPU-only formats still finish acquired planes. */
+ conversion_error=-ETIMEDOUT;u64 converted=c.converted_frames;
+ assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ETIMEDOUT&&cpu_calls==calls&&!cpu_access);
+ assert(c.converted_frames==converted&&gpu_calls==old_gpu+1);
+ f.pixfmt=V4L2_PIX_FMT_MJPEG;conversion_error=0;cpu_error=-ERANGE;
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ERANGE&&cpu_calls==calls+1&&!cpu_access);
  assert(c.converted_frames==converted&&gpu_calls==old_gpu+1);
  cpu_error=0;
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==calls+2&&!cpu_access);
- assert(c.converted_frames==converted+1&&gpu_calls==old_gpu+2);
+ assert(c.converted_frames==converted+1&&gpu_calls==old_gpu+1);
+ f.pixfmt=2;
  /* Contiguous MMAP is the GE2D destination itself, with no staging copy. */
  b.memory=1;queue.mem_ops=&vb2_dma_contig_memops;
  b.planes[0].dbuf=b.planes[1].dbuf=NULL;
@@ -295,6 +299,31 @@ int main(void){
  b.planes[0].vaddr=y;b.planes[1].vaddr=uv;conversion_error=-ETIMEDOUT;
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ETIMEDOUT&&cpu_calls==calls);
  assert(c.ge2d_direct_frames==direct_before+3&&c.capture_copy_ns==copy_before);
+ /* Every engine failure propagates for cached MMAP, CMA MMAP and imports. */
+ const int failures[]={-ETIMEDOUT,-EIO,-ENODEV,-EINVAL,-EOPNOTSUPP,-ERESTARTSYS};
+ s.capture=(struct meson_capture_geometry){0};expected_width=34;expected_height=16;
+ allocation_error=0;
+ for(unsigned mode=0;mode<3;mode++){
+  b.memory=mode==2?V4L2_MEMORY_DMABUF:1;
+  queue.mem_ops=mode==1?&vb2_dma_contig_memops:&cached_memops;
+  b.planes[0].dbuf=mode==2?&dbuf[0]:NULL;
+  b.planes[1].dbuf=mode==2?&dbuf[1]:NULL;
+  staged=mode==0;
+  for(unsigned error=0;error<ARRAY_SIZE(failures);error++){
+   calls=cpu_calls;old_gpu=gpu_calls;
+   u64 before_converted=c.converted_frames,before_ge2d=c.ge2d_frames;
+   u64 before_direct=c.ge2d_direct_frames,before_copy=c.capture_copy_ns;
+   conversion_error=failures[error];
+   assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==failures[error]);
+   assert(cpu_calls==calls&&gpu_calls==old_gpu+1&&!cpu_access);
+   assert(c.converted_frames==before_converted&&c.ge2d_frames==before_ge2d);
+   assert(c.ge2d_direct_frames==before_direct&&c.capture_copy_ns==before_copy);
+  }
+ }
+ if(s.pool.capture_stage.vaddr){
+  c.pool_bytes-=s.pool.capture_stage.size;
+  amvdec_shadow_free(&s,&s.pool.capture_stage);
+ }
  return 0;
 }
 '''
