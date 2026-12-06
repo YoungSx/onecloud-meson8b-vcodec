@@ -50,5 +50,10 @@ for module in runtime/meson8b-runtime.ko vdec/meson-vdec.ko venc/meson-venc.ko g
 done
 [[ $(modinfo -F depends vdec/meson-vdec.ko) == *meson8b-runtime* ]]
 [[ $(modinfo -F depends venc/meson-venc.ko) == *meson8b-runtime* ]]
+# Test-only fence controller for bounded GE2D checks; never packaged.
+make -C "$kernel" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- \
+  CC=arm-linux-gnueabihf-gcc-11 LOCALVERSION=-meson \
+  M="$root/tests/kernel" -j"$jobs" modules
+[[ $(modinfo -F vermagic tests/kernel/meson8b-test-fence.ko) == '5.15.79-meson '* ]]
 make dtbo
-printf 'PASS: original kernel symbols, both codec builds, patch/source and vermagic\n'
+printf 'PASS: original kernel symbols, codec and test-module builds, patch/source and vermagic\n'

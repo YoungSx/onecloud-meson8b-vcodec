@@ -178,7 +178,7 @@ static int ge2d_blit(struct meson8b_ge2d *c,const struct meson8b_ge2d_image *s,
  for(unsigned j=0;j<2;j++)if(buffers[j]->vb2_buf.memory==V4L2_MEMORY_DMABUF)
   for(unsigned i=0;i<buffers[j]->vb2_buf.num_planes;i++){
    struct imported_memory *memory=buffers[j]->vb2_buf.planes[i].mem_priv;
-   assert(memory->device_value==memory->producer_value&&memory->syncs);
+   assert(memory->device_value==memory->producer_value&&memory->syncs==memory->finishes+1);
   }
  assert(s->nv12&&d->nv12&&s->address[1]==0x200000&&d->address[1]==0x400000);
  /* Change the live control during the first command. Only the next job sees it. */
