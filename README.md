@@ -11,7 +11,7 @@ removable runtime device-tree overlay. No replacement boot kernel is needed.
 
 | Path | Scope |
 | --- | --- |
-| Decode | H.264/HEVC Main 8-bit, HEVC tiles/dependent slices, H.263, DivX 3.11 I/P and standalone JPEG have bounded content checks. MPEG-2/4 and VC-1/WMV3 tails and cancellation were checked on short vectors; MPEG-4 B-picture resync and VC-1 interlaced/HD limits remain. |
+| Decode | H.264, HEVC Main 8-bit (including tiles and dependent slices), MPEG-1/2, MPEG-4 Part 2, DivX 3.11 I/P, H.263, VC-1 Advanced (including interlaced), WMV3 Annex L, MJPEG and standalone JPEG have bounded content, tail and cancellation checks on short vectors. Early-syntax WMV3 streams still decode with pixel errors. MPEG-1/2 field pictures and other sizes, HEVC Main10 and long-term references are not covered. |
 | H.264 encode | Baseline/Level 4.0, QP or VBR target control, YUV/RGB inputs, DMA-BUF input, multi-slice, SPS crop/VUI. |
 | JPEG encode | Quality 1–100, full-range YCbCr input, direct V4L2 client. |
 | Transcode | Deployed: one decoder plus one encoder; validated 1080p samples fit the original 64 MiB CMA. Shared-HCODEC scheduling has bounded two-session content checks; throughput and long soak remain open. |
@@ -22,7 +22,7 @@ No HEVC encoding, Main10, H.264 Main/High/B-frame encoding, end-to-end zero-copy
 or realtime throughput guarantee is provided. See
 [capabilities, evidence and remaining work](docs/validation.md).
 
-Latest stable release: **v0.6.31**. Installation and rollback use complete,
+Latest stable release: **v0.6.33**. Installation and rollback use complete,
 checksum-verified packages. The default is NEON with GE2D disabled and unmodified
 official FFmpeg. Exact deployment identities are in the
 [deployment snapshot](docs/rollout-status.md). Historical network/cache incidents,

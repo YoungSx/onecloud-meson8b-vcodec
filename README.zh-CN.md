@@ -10,7 +10,7 @@
 
 | 路径 | 范围 |
 | --- | --- |
-| 解码 | H.264/HEVC Main 8-bit、HEVC tiles/依赖 slice、H.263、DivX 3.11 I/P 和独立 JPEG 已有有界内容检查。MPEG-2/4、VC-1/WMV3 的尾帧与取消通过短样片验收；MPEG-4 B 帧 resync、VC-1 隔行/HD 仍有限制。 |
+| 解码 | H.264、HEVC Main 8-bit（含 tiles/依赖 slice）、MPEG-1/2、MPEG-4 Part 2、DivX 3.11 I/P、H.263、VC-1 Advanced（含隔行）、WMV3 Annex L、MJPEG 和独立 JPEG 已通过短样片的有界内容、尾帧与取消检查。早期语法的 WMV3 原流仍有像素误差。MPEG-1/2 场编码与其他尺寸、HEVC Main10 和长期参考未覆盖。 |
 | H.264 编码 | Baseline/Level 4.0；固定 QP 或 VBR 目标；YUV/RGB 输入、DMA-BUF、多分片、SPS 裁剪/VUI。 |
 | JPEG 编码 | 质量 1–100，全量程 YCbCr 输入，使用直接 V4L2 客户端。 |
 | 转码 | 已部署一个解码会话加一个编码会话；已验收的 1080p 样片可在原 64 MiB CMA 内运行。共享 HCODEC 调度已通过两会话有界内容检查，吞吐与长稳仍待验收。 |
@@ -19,7 +19,7 @@
 硬件；Docker 仍需映射设备。不提供 HEVC 硬编、Main10、H.264 Main/High/B 帧
 编码、端到端零拷贝或实时吞吐保证。完整边界见[能力与验收](docs/validation.md)。
 
-最新正式版为 **v0.6.31**。安装与回滚使用完整且校验过的运行包；默认 NEON、
+最新正式版为 **v0.6.33**。安装与回滚使用完整且校验过的运行包；默认 NEON、
 GE2D 关闭，配套官方未修改 FFmpeg。精确部署来源见[部署快照](docs/rollout-status.md)。
 历史网络/缓存故障、冷启动/降级及持续负载验收仍开放。
 
