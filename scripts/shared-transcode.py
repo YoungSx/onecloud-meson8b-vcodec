@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Transcode MP4 H.264/HEVC through shared V4L2 planes and upstream FFmpeg."""
 import argparse
+import ctypes
+import errno
 from fractions import Fraction
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -28,10 +31,15 @@ def source_info(data):
     if 'mov' not in data['format']['format_name'].split(','):
         raise ValueError('input must use the MP4 container')
     video = videos[0]
-    rate = Fraction(video['avg_frame_rate'])
-    frames = int(video['nb_read_packets'])
-    duration = float(data['format']['duration'])
-    if rate <= 0 or frames <= 0 or duration <= 0:
+    try:
+        rate = Fraction(video['avg_frame_rate'])
+        frames = int(video['nb_read_packets'])
+        duration = float(data['format']['duration'])
+        width, height = int(video['width']), int(video['height'])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError) as error:
+        raise ValueError('input has invalid video metadata') from error
+    if (rate <= 0 or frames <= 0 or not math.isfinite(duration) or duration <= 0
+            or width <= 0 or height <= 0):
         raise ValueError('input must have a finite duration and frame rate')
     return video, audio, rate, frames, duration
 
@@ -92,7 +100,10 @@ def stop(process):
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             process.wait(timeout=5)
 
 
@@ -120,13 +131,38 @@ def run_pipeline(gst, ffmpeg, timeout):
         stop(producer)
 
 
-def validate_output(data, expected_frames, audio):
+def validate_output(data, expected_video, expected_frames, audio):
     videos = [s for s in data['streams'] if s['codec_type'] == 'video']
     sounds = [s for s in data['streams'] if s['codec_type'] == 'audio']
     if len(videos) != 1 or int(videos[0]['nb_read_packets']) != expected_frames:
         raise ValueError('output frame count differs from input')
+    video = videos[0]
+    if (video['codec_name'] != 'h264'
+            or (video['width'], video['height']) !=
+            (expected_video['width'], expected_video['height'])):
+        raise ValueError('output video codec or dimensions differ from requested output')
     if len(sounds) != len(audio):
         raise ValueError('output audio stream count differs from input')
+    if sounds and (sounds[0]['codec_name'] != 'aac' or sounds[0]['channels'] != 2
+                   or int(sounds[0]['sample_rate']) != 48000
+                   or int(sounds[0]['nb_read_packets']) <= 0):
+        raise ValueError('output must contain stereo 48 kHz AAC audio packets')
+
+
+def publish(staging, output):
+    # Linux renameat2 closes the destination-exists race without overwriting.
+    libc = ctypes.CDLL(None, use_errno=True)
+    try:
+        rename = libc.renameat2
+    except AttributeError as error:
+        raise OSError(errno.ENOSYS, 'atomic no-replace rename is unavailable') from error
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                       ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    at_fdcwd, rename_noreplace = -100, 1
+    if rename(at_fdcwd, os.fsencode(staging), at_fdcwd, os.fsencode(output), rename_noreplace):
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number), str(output))
 
 
 def main():
@@ -158,12 +194,11 @@ def main():
         try:
             run_pipeline(gst_command(args, video, audio, rate),
                          ffmpeg_command(args, audio, staging), max(60, duration * 4 + 30))
-            validate_output(probe(args.ffprobe, staging / 'index.m3u8'), frames, audio)
-            if args.output.exists():
-                raise FileExistsError(args.output)
-            staging.rename(args.output)
+            validate_output(probe(args.ffprobe, staging / 'index.m3u8'), video, frames, audio)
+            publish(staging, args.output)
         except Exception as error:
-            failed = staging.with_name(staging.name + '-failed')
+            failed = Path(tempfile.mkdtemp(prefix=staging.name + '-failed-',
+                                          dir=staging.parent)) / 'media'
             staging.rename(failed)
             detail = str(error)
             if isinstance(error, subprocess.CalledProcessError) and error.stderr:
@@ -177,5 +212,6 @@ if __name__ == '__main__':
         main()
     except KeyboardInterrupt:
         raise SystemExit(130) from None
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError,
+            subprocess.SubprocessError) as error:
         raise SystemExit(str(error)) from None
