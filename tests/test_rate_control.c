@@ -53,6 +53,62 @@ static struct run simulate(struct venc_rc *rc, unsigned int frames, unsigned int
 }
 
 static double steady(unsigned int frame) { (void)frame; return 60000; }
+
+/* A wider arithmetic oracle checks negotiated-period boundary values. */
+static void check_control_boundaries(void)
+{
+#ifdef __SIZEOF_INT128__
+	const u64 bitrates[] = { 1, 1000, 500000, 100000000 };
+	const u32 periods[][2] = {
+		{ 1, 240 }, { 65535, 1 }, { 65535, 65534 },
+		{ 1001, 30000 }, { 1, 1 }, { 65535, 65535 }, { 1, 30 },
+	};
+	const s32 ranges[][2] = { { 0, 51 }, { 0, 0 }, { 45, 51 }, { 17, 23 } };
+	const u32 sizes[] = { 1, 1000, (1 << 20) - 1, 1 << 20 };
+
+	for (unsigned b = 0; b < sizeof(bitrates) / sizeof(bitrates[0]); b++)
+	for (unsigned p = 0; p < sizeof(periods) / sizeof(periods[0]); p++)
+	for (unsigned q = 0; q < sizeof(ranges) / sizeof(ranges[0]); q++)
+	for (int offset = -51; offset <= 51; offset += 51) {
+		struct venc_rc rc = {
+			.bitrate = bitrates[b], .numerator = periods[p][0],
+			.denominator = periods[p][1], .qp_min = ranges[q][0],
+			.qp_max = ranges[q][1], .i_offset = offset, .gop_size = 30,
+		};
+		__int128 budget = (__int128)rc.bitrate * rc.numerator / rc.denominator;
+		__int128 capacity;
+
+		if (!budget)
+			budget = 1;
+		capacity = rc.bitrate > 2 * budget ? rc.bitrate : 2 * budget;
+		assert(venc_rc_budget(&rc) == budget);
+		assert(venc_rc_capacity(&rc) == capacity);
+		venc_rc_reset(&rc, 26);
+		for (unsigned frame = 0; frame < 64; frame++) {
+			bool idr = frame % 7 < 2;
+			u32 bytes = sizes[frame % 4];
+			s32 qp = venc_rc_picture_qp(&rc, idr);
+			__int128 fullness = (__int128)rc.fullness + bytes * 8u - budget;
+			__int128 target;
+
+			assert(qp >= rc.qp_min && qp <= (idr ? rc.qp_max : venc_rc_p_ceiling(&rc)));
+			if (fullness > capacity)
+				fullness = capacity;
+			else if (fullness < -capacity / 2)
+				fullness = -capacity / 2;
+			venc_rc_update(&rc, bytes, qp, idr);
+			assert(rc.fullness == fullness);
+			assert(rc.qp >= rc.qp_min && rc.qp <= rc.qp_max);
+			target = budget - fullness * rc.numerator / rc.denominator;
+			if (target < budget / 8)
+				target = budget / 8;
+			else if (target > 2 * budget)
+				target = 2 * budget;
+			assert(venc_rc_target(&rc) == (target > 0 ? target : 1));
+		}
+	}
+#endif
+}
 static double cut(unsigned int frame) { return frame < 150 ? 20000 : 80000; }
 static double easy_then_hard(unsigned int frame) { return frame < 315 ? 2000 : 70000; }
 static double cut_on_idr(unsigned int frame) { return frame < 300 ? 2000 : 70000; }
@@ -74,6 +130,7 @@ int main(void)
 	struct venc_rc rc;
 	struct run run;
 
+	check_control_boundaries();
 	for (s32 delta = -51; delta <= 51; delta++) {
 		double exact = 1000000.0 * pow(2, delta / 6.0);
 
