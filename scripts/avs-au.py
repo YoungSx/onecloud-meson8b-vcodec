@@ -10,6 +10,34 @@ START_CODE = re.compile(rb"\x00\x00\x01(.)", re.DOTALL)
 PICTURES = {0xB3: "I", 0xB6: "P/B"}
 
 
+def sequence_header(data):
+    """Parse the AVS1-P2 JiZhun sequence prefix used by the stateful input."""
+    if len(data) < 12:
+        raise ValueError('truncated AVS sequence header')
+    bits = int.from_bytes(data[:12], 'big')
+    remaining = 96
+
+    def read(width):
+        nonlocal remaining
+        remaining -= width
+        return (bits >> remaining) & ((1 << width) - 1)
+
+    profile, level, progressive = read(8), read(8), read(1)
+    width, height, chroma, precision = read(14), read(14), read(2), read(3)
+    aspect, frame_rate = read(4), read(4)
+    bitrate_low, marker, bitrate_high, low_delay = read(18), read(1), read(12), read(1)
+    if profile != 0x20:
+        raise ValueError('expected an AVS1-P2 JiZhun sequence header')
+    if not width or not height or not marker or not 1 <= frame_rate <= 13:
+        raise ValueError('invalid AVS sequence dimensions, marker or frame rate')
+    if chroma != 1 or precision != 1:
+        raise ValueError('AVS sequence requires 8-bit 4:2:0 samples')
+    return {'profile': profile, 'level': level, 'progressive': bool(progressive),
+            'width': width, 'height': height, 'aspect_ratio_code': aspect,
+            'frame_rate_code': frame_rate, 'low_delay': bool(low_delay),
+            'bitrate_code': (bitrate_high << 18) | bitrate_low}
+
+
 def access_units(data):
     """Yield (start, end, picture kind), preserving the original byte spans."""
     start = 0
@@ -22,9 +50,9 @@ def access_units(data):
         if index == 0 and any(data[:offset]):
             raise ValueError("unframed bytes precede the first start code")
         if code == 0xB0:
-            profile = data[marker.end():marker.end() + 1]
-            if profile != b"\x20":
-                raise ValueError(f"expected an AVS1-P2 JiZhun sequence header at {offset}")
+            next_code = START_CODE.search(data, marker.end())
+            end = next_code.start() if next_code else len(data)
+            sequence_header(data[marker.end():end])
             if picture is not None:
                 yield start, offset, picture
                 start, picture = offset, None

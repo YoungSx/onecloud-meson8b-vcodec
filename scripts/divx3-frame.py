@@ -79,12 +79,16 @@ def div3_stream(path):
 
 def timestamps(pts, time_base):
     """Microseconds relative to the first packet; drift-free integer math."""
-    period = Fraction(time_base)
-    if period <= 0:
+    try:
+        period = Fraction(time_base)
+    except (ValueError, ZeroDivisionError) as error:
+        raise ValueError('invalid DivX time base') from error
+    if period <= 0 or not pts:
         raise ValueError("time base must be positive")
     start = pts[0]
     stamps = [round((value - start) * period * 1000000) + 1 for value in pts]
-    if any(stamp < 0 or stamp > 2147483647999999 for stamp in stamps):
+    if (any(stamp <= 0 or stamp > 2147483647999999 for stamp in stamps)
+            or any(a >= b for a, b in zip(stamps, stamps[1:]))):
         raise ValueError("timestamp is outside the decoder client's range")
     return stamps
 
@@ -120,4 +124,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        raise SystemExit(str(error)) from None

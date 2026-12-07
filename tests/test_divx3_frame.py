@@ -45,6 +45,11 @@ class Divx3FramingTests(unittest.TestCase):
     def test_timestamps_start_at_one_and_follow_the_time_base(self):
         self.assertEqual(divx3.timestamps([0, 3000, 9000], '1/30000'), [1, 100001, 300001])
         self.assertEqual(divx3.timestamps([500, 1500], '1/1000'), [1, 1000001])
+        for timestamps, time_base in [([], '1/30'), ([0], '0/0'), ([0], '0/1'),
+                                      ([1, 0], '1/1000000'), ([0, 0], '1/30'),
+                                      ([0, 1], '1/10000000')]:
+            with self.subTest(timestamps=timestamps), self.assertRaises(ValueError):
+                divx3.timestamps(timestamps, time_base)
 
     def test_main_writes_stream_and_rejects_a_second_run(self):
         packets = [b'\x11\x22\x33', b'\x44']

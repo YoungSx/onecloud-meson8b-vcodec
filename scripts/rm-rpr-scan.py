@@ -43,7 +43,7 @@ def vendor_size_words(extradata, base_size):
     if len(extradata) < 8 + 2 * extra:
         raise ValueError("truncated RV30 size table")
     width, height = base_size
-    if width <= 8 or height <= 8:
+    if not 8 < width < 2056 or not 8 < height < 2056:
         raise ValueError("invalid RV30 picture dimensions")
     words = [((width >> 3) - 1) << 8 | ((height >> 3) - 1)]
     for start in range(8, 8 + 2 * extra, 2):
@@ -112,6 +112,59 @@ def first_slice_rpr(packet, max_rpr):
     return slice_rpr_indices(packet, max_rpr)[0]
 
 
+def slice_headers(packet, sizes):
+    """Read complete RV30 slice prefixes, including picture identity and MB start."""
+    indices = slice_rpr_indices(packet, len(sizes) - 1)
+    payload = 1 + 8 * len(indices)
+    offsets = []
+    for start in range(1, payload, 8):
+        order = 'little' if packet[start:start + 4] == b'\x01\0\0\0' else 'big'
+        offsets.append(int.from_bytes(packet[start + 4:start + 8], order))
+    stops = offsets[1:] + [len(packet) - payload]
+    headers = []
+    for number, (offset, stop, index) in enumerate(zip(offsets, stops, indices), 1):
+        width, height = sizes[index]
+        macroblocks = ((width + 15) // 16) * ((height + 15) // 16)
+        limits = (0x2f, 0x62, 0x18b, 0x62f, 0x18bf, 0x23ff)
+        widths = (6, 7, 9, 11, 13, 14)
+        mb_bits = next((bits for limit, bits in zip(limits, widths)
+                        if macroblocks - 1 <= limit), 14)
+        total_bits = 25 + ((len(sizes) - 1) | 1).bit_length() + mb_bits + 1
+        length = (total_bits + 7) // 8
+        if stop - offset < length:
+            raise ValueError(f'slice {number}: truncated RV30 macroblock header')
+        prefix = int.from_bytes(packet[payload + offset:payload + offset + length], 'big')
+        consumed = 0
+
+        def read(count):
+            nonlocal consumed
+            consumed += count
+            return (prefix >> (length * 8 - consumed)) & ((1 << count) - 1)
+
+        read(3)
+        picture_type = read(2)
+        read(1)
+        quantizer = read(5)
+        read(1)
+        pts = read(13)
+        read(((len(sizes) - 1) | 1).bit_length())
+        first_mb = read(mb_bits)
+        read(1)
+        if first_mb >= macroblocks or (number == 1 and first_mb):
+            raise ValueError(f'slice {number}: invalid RV30 first macroblock')
+        if headers and first_mb <= headers[-1]['first_mb']:
+            raise ValueError(f'slice {number}: RV30 macroblock starts are not increasing')
+        # FFmpeg maps both I-picture codes to the same picture type.
+        picture_type = 0 if picture_type == 1 else picture_type
+        header = {'rpr': index, 'width': width, 'height': height, 'pts': pts,
+                  'picture_type': picture_type, 'quantizer': quantizer, 'first_mb': first_mb}
+        if headers and any(header[key] != headers[0][key]
+                           for key in ('width', 'height', 'pts', 'picture_type')):
+            raise ValueError(f'slice {number}: RV30 picture identity differs')
+        headers.append(header)
+    return headers
+
+
 def scan(path):
     # Stream discovery can replace the container dimensions with the first
     # decoded frame's dimensions, so inspect demuxed metadata directly.
@@ -138,6 +191,7 @@ def scan(path):
             indices = slice_rpr_indices(packet, len(sizes) - 1)
             if len({sizes[index] for index in indices}) != 1:
                 raise ValueError("RV30 slice dimensions differ within one picture")
+            slice_headers(packet, sizes)
             histogram[indices[0]] += 1
             slice_histogram.update(indices)
         except (KeyError, IndexError, ValueError) as error:
@@ -151,6 +205,7 @@ def scan(path):
         "first_slice_rpr": dict(sorted(histogram.items())),
         "slices": sum(slice_histogram.values()),
         "slice_rpr": dict(sorted(slice_histogram.items())),
+        "slice_headers_checked": True,
         "selected_sizes": selected_sizes, "uses_multiple_sizes": len(selected_sizes) > 1,
         "vendor_extra": vendor["extra"],
         "vendor_size_words": vendor["size_words"],

@@ -19,7 +19,7 @@ class Rv30RprTests(unittest.TestCase):
         def dump(data):
             return "\n00000000: " + data.hex() + "  ignored\n"
 
-        packet = TABLE + (3 << 5).to_bytes(4, "big")
+        packet = TABLE + (3 << 13).to_bytes(5, "big")
         data = {
             "streams": [{"codec_name": "rv30", "width": 516, "height": 384,
                          "extradata": dump(EXTRADATA)}],
@@ -36,7 +36,7 @@ class Rv30RprTests(unittest.TestCase):
         self.assertEqual(result["selected_sizes"], [(352, 288)])
         self.assertFalse(result["uses_multiple_sizes"])
 
-        base_packet = TABLE + b"\0" * 4
+        base_packet = TABLE + b"\0" * 5
         data["packets"].append({"data": dump(base_packet), "size": len(base_packet)})
         with mock.patch.object(SCAN.subprocess, "check_output",
                                return_value=json.dumps(data).encode()):
@@ -65,6 +65,26 @@ class Rv30RprTests(unittest.TestCase):
         self.assertEqual(words, [0x2b1d, 0x3f2b, 0x2b1f])
         with self.assertRaisesRegex(ValueError, "truncated RV30 size table"):
             SCAN.vendor_size_words(EXTRADATA[:-1], (516, 384))
+        for dimensions in [(2056, 384), (516, 2056), (8, 384)]:
+            with self.subTest(dimensions=dimensions), self.assertRaises(ValueError):
+                SCAN.vendor_size_words(EXTRADATA, dimensions)
+
+    def test_complete_slice_identity_and_macroblock_boundaries(self):
+        def header(first_mb, pts=5, picture_type=2):
+            # 352x240 has 330 macroblocks and therefore a nine-bit start field.
+            bits = (f'000{picture_type:02b}0{12:05b}0{pts:013b}0{first_mb:09b}0')
+            return int(bits.ljust(40, '0'), 2).to_bytes(5, 'big')
+        table = b'\x01' + TABLE[1:] + b'\x01\0\0\0\x05\0\0\0'
+        packet = table + header(0) + header(100)
+        headers = SCAN.slice_headers(packet, [(352, 240)])
+        self.assertEqual([entry['first_mb'] for entry in headers], [0, 100])
+        self.assertEqual(headers[0]['pts'], 5)
+        for second in [header(0), header(330), header(100, pts=6),
+                       header(100, picture_type=3), header(100)[:-1]]:
+            with self.subTest(second=second), self.assertRaises(ValueError):
+                SCAN.slice_headers(table + header(0) + second, [(352, 240)])
+        with self.assertRaisesRegex(ValueError, 'first macroblock'):
+            SCAN.slice_headers(TABLE + header(1), [(352, 240)])
 
     def test_every_slice_is_validated_with_mixed_endian_offsets(self):
         table = (b"\x01" + TABLE[1:] +
