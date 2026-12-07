@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+- Cancel measured local process groups with a bounded graceful stop before
+  forcing exit, and protect media/references from report or log path collisions.
+- Preserve special characters in shared-transcode input filenames through
+  GStreamer's property parser; exercise the real parser in host CI.
+- Reject shared-transcode probes that report media errors even with exit 0.
 - Release decoder M2M contexts when control initialization fails and release
   per-session controls on close; initialize session state before queue setup.
 - Publish shared HLS output atomically without replacing existing paths, and

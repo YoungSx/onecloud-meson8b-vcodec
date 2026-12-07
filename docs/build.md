@@ -22,11 +22,12 @@ sudo apt-get update
 sudo apt-get install -y gcc-11-arm-linux-gnueabihf g++-11-arm-linux-gnueabihf \
   gcc-11-plugin-dev-arm-linux-gnueabihf build-essential flex bison bc \
   libssl-dev libelf-dev device-tree-compiler kmod curl xz-utils bzip2 \
-  pkg-config shellcheck ffmpeg
+  pkg-config shellcheck ffmpeg libgstreamer1.0-0
 ```
 
 主机的 FFmpeg/ffprobe 用于生成测试输入和独立软解参考；与运行包中的
 ARM FFmpeg 测试构建分别安装和验证。
+主机 GStreamer 库用于验证共享入口文件名属性的真实解析，不需要硬件设备。
 
 Linux 官方 5.15.79 tarball SHA-256 为
 `cba39031dbc0eed0785b8afdc8c58cf23df83e47001b2354fa44486ae699c154`。

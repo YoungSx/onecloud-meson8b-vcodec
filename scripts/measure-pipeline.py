@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import resource
+import signal
 import subprocess
 import tempfile
 import threading
@@ -232,6 +233,30 @@ def verify_quality(output, reference, ffmpeg, expected_frames, minimum, timeout)
             "required_plane_psnr_db": minimum, "quality_reference_sha256": digest(reference)}
 
 
+def run_command(command, timeout, stream):
+    process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
+                               start_new_session=True)
+    try:
+        return process.wait(timeout=timeout)
+    finally:
+        # Let wrappers clean up workers in their own sessions before forcing exit.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            # A wrapper may exit before other members of the local group.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+
+
 def measure(command, timeout, debugfs, log):
     before = counters(debugfs)
     minimum = memory()
@@ -250,9 +275,7 @@ def measure(command, timeout, debugfs, log):
     started = time.monotonic()
     try:
         with log.open("wb") as stream:
-            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
-                                    timeout=timeout)
-        returncode = result.returncode
+            returncode = run_command(command, timeout, stream)
     except subprocess.TimeoutExpired:
         returncode = None
     finally:
@@ -329,6 +352,14 @@ def main():
         parser.error("PSNR must be nonnegative and speed must be positive")
     if args.verify_measurement and args.verify_measurement.resolve() == args.report.resolve():
         parser.error("verification must use a separate report path")
+    writes = [args.report] if args.verify_measurement else [args.report, args.report.with_suffix('.log')]
+    protected = [p for p in (args.output, args.reference, args.video_reference,
+                             args.verify_measurement) if p is not None]
+    for index, target in enumerate(writes):
+        for source in protected + writes[:index]:
+            if (target.resolve() == source.resolve() or
+                    (target.exists() and source.exists() and target.samefile(source))):
+                parser.error('report and log must use separate paths from media, references and measurements')
     if not args.verify_measurement and args.output.exists():
         parser.error("output must be a new file, to exclude a stale successful result")
     args.report.parent.mkdir(parents=True, exist_ok=True)
@@ -388,5 +419,13 @@ def verify_report(args, report):
     report["status"] = "passed"
 
 
+def interrupted(signum, frame):
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None

@@ -18,6 +18,8 @@ def probe(ffprobe, path):
         [ffprobe, '-v', 'error', '-count_packets', '-show_streams',
          '-show_format', '-of', 'json', str(path)],
         check=True, capture_output=True, text=True, timeout=60)
+    if result.stderr.strip():
+        raise ValueError('media probe reported errors: ' + result.stderr[-2000:])
     return json.loads(result.stdout)
 
 
@@ -54,10 +56,11 @@ def video_device(name):
 
 def gst_command(args, video, audio, rate):
     codec = 'h264' if video['codec_name'] == 'h264' else 'h265'
+    location = '"' + str(args.input).replace('\\', '\\\\').replace('"', '\\"') + '"'
     controls = ('extra-controls=controls,video_bitrate=' + str(args.bitrate) +
                 ',video_gop_size=' + str(max(1, round(rate * 2))))
     command = [
-        args.gst_launch, '-q', '-e', 'filesrc', 'location=' + str(args.input),
+        args.gst_launch, '-q', '-e', 'filesrc', 'location=' + location,
         '!', 'qtdemux', 'name=demux', 'demux.video_0', '!', 'queue',
         'max-size-buffers=8', 'max-size-bytes=0', 'max-size-time=0',
         '!', codec + 'parse', '!', 'video/x-' + codec +

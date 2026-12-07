@@ -1,8 +1,11 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import signal
+import time
 import tempfile
 import unittest
 from unittest import mock
@@ -14,6 +17,133 @@ spec.loader.exec_module(measure)
 
 
 class PipelineMeasurementTests(unittest.TestCase):
+    def test_timeout_allows_the_wrapper_to_clean_up_detached_workers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pidfile, cleaned = root / 'worker.pid', root / 'cleaned'
+            command = [sys.executable, '-c', '''
+import signal, subprocess, sys, time
+from pathlib import Path
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],
+                         start_new_session=True)
+def stop(signum, frame):
+    child.terminate()
+    child.wait(timeout=2)
+    Path(sys.argv[2]).write_text('cleaned')
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, stop)
+Path(sys.argv[1]).write_text(str(child.pid))
+time.sleep(30)
+''', str(pidfile), str(cleaned)]
+            worker = None
+            try:
+                result = measure.measure(command, 1, root, root / 'run.log')
+                self.assertTrue(result['timed_out'])
+                worker = int(pidfile.read_text())
+                self.assertTrue(cleaned.exists(), 'wrapper could not clean up its detached worker')
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(worker, 0)
+            finally:
+                if worker is None and pidfile.exists():
+                    worker = int(pidfile.read_text())
+                if worker is not None:
+                    try:
+                        os.kill(worker, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+    def test_timeout_stops_the_whole_local_process_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pidfile = root / 'child.pid'
+            command = [sys.executable, '-c',
+                       'import subprocess,sys,time; from pathlib import Path; '
+                       'child=subprocess.Popen([sys.executable,"-c","import time; time.sleep(30)"]); '
+                       'Path(sys.argv[1]).write_text(str(child.pid)); time.sleep(30)', str(pidfile)]
+            child = None
+            try:
+                result = measure.measure(command, 1, root, root / 'run.log')
+                self.assertTrue(result['timed_out'])
+                child = int(pidfile.read_text())
+                stat = Path('/proc', str(child), 'stat')
+                # An orphan may await reaping by init, but it must have exited.
+                for _ in range(100):
+                    if not stat.exists() or stat.read_text().split(') ', 1)[1][0] == 'Z':
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(not stat.exists() or stat.read_text().split(') ', 1)[1][0] == 'Z',
+                                'timeout left the pipeline child running')
+            finally:
+                if child is None and pidfile.exists():
+                    child = int(pidfile.read_text())
+                if child is not None:
+                    try:
+                        os.kill(child, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+    def test_report_and_log_cannot_overwrite_media_or_references(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output, reference = (root / name for name in ['media.mp4', 'reference'])
+            reference.write_bytes(b'original reference')
+            alias = root / 'alias.json'
+            alias.hardlink_to(reference)
+            symlink = root / 'symlink.json'
+            symlink.symlink_to(reference)
+            for arguments in [
+                    ['--report', str(reference), '--reference', str(reference)],
+                    ['--report', str(reference), '--video-reference', str(reference)],
+                    ['--report', str(alias), '--reference', str(reference)],
+                    ['--report', str(symlink), '--reference', str(reference)],
+                    ['--report', str(root / 'result.log')],
+                    ['--report', str(root / 'reference.json'), '--reference', str(root / 'reference.log')],
+                    ['--report', str(output)],
+                    ['--report', str(output.with_suffix('.json')), '--output', str(output.with_suffix('.log'))]]:
+                argv = ['measure', '--stage', 'video', '--output', str(output),
+                        '--frames', '1', '--media-seconds', '1', *arguments, '--', 'command']
+                with self.subTest(arguments=arguments), mock.patch.object(sys, 'argv', argv), \
+                        mock.patch.object(measure, 'measure', return_value={'returncode': 1}) as run:
+                    with self.assertRaises(SystemExit) as error:
+                        measure.main()
+                    self.assertEqual(error.exception.code, 2)
+                    run.assert_not_called()
+                    self.assertEqual(reference.read_bytes(), b'original reference')
+
+    def test_sigterm_cancels_the_cli_and_its_local_workers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pidfile = root / 'worker.pid'
+            command = [sys.executable, '-c',
+                       'import os,sys,time; from pathlib import Path; '
+                       'Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(30)', str(pidfile)]
+            argv = [sys.executable, str(ROOT / 'scripts/measure-pipeline.py'),
+                    '--stage', 'video', '--report', str(root / 'result.json'),
+                    '--output', str(root / 'media'), '--frames', '1',
+                    '--media-seconds', '1', '--timeout', '30', '--', *command]
+            worker = None
+            with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+                try:
+                    for _ in range(300):
+                        if pidfile.exists():
+                            break
+                        self.assertIsNone(process.poll(), 'measurement CLI exited before starting its worker')
+                        time.sleep(0.01)
+                    worker = int(pidfile.read_text())
+                    process.terminate()
+                    stdout, stderr = process.communicate(timeout=5)
+                    self.assertEqual(process.returncode, 130, (stdout, stderr))
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(worker, 0)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    if worker is not None:
+                        try:
+                            os.kill(worker, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+
     def test_quality_requires_every_frame_and_plane(self):
         good = "n:1 psnr_y:45.2 psnr_u:42.1 psnr_v:inf\n"
         for rows, error in ((good * 0, "0 of 1"),
@@ -239,7 +369,7 @@ class PipelineMeasurementTests(unittest.TestCase):
     def test_timeout_stops_sampler_and_preserves_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with mock.patch.object(measure.subprocess, "run", side_effect=
+            with mock.patch.object(measure, "run_command", side_effect=
                                    subprocess.TimeoutExpired(["slow"], 0.1)):
                 result = measure.measure(["slow"], 0.1, root, root / "run.log")
             self.assertTrue(result["timed_out"])
@@ -255,8 +385,7 @@ class PipelineMeasurementTests(unittest.TestCase):
             with mock.patch.object(measure, "cpu_ticks", side_effect=[before, after]), \
                  mock.patch.object(measure.os, "sysconf", return_value=100), \
                  mock.patch.object(measure.os, "getloadavg", side_effect=[(1, 2, 3), (4, 5, 6)]), \
-                 mock.patch.object(measure.subprocess, "run", return_value=
-                                   subprocess.CompletedProcess([], 0)):
+                 mock.patch.object(measure, "run_command", return_value=0):
                 result = measure.measure(["docker", "exec", "transcode"], 1, root, root / "run.log")
             self.assertEqual(before["user"], 100)
             self.assertNotIn("guest", result["system_cpu_seconds"])
@@ -268,7 +397,6 @@ class PipelineMeasurementTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with mock.patch.object(measure, "counters", side_effect=[{"x": 5}, {"x": 0}]), \
-                 mock.patch.object(measure.subprocess, "run", return_value=
-                                   subprocess.CompletedProcess([], 0)):
+                 mock.patch.object(measure, "run_command", return_value=0):
                 with self.assertRaisesRegex(ValueError, "counter reset"):
                     measure.measure(["true"], 1, root, root / "run.log")

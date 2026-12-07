@@ -1,6 +1,8 @@
 """Shared video planes feed compressed media to unmodified FFmpeg."""
 import importlib.util
 import copy
+import ctypes
+from ctypes.util import find_library
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +18,55 @@ spec.loader.exec_module(shared)
 
 
 class SharedTranscodeTests(unittest.TestCase):
+    def test_probe_rejects_reported_errors_even_with_a_zero_exit_status(self):
+        data = {'streams': [], 'format': {}}
+        for stderr in ['', 'invalid NAL unit size\n']:
+            result = subprocess.CompletedProcess(['ffprobe'], 0, shared.json.dumps(data), stderr)
+            with self.subTest(stderr=stderr), patch.object(shared.subprocess, 'run', return_value=result):
+                if stderr:
+                    with self.assertRaisesRegex(ValueError, 'invalid NAL unit size'):
+                        shared.probe('ffprobe', Path('input.mp4'))
+                else:
+                    self.assertEqual(shared.probe('ffprobe', Path('input.mp4')), data)
+
+    @unittest.skipUnless(find_library('gstreamer-1.0'), 'needs the GStreamer parser library')
+    def test_gstreamer_parses_exact_input_path(self):
+        gst = ctypes.CDLL(find_library('gstreamer-1.0'))
+        gst.gst_init(None, None)
+        gst.gst_parse_launchv.argtypes = [ctypes.POINTER(ctypes.c_char_p),
+                                         ctypes.POINTER(ctypes.c_void_p)]
+        gst.gst_parse_launchv.restype = ctypes.c_void_p
+        gst.gst_object_unref.argtypes = [ctypes.c_void_p]
+        objects = ctypes.CDLL(find_library('gobject-2.0'))
+        objects.g_object_get.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+                                         ctypes.POINTER(ctypes.c_char_p), ctypes.c_void_p]
+        glib = ctypes.CDLL(find_library('glib-2.0'))
+        glib.g_free.argtypes = [ctypes.c_void_p]
+        glib.g_error_free.argtypes = [ctypes.c_void_p]
+        args = SimpleNamespace(gst_launch='gst-launch-1.0', bitrate=4000000)
+        for name in ['normal.mp4', 'space name.mp4', 'back\\slash.mp4',
+                     'a\\b " ! fakesink .mp4', 'line\nbreak.mp4', '中文.mp4']:
+            args.input = Path('/input') / name
+            command = shared.gst_command(args, {'codec_name': 'h264'}, [], 30)
+            prop = next(item for item in command if item.startswith('location='))
+            argv = (ctypes.c_char_p * 3)(b'filesrc', prop.encode(), None)
+            error = ctypes.c_void_p()
+            element = gst.gst_parse_launchv(argv, ctypes.byref(error))
+            location = ctypes.c_char_p()
+            try:
+                with self.subTest(name=name):
+                    self.assertFalse(error.value, 'GStreamer rejected the input property')
+                    self.assertTrue(element)
+                    objects.g_object_get(element, b'location', ctypes.byref(location), None)
+                    self.assertEqual(location.value, bytes(args.input))
+            finally:
+                if location.value is not None:
+                    glib.g_free(location)
+                if element:
+                    gst.gst_object_unref(element)
+                if error.value:
+                    glib.g_error_free(error)
+
     def test_failed_verification_retains_media_without_publishing(self):
         data = {'streams': [{'codec_type': 'video', 'codec_name': 'h264',
                              'width': 1920, 'height': 1080,
@@ -71,7 +122,7 @@ class SharedTranscodeTests(unittest.TestCase):
         gst = shared.gst_command(args, video, audio, rate)
         self.assertIn('capture-io-mode=dmabuf', gst)
         self.assertIn('output-io-mode=dmabuf-import', gst)
-        self.assertIn('location=/input with spaces.mp4', gst)
+        self.assertIn('location="/input with spaces.mp4"', gst)
         self.assertIn('extra-controls=controls,video_bitrate=4000000,video_gop_size=60', gst)
         self.assertIn('demux.audio_0', gst)
         ffmpeg = shared.ffmpeg_command(args, audio, Path('/output'))
