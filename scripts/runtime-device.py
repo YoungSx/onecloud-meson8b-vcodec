@@ -100,8 +100,37 @@ def loaded():
 
 def save_state(state, data):
     temporary = state / 'state.json.tmp'
-    temporary.write_text(json.dumps(data, indent=2) + '\n')
+    with temporary.open('w') as output:
+        output.write(json.dumps(data, indent=2) + '\n')
+        output.flush()
+        os.fsync(output.fileno())
     temporary.replace(state / 'state.json')
+    directory = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def copy_firmware(source, target, expected):
+    """Replace one complete firmware file after a verified, durable local copy."""
+    with tempfile.NamedTemporaryFile(prefix='.' + target.name + '-', dir=target.parent,
+                                     delete=False) as output:
+        temporary = Path(output.name)
+    try:
+        shutil.copy2(source, temporary)
+        if sha(temporary) != expected:
+            raise ValueError('firmware copy checksum mismatch: ' + str(source))
+        with temporary.open('rb') as copied:
+            os.fsync(copied.fileno())
+        temporary.replace(target)
+        directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def stage_firmware(package, state, files, firmware_root=Path('/lib/firmware')):
@@ -121,13 +150,13 @@ def stage_firmware(package, state, files, firmware_root=Path('/lib/firmware')):
         original = None
         if target.exists():
             backup.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(target, backup)
-            original = sha(backup)
+            original = sha(target)
+            copy_firmware(target, backup, original)
         # Journal before each copy permits recovery from an interrupted apply.
         data['files'].append({'path': str(relative), 'original': original, 'installed': digest})
         save_state(state, data)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(package / name, target)
+        copy_firmware(package / name, target, digest)
     data['status'] = 'staged'
     save_state(state, data)
     return data
@@ -156,7 +185,7 @@ def restore_firmware(state, firmware_root=Path('/lib/firmware')):
         relative = Path(entry['path'])
         target = firmware_root / relative
         if entry['original'] is not None:
-            shutil.copy2(state / 'original' / relative, target)
+            copy_firmware(state / 'original' / relative, target, entry['original'])
         elif target.exists():
             target.unlink()
     data['status'] = 'rolled_back'

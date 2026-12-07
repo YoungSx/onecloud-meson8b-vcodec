@@ -11,6 +11,45 @@ spec.loader.exec_module(runtime)
 
 
 class RuntimeDeviceTests(unittest.TestCase):
+    def test_partial_firmware_copy_keeps_the_original_and_allows_rollback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            package, state, firmware = [root / name for name in ('package', 'state', 'firmware')]
+            state.mkdir()
+            payload = package / 'firmware/meson/vdec/test.bin'
+            target = firmware / 'meson/vdec/test.bin'
+            payload.parent.mkdir(parents=True)
+            target.parent.mkdir(parents=True)
+            payload.write_bytes(b'complete new firmware')
+            target.write_bytes(b'complete original firmware')
+            copy = runtime.shutil.copy2
+
+            def interrupted(source, destination):
+                if source == payload:
+                    pathlib.Path(destination).write_bytes(b'partial')
+                    raise OSError('copy interrupted')
+                return copy(source, destination)
+
+            with patch.object(runtime.shutil, 'copy2', side_effect=interrupted):
+                with self.assertRaisesRegex(OSError, 'interrupted'):
+                    runtime.stage_firmware(package, state,
+                                           {'firmware/meson/vdec/test.bin': runtime.sha(payload)}, firmware)
+            self.assertEqual(target.read_bytes(), b'complete original firmware')
+            self.assertFalse(list(target.parent.glob('.test.bin-*')))
+            runtime.restore_firmware(state, firmware)
+            self.assertEqual(target.read_bytes(), b'complete original firmware')
+
+    def test_firmware_copy_rejects_changed_source_before_replacing_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            source, target = root / 'source', root / 'target'
+            source.write_bytes(b'candidate')
+            target.write_bytes(b'original')
+            with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                runtime.copy_firmware(source, target, '0' * 64)
+            self.assertEqual(target.read_bytes(), b'original')
+            self.assertFalse(list(root.glob('.target-*')))
+
     def test_shared_capture_loads_suppliers_before_consumers_and_unwinds(self):
         for fail in (False, True):
             with self.subTest(fail=fail), tempfile.TemporaryDirectory() as directory:
