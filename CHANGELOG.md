@@ -7,6 +7,10 @@ changed.
 
 ## Unreleased
 
+- Reject decoder inputs that cannot fit the usable VIFIFO before DMA instead
+  of retrying forever, with wide size arithmetic for framing and JPEG tails.
+- Read decoder-command codec callbacks under the session lock so a format
+  change before lock acquisition cannot select the previous stream's drain.
 - Validate complete framemd5 rows and compare the picture hash, stream and
   byte count; trailing side-data hashes cannot hide different pictures.
 - Cancel measured local process groups with a bounded graceful stop before

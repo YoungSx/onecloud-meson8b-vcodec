@@ -258,11 +258,12 @@ struct amvdec_session {
     pthread_mutex_t lock;
 };
 static struct amvdec_session session;
+static struct format *format_after_lock;
 static int dst_vq;
 static int aborted,waited,result,queued,blocked,custom_calls,resumed,cleared_last,restarted;
 static pthread_barrier_t submitting;
 static bool last_input_submitted=true;static int race;
-static void mutex_lock(pthread_mutex_t *p){assert(!pthread_mutex_lock(p));}
+static void mutex_lock(pthread_mutex_t *p){assert(!pthread_mutex_lock(p));if(format_after_lock){session.fmt_out=format_after_lock;format_after_lock=0;}}
 static void mutex_unlock(pthread_mutex_t *p){assert(!pthread_mutex_unlock(p));}
 static void *submit_last_input(void *p){struct amvdec_session *s=p;mutex_lock(&s->lock);last_input_submitted=false;pthread_barrier_wait(&submitting);usleep(20000);last_input_submitted=true;mutex_unlock(&s->lock);return 0;}
 static void schedule_work(int *w){(void)w;assert(!session.stop_requested&&!session.should_stop);resumed++;}
@@ -326,6 +327,15 @@ int main(void) {
     session.stop_requested=false;session.should_stop=0;session.priv=(void*)1;
     assert(!vdec_decoder_cmd(&f,0,&cmd)&&custom_calls==2&&session.priv==(void*)2);
     assert(!session.stop_requested);
+    /* A prior stream can finish and choose another codec before STOP gets the lock. */
+    struct amvdec_codec_ops next_ops={.firmware_eos=true,.eos_sequence=sequence};
+    struct format next_format={.codec_ops=&next_ops};
+    race=0;queued=0;session.streamon_out=session.streamon_cap=1;
+    session.stop_requested=false;session.should_stop=0;format_after_lock=&next_format;
+    int prior_waited=waited;
+    assert(!vdec_decoder_cmd(&f,0,&cmd));
+    assert(session.fmt_out==&next_format&&custom_calls==2&&waited==prior_waited+1);
+    assert(session.stop_requested&&!session.should_stop);
     assert(!pthread_mutex_destroy(&session.lock));assert(!pthread_barrier_destroy(&submitting));
     return 0;
 }

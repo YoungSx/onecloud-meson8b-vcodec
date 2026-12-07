@@ -46,12 +46,15 @@ int main(void){struct format f={.flags=V4L2_FMT_FLAG_DYN_RESOLUTION};struct amvd
 
     def test_prepared_input_failures_abort_without_kicking(self):
         source = (ROOT / "vdec/esparser.c").read_text()
-        body = source[source.index("static int\nesparser_queue("):
+        queue_start = source.index("static int\nesparser_queue(")
+        if 'static int esparser_input_space(' in source:
+            queue_start = source.index('static int esparser_input_space(')
+        body = source[queue_start:
                       source.index("/* Feed every m2m OUTPUT buffer")]
         prepare_body = ""
         if "static int esparser_prepare_input(" in source:
             prepare_body = source[source.index("static int esparser_prepare_input("):
-                                  source.index("static int\nesparser_queue(")]
+                                  queue_start]
         code = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -72,6 +75,7 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t d
 #define SZ_1M (1024u*1024)
 #define ESPARSER_INTERNAL_FIFO_SIZE (6 * 1024)
 #define min_t(t,a,b) ((t)(a)<(t)(b)?(t)(a):(t)(b))
+#define max_t(t,a,b) ((t)(a)>(t)(b)?(t)(a):(t)(b))
 #define VB2_BUF_STATE_ERROR 1
 #define VB2_BUF_STATE_DONE 2
 #define V4L2_FIELD_NONE 0
@@ -99,6 +103,7 @@ static int dma_buf_begin_cpu_access(struct dma_buf *d,int dir){assert(d&&dir==DM
 static int dma_buf_end_cpu_access(struct dma_buf *d,int dir){assert(d&&dir==DMA_BIDIRECTIONAL&&cpu_access);ends++;cpu_access=false;return end_error;}
 static void dma_wmb(void){assert(!cpu_access);published=true;}
 static u32 expected_data_offset;
+static int hint_size=32;
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,int p){(void)p;return b->size;}
 static unsigned long vb2_plane_size(struct vb2_buffer *b,int p){(void)b;(void)p;return 8192;}
 static void *vb2_plane_vaddr(struct vb2_buffer *b,int p){(void)b;(void)p;return 0;}
@@ -114,7 +119,7 @@ static int atomic_read(int *p){return *p;}
 static void atomic_inc(int *p){(*p)++;}
 static void amvdec_abort(struct amvdec_session *s){(void)s;aborted++;}
 static u32 esparser_get_offset(struct amvdec_session *s){(void)s;return 0x80;}
-static int size_hint(struct amvdec_session *s,struct vb2_buffer *b){(void)s;assert(!imported||cpu_access);assert(amvdec_input_size(b)==16);return 32;}
+static int size_hint(struct amvdec_session *s,struct vb2_buffer *b){(void)s;assert(!imported||cpu_access);assert(amvdec_input_size(b)==16);return hint_size;}
 static int prepare(struct amvdec_session *s,struct vb2_buffer *b,u32 offset){(void)s;assert(!imported||cpu_access);assert(offset==0x80);assert(amvdec_input_size(b)==16);amvdec_input_set_size(b,32);prepared++;return inspect_error;}
 static int amvdec_add_ts(struct amvdec_session *s,struct vb2_v4l2_buffer *b,u32 offset){(void)s;(void)b;assert(offset==0x80);return ts_result;}
 static void amvdec_remove_ts(struct amvdec_session *s,u64 ts){(void)s;(void)ts;removed++;}
@@ -123,7 +128,7 @@ static int esparser_pad_start_code(struct amvdec_core *c,struct vb2_buffer *b,u3
 static int esparser_queue_eos(struct amvdec_core *c,const u8 *d,u32 len){(void)c;assert(d&&len==2);eos_calls++;return eos_result;}
 static int esparser_write_data(struct amvdec_core *c,dma_addr_t p,u32 size){(void)c;assert(published&&!cpu_access&&p==0x1000+expected_data_offset&&size==48);published=false;kicks++;return 1;}
 ''' + prepare_body + body + r'''
-int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvdec_format f={4,&ops};struct amvdec_core c={0};struct amvdec_session s={.core=&c,.fmt_out=&f};struct vb2_v4l2_buffer b={.vb2_buf={.size=16,.timestamp=10}};
+int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvdec_format f={4,&ops};struct amvdec_core c={0};struct amvdec_session s={.core=&c,.fmt_out=&f,.vififo_size=4*SZ_1M};struct vb2_v4l2_buffer b={.vb2_buf={.size=16,.timestamp=10}};
  pad_result=16;ts_result=-ENOMEM;assert(esparser_queue(&s,&b)==-ENOMEM&&prepared==1&&aborted==1&&error==1&&!kicks&&!removed&&!s.esparser_queued_bufs);
  b.vb2_buf.size=16;ts_result=0;pad_result=-ENOSPC;assert(!esparser_queue(&s,&b)&&prepared==2&&aborted==2&&error==2&&!kicks&&!s.esparser_queued_bufs);
  b.vb2_buf.size=16;pad_result=16;assert(!esparser_queue(&s,&b)&&prepared==3&&aborted==2&&kicks==1&&done==1&&taken==3&&s.esparser_queued_bufs==1);
@@ -162,6 +167,37 @@ int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvde
  assert(esparser_queue(&s,&b)==-EAGAIN&&kicks==6);
  free_space=4096;pad_result=16;
  assert(!esparser_queue(&s,&b)&&kicks==7&&done==6);
+ /* Permanent oversize is an error, not a wait for FIFO space that cannot exist. */
+ ops.prepare_input_size=0;ops.inspect_input=0;free_space=4*SZ_1M-ESPARSER_INTERNAL_FIFO_SIZE;
+ const u32 limit=free_space;
+ assert(!esparser_input_space(&s,limit));
+ assert(esparser_input_space(&s,(u64)UINT32_MAX+WMV3_MAX_PACKET_GROWTH)==-E2BIG);
+ s.vififo_size=ESPARSER_INTERNAL_FIFO_SIZE;
+ assert(esparser_input_space(&s,4096)==-E2BIG);
+ s.vififo_size=4*SZ_1M;
+ const struct {u32 format,size;} invalid[]={
+  {4,limit+1},{4,UINT32_MAX},{4,UINT32_MAX-511},
+  {V4L2_PIX_FMT_VC1_ANNEX_L,limit-WMV3_MAX_PACKET_GROWTH+1},
+  {V4L2_PIX_FMT_VC1_ANNEX_L,UINT32_MAX-WMV3_MAX_PACKET_GROWTH+1},
+  {V4L2_PIX_FMT_JPEG,limit-4096+1},
+ };
+ for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){
+  f.pixfmt=invalid[i].format;b.vb2_buf.size=invalid[i].size;
+  int old_taken=taken,old_error=error,old_abort=aborted,old_prepared=prepared;
+  u32 old_sequence=s.sequence_out;
+  assert(esparser_queue(&s,&b)==-E2BIG);
+  assert(taken==old_taken+1&&error==old_error+1&&aborted==old_abort+1);
+  assert(kicks==7&&done==6&&prepared==old_prepared&&s.sequence_out==old_sequence);
+ }
+ /* Prepared/translated payloads use the same permanent capacity check. */
+ f.pixfmt=V4L2_PIX_FMT_DIV3;ops.prepare_input_size=size_hint;hint_size=limit+1;b.vb2_buf.size=16;
+ assert(esparser_queue(&s,&b)==-E2BIG&&kicks==7);
+ /* A valid small input retains queue ownership while the FIFO is merely busy. */
+ f.pixfmt=4;ops.prepare_input_size=0;free_space=4095;b.vb2_buf.size=32;
+ int old_taken=taken,old_error=error,old_abort=aborted;
+ assert(esparser_queue(&s,&b)==-EAGAIN&&taken==old_taken&&error==old_error&&aborted==old_abort);
+ free_space=4096;
+ assert(!esparser_queue(&s,&b)&&kicks==8&&done==7);
  return 0;}
 '''
         with tempfile.TemporaryDirectory() as directory:

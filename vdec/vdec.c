@@ -1190,7 +1190,7 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 {
 	struct amvdec_session *sess =
 		container_of(file->private_data, struct amvdec_session, fh);
-	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
+	struct amvdec_codec_ops *codec_ops;
 	struct device *dev = sess->core->dev;
 	u32 generation;
 	int ret;
@@ -1202,6 +1202,7 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 	mutex_lock(&sess->lock);
 	if (!(sess->streamon_out & sess->streamon_cap))
 		goto unlock;
+	codec_ops = sess->fmt_out->codec_ops;
 
 	if (cmd->cmd == V4L2_DEC_CMD_START) {
 		struct vb2_queue *dst_vq = v4l2_m2m_get_dst_vq(sess->m2m_ctx);

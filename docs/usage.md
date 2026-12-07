@@ -264,6 +264,11 @@ baseline或已实现的PLUS/custom I/P单AU，驱动有界转换为h263_mc中间
 继承会话内UFEP状态；已验尺寸与工具边界见[能力表](validation.md)。PB/B、
 UMV、AIC和Slice Structured等未实现工具继续拒绝，不能把小流通过推广为HD。
 
+压缩 OUTPUT 的预留跨度必须能装入会话的 VIFIFO 可用容量。驱动计入
+4 KiB 最小输入、WMV3 头部扩展或 JPEG 尾部预留，扣除解析器内部 FIFO
+保留空间。永远装不下时，当前缓冲标记 ERROR 并终止两队列；容量足够
+但暂时缺空间时保留缓冲等待。不截断压缩图像，也不等待不可能出现的容量。
+
 `b97a0b3`起的独立官方FFmpeg构建启用已有H.263 demuxer、parser、软件解码器
 和`h263_v4l2m2m`包装器，无FFmpeg源码修改。ARM工具在主机仿真软解baseline/
 PLUS/720p共36幅，全部NV12像素与主机原生参考一致；这不是实机HD或固件错误

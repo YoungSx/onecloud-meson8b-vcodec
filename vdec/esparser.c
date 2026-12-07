@@ -363,6 +363,14 @@ finish:
 	return ret;
 }
 
+static int esparser_input_space(struct amvdec_session *sess, u64 required)
+{
+	if (sess->vififo_size <= ESPARSER_INTERNAL_FIFO_SIZE ||
+	    required > sess->vififo_size - ESPARSER_INTERNAL_FIFO_SIZE)
+		return -E2BIG;
+	return esparser_vififo_get_free_space(sess) < required ? -EAGAIN : 0;
+}
+
 static int
 esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 {
@@ -394,9 +402,7 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 			amvdec_abort(sess);
 			return 0;
 		}
-		if (esparser_vififo_get_free_space(sess) <
-		    ESPARSER_PAD_SPAN(prepared_size) - SEARCH_PATTERN_LEN)
-			return -EAGAIN;
+		ret = esparser_input_space(sess, max_t(u64, prepared_size, 4096));
 	} else if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VP9) {
 		if (codec_ops->num_pending_bufs)
 			num_dst_bufs = codec_ops->num_pending_bufs(sess);
@@ -408,19 +414,26 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 		if (esparser_vififo_get_free_space(sess) < payload_size ||
 		    atomic_read(&sess->esparser_queued_bufs) >= num_dst_bufs)
 			return -EAGAIN;
-	} else if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_H263 &&
-		   esparser_vififo_get_free_space(sess) < SZ_1M) {
+		ret = 0;
+	} else if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_H263) {
 		/* Reserve the bounded translated payload before removing its raw AU. */
-		return -EAGAIN;
+		ret = esparser_input_space(sess, SZ_1M);
 	} else {
 		u32 growth = sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L ?
 			     WMV3_MAX_PACKET_GROWTH : 0;
-		u32 span = ESPARSER_PAD_SPAN(payload_size + growth) - SEARCH_PATTERN_LEN;
+		u64 span = max_t(u64, (u64)payload_size + growth, 4096);
 
 		if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_JPEG)
-			span += ESPARSER_PAD_SPAN(2) - SEARCH_PATTERN_LEN;
-		if (esparser_vififo_get_free_space(sess) < span)
-			return -EAGAIN;
+			span += 4096;
+		ret = esparser_input_space(sess, span);
+	}
+	if (ret == -EAGAIN)
+		return ret;
+	if (ret) {
+		v4l2_m2m_src_buf_remove_by_buf(sess->m2m_ctx, vbuf);
+		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
+		amvdec_abort(sess);
+		return ret;
 	}
 
 	v4l2_m2m_src_buf_remove_by_buf(sess->m2m_ctx, vbuf);
