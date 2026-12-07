@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0+
 """Replay bounded progressive WMV3 motion prediction from decoded block state.
 
-The predictor follows FFmpeg n7.0.2 vc1_pred.c and SMPTE 421M sections
-8.3.5.3.4/8.3.5.3.5. Input JSON supplies macroblock geometry, position,
+The predictor follows FFmpeg n7.0.2 vc1_pred.c.
+Copyright 2011 Mashiat Sarker Shakkhar; 2006-2007 Konstantin Shishkov;
+2005 Anonymous, Alex Beregszaszi and Michael Niedermayer.
+LGPL-2.1+ material is used under LGPL section 3 as GPL-2.0+.
+SMPTE 421M sections 8.3.5.3.4/8.3.5.3.5. Input JSON supplies geometry, position,
 block, differential, motion range, quarter-sample/RTM flags and the padded
 motion/intra arrays. Hybrid prediction bits are supplied separately.
 """

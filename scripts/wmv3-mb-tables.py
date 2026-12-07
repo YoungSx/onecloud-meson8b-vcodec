@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0+
 """WMV3 macroblock codebooks from pinned FFmpeg n7.0.2.
 
-vc1_vlc_data.h / msmpeg4_vc1_data.c, copyright Mashiat Sarker Shakkhar,
-Konstantin Shishkov, Alex Beregszaszi and Michael Niedermayer.
+vc1_vlc_data.h / msmpeg4_vc1_data.c.
+Copyright 2011 Mashiat Sarker Shakkhar; 2006 Konstantin Shishkov;
+2005 Anonymous and Alex Beregszaszi; 2001 Fabrice Bellard;
+2002-2004 Michael Niedermayer (also credited in 2005 vc9.c).
 LGPL-2.1+ data is used under LGPL section 3 as GPL-2.0+.
 """
 

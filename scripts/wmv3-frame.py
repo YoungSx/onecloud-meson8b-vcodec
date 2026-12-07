@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0+
 """Locate WMV3 Simple/Main macroblock data in each Annex L picture.
 
-Syntax and tables follow FFmpeg n7.0.2 vc1.c/vc1data.c (copyright Michael
-Niedermayer, Alex Beregszaszi, Alexey E. Kazakov, Kostya Shishkov).
+Syntax and tables follow FFmpeg n7.0.2 vc1.c/vc1data.c.
+Copyright 2011 Mashiat Sarker Shakkhar; 2006-2007 Konstantin Shishkov;
+2005 Anonymous, Alex Beregszaszi and Michael Niedermayer.
 LGPL-2.1+ material is used under LGPL section 3 as GPL-2.0+.
 This reads headers and bitplanes; it does not rewrite macroblocks.
 """

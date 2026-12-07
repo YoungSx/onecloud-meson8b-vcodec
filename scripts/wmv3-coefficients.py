@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0+
 """Read bounded WMV3 AC scan positions without pixel reconstruction.
 
-Syntax follows FFmpeg n7.0.2 vc1_block.c (copyright Konstantin Shishkov).
+Syntax follows FFmpeg n7.0.2 vc1_block.c.
+Copyright 2011 Mashiat Sarker Shakkhar; 2006-2007 Konstantin Shishkov;
+2005 Anonymous, Alex Beregszaszi and Michael Niedermayer.
 LGPL-2.1+ material is used under LGPL section 3 as GPL-2.0+.
 Escape-3 widths are local to one picture and persist between its blocks.
 """

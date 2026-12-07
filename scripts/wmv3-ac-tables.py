@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0+
 """WMV3 AC codebooks from pinned FFmpeg n7.0.2.
 
-vc1_vlc_data.h / vc1acdata.h, copyright Mashiat Sarker Shakkhar, Konstantin
-Shishkov, Alex Beregszaszi and Michael Niedermayer. LGPL-2.1+ table data is
+vc1_vlc_data.h / vc1acdata.h.
+Copyright 2011 Mashiat Sarker Shakkhar; 2006 Konstantin Shishkov;
+2005 Anonymous, Alex Beregszaszi and Michael Niedermayer. LGPL-2.1+ table data is
 used under LGPL section 3 as GPL-2.0+.
 """
 

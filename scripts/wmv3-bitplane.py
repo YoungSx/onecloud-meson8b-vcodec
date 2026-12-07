@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0+
 """Decode a bounded VC-1/WMV3 bitplane prefix and report its exact bit span.
 
-Bitplane VLC data is from FFmpeg n7.0.2 vc1_vlc_data.h (copyright Mashiat
-Sarker Shakkhar, Konstantin Shishkov, Alex Beregszaszi, Michael Niedermayer).
+Bitplane decoding and VLC data follow FFmpeg n7.0.2 vc1.c/vc1_vlc_data.h.
+Copyright 2011 Mashiat Sarker Shakkhar; 2006-2007 Konstantin Shishkov;
+2005 Anonymous, Alex Beregszaszi and Michael Niedermayer.
 LGPL-2.1+ table data is used under LGPL section 3 as GPL-2.0+.
 """
 import argparse

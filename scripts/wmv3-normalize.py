@@ -4,7 +4,9 @@
 
 Reads macroblock entropy to rewrite early TTBLK patterns and preserve 4MV
 prediction across RES_RTM_FLAG changes. Syntax follows FFmpeg n7.0.2
-vc1_block.c/vc1_pred.c (copyright Konstantin Shishkov and Michael Niedermayer).
+vc1_block.c/vc1_pred.c.
+Copyright 2011 Mashiat Sarker Shakkhar; 2006-2007 Konstantin Shishkov;
+2005 Anonymous, Alex Beregszaszi and Michael Niedermayer.
 LGPL-2.1+ material is used under LGPL section 3 as GPL-2.0+.
 Multiresolution, resync markers, old transforms and intra-X8 are rejected.
 This host converter does not enable a new driver or official FFmpeg wrapper.
