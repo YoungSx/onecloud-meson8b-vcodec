@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+- Normalize early WMV3 TTBLK and 4MV syntax on the host without decoder traces.
+  Validate bitplanes, frame headers, AC codebooks and motion prediction against
+  pristine FFmpeg; preserve full frame hashes and timestamps on 1,960 pictures.
+- Replay AVS/RealVideo/MVC display ownership and recycle mailbox events, and
+  reject duplicate Python test methods that silently hide regression coverage.
 - Check decoder CAPTURE plane counts, offsets and capacities before queueing,
   and retain the previous valid aspect ratio for malformed extended H.264 SAR.
 - Stop JPEG encoding after invalid completed output and reject an incomplete

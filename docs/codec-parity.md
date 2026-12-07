@@ -64,6 +64,33 @@ WMV3 前缀参考固定
 `h263data.c`，原 LGPL-2.1+ 码表按第3节转为 GPL-2.0+，保留来源声明。
 初始 H.263 草稿仅喂原始 ES 的路径已修正，不作为可用能力交付。
 
+### WMV3 主机早期语法转换
+
+[wmv3-normalize.py](../scripts/wmv3-normalize.py) 独立读取 Annex L 序列、
+帧头、bitplane、宏块、DC/AC 熵边界与运动状态，改写早期 TTBLK 子块模式，
+补偿正式版 4MV 预测。显式 MVD、CBP 隐式零差分和跳过宏块均可处理；
+需要补入运动差分时，将压缩 skip bitplane 转为 RAW 并保留宏块标志顺序。
+保留原有时间戳、关键帧标志和所有系数，不依赖解码器 trace 或修改 FFmpeg。
+
+~~~sh
+python3 scripts/wmv3-normalize.py input.rcv build/reports/wmv3-normalized.rcv
+python3 scripts/wmv3-frame.py build/reports/wmv3-normalized.rcv
+~~~
+
+输出路径必须尚不存在。完整解析通过后原子发布文件，错误不覆盖已有输入
+或输出。已覆盖 Simple/Main 的 I/P/B/BI 语法，明确拒绝 multires、
+resync marker、旧变换和 intra-X8。四条原始 I/P 长样片共 1,960 幅经
+原版 FFmpeg 严格软解，转换前后的全帧散列与时间戳逐一一致；B/BI 只具有
+合成小样片与解析回归，不能扩展为所有 B 流验收。RTM 输入再次转换保持
+逐字节一致。该转换器在主机运行，驱动内透明转换和实机内容仍待接入验收。
+
+帧头、七种 bitplane、三组 TTBLK/SUBBLKPAT、八套 AC 码表/escape 和
+渐进运动预测分别对照固定原版 FFmpeg 7.0.2 的实际函数。低层入口为
+[bitplane](../scripts/wmv3-bitplane.py)、[transform](../scripts/wmv3-transform.py)、
+[coefficients](../scripts/wmv3-coefficients.py) 和
+[motion](../scripts/wmv3-motion.py)。它们报告精确读位范围或已解析状态，
+不作为硬件像素证据。
+
 H.263自定义尺寸按32×32至1920×1080、4像素步进协商，宏块按向上取整
 处理；图像尺寸必须与会话一致，不提供流内尺寸切换。UFEP=0只继承本会话
 成功转换的PLUS头，截断/容量/尺寸失败不会更新它。时钟按标准区分UFEP=1
@@ -319,6 +346,21 @@ python3 scripts/mvc-budget.py 320 240 --references 4 --level 41 --capture-buffer
 ```
 
 [固定厂商实现](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/vh264mvc.c#L485)
+
+[codec-events.py](../scripts/codec-events.py) 对固定 AVS、RealVideo 和 MVC
+显示/回收协议重放 JSONL 事件。AVS 四槽的场输出要释放两次，RV 每图一次；
+MVC 按 POC 配对两视图、分别回收，并等待邮箱确认后复用槽位。重复释放、
+未配对视图、忙邮箱、错误回收字和未释放所有权的 drain 均拒绝。
+reset 显式放弃此前所有权；MVC drop 通知因缺少已验收策略而拒绝。
+输入为 picture(word[, poc, offset])、release(slot[, field]) 或
+release(poc)、recycle(word)、acknowledge(word=0)、reset 和 drain。
+
+~~~sh
+python3 scripts/codec-events.py avs build/reports/mailbox-events.jsonl
+python3 scripts/codec-events.py mvc build/reports/mvc-events.jsonl --slots 16
+~~~
+
+这项主机检查不注册新格式，不证明真实固件/缓存/PTS 或取消行为。
 
 11-28 一手源码与 UAPI/工具链再核对补充确认：`linux-5.15.79` `videodev2.h` 仍无 `AVS`/`RV30`/`RV40`/`DIV3` 压缩格式（已含 `V4L2_PIX_FMT_XVID` 与 `V4L2_PIX_FMT_H264_MVC`），官方 FFmpeg 7.0.2 亦无 `wmv3`/`avs`/`rv*`/`div3`/`h264_mvc`/`jpeg` M2M 解码器映射；`vreal.c` 依赖 `rmparser` 与 RV8 `LMEM_DMA`，`vh264mvc.c` 依赖 CCPU `CPC_P=0xc00` 与双视图 DPB。当前仅 [#30](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/30) 独立 JPEG 解码已完成移植并补全 `SOF2` 拒绝、`STREAMOFF` 重开、1295 字微码核对与 `JPEG->H264` 验收，其余 P3 路径继续保持研究/开放状态，不开放虚假能力枚举。
 
