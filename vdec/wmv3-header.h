@@ -7,6 +7,9 @@
 #define WMV3_FRAME_HEADER_SIZE	8
 #define WMV3_MAX_PACKET_GROWTH	(WMV3_SEQUENCE_PREFIX_SIZE + \
 				 WMV3_FRAME_PREFIX_SIZE - WMV3_FRAME_HEADER_SIZE)
+/* RAW skip flags plus at most one compensated 4MV differential per MB row. */
+#define WMV3_NATIVE_GROWTH	2048
+#define WMV3_NATIVE_PACKET_GROWTH	(WMV3_MAX_PACKET_GROWTH + WMV3_NATIVE_GROWTH)
 
 struct wmv3_input {
 	u8 sequence[4];

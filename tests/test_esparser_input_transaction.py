@@ -171,14 +171,14 @@ int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvde
  ops.prepare_input_size=0;ops.inspect_input=0;free_space=4*SZ_1M-ESPARSER_INTERNAL_FIFO_SIZE;
  const u32 limit=free_space;
  assert(!esparser_input_space(&s,limit));
- assert(esparser_input_space(&s,(u64)UINT32_MAX+WMV3_MAX_PACKET_GROWTH)==-E2BIG);
+ assert(esparser_input_space(&s,(u64)UINT32_MAX+WMV3_NATIVE_PACKET_GROWTH)==-E2BIG);
  s.vififo_size=ESPARSER_INTERNAL_FIFO_SIZE;
  assert(esparser_input_space(&s,4096)==-E2BIG);
  s.vififo_size=4*SZ_1M;
  const struct {u32 format,size;} invalid[]={
   {4,limit+1},{4,UINT32_MAX},{4,UINT32_MAX-511},
-  {V4L2_PIX_FMT_VC1_ANNEX_L,limit-WMV3_MAX_PACKET_GROWTH+1},
-  {V4L2_PIX_FMT_VC1_ANNEX_L,UINT32_MAX-WMV3_MAX_PACKET_GROWTH+1},
+  {V4L2_PIX_FMT_VC1_ANNEX_L,limit-WMV3_NATIVE_PACKET_GROWTH+1},
+  {V4L2_PIX_FMT_VC1_ANNEX_L,UINT32_MAX-WMV3_NATIVE_PACKET_GROWTH+1},
   {V4L2_PIX_FMT_JPEG,limit-4096+1},
  };
  for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){

@@ -95,9 +95,38 @@ def synthetic_stream(tail=None):
     header[16:20] = (columns * 16).to_bytes(4, 'little')
     header[20:24] = (12).to_bytes(4, 'little')
     pictures = [intra, inter]
-    if tail == 'B':
+    if tail is not None and tail.startswith('B') and tail != 'BI':
         pictures.append('0000' + '000' + '01100' + '1' +
-                        norm2([1] * 9) + norm2([1] * 9) + '00' + '00' + '0' + '10' + '0')
+                        norm2([int(tail in ('B', 'B_coded'))] * 9) +
+                        norm2([int(tail == 'B')] * 9) + '00' + '00' + '0' + '10' + '0')
+        for macroblock in range(9):
+            if tail in ('B_interpolated', 'B_uncoded'):
+                symbol = 71 if tail == 'B_interpolated' else 34
+                pictures[-1] += NORMAL.encoded(NORMAL.TABLES.MV_CODES[0],
+                                                NORMAL.TABLES.MV_BITS[0], symbol)
+                pictures[-1] += '0' * 17 + '11'
+                if tail == 'B_uncoded':
+                    continue
+                pictures[-1] += NORMAL.encoded(NORMAL.TABLES.MV_CODES[0],
+                                                NORMAL.TABLES.MV_BITS[0], 71) + '0' * 17
+            elif tail == 'B_intra':
+                pictures[-1] += NORMAL.encoded(NORMAL.TABLES.MV_CODES[0],
+                                                NORMAL.TABLES.MV_BITS[0], 72) + '0'
+                pictures[-1] += NORMAL.encoded(NORMAL.TABLES.CBP_CODES[0],
+                                                NORMAL.TABLES.CBP_BITS[0], 0)
+                for block in range(6):
+                    pictures[-1] += pair_code(NORMAL.TABLES.DC[0][int(block >= 4)], 1) + '0'
+                continue
+            if tail in ('B_coded', 'B_interpolated'):
+                pictures[-1] += NORMAL.encoded(NORMAL.TABLES.CBP_CODES[0], NORMAL.TABLES.CBP_BITS[0], 48)
+                pictures[-1] += NORMAL.encoded(NORMAL.TABLES.TTMB_CODES[1], NORMAL.TABLES.TTMB_BITS[1], 3)
+                symbol = NORMAL.COEFF.TABLES.LAST[1]
+                ac = pair_code(NORMAL.COEFF.TABLES.AC_TABLES[1], symbol) + '0'
+                pictures[-1] += ac + ac
+                symbol = NORMAL.TRANSFORM.TT_TYPES[1].index(3)
+                pictures[-1] += NORMAL.encoded(NORMAL.TRANSFORM.TT_CODES[1],
+                                                NORMAL.TRANSFORM.TT_BITS[1], symbol)
+                pictures[-1] += '11' + ac
     elif tail == 'BI':
         pictures.append('0000' + '1111111' + '0000000' + '01100' + '10' + '10' + '0' +
                         intra[len(intra_prefix):])
@@ -188,7 +217,7 @@ class Wmv3NormalizeTests(unittest.TestCase):
             self.assertEqual(json.loads(result.stdout)['pictures'], 2)
 
     def test_b_and_bi_picture_macroblock_boundaries_and_reference_pixels(self):
-        for kind in ('B', 'BI'):
+        for kind in ('B', 'B_coded', 'B_interpolated', 'B_uncoded', 'B_intra', 'BI'):
             original = synthetic_stream(tail=kind)
             normalized, report = NORMAL.normalize(original)
             self.assertEqual(report['pictures'], 3)

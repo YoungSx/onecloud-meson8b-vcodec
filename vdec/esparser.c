@@ -420,7 +420,7 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 		ret = esparser_input_space(sess, SZ_1M);
 	} else {
 		u32 growth = sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L ?
-			     WMV3_MAX_PACKET_GROWTH : 0;
+			     WMV3_NATIVE_PACKET_GROWTH : 0;
 		u64 span = max_t(u64, (u64)payload_size + growth, 4096);
 
 		if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_JPEG)

@@ -47,6 +47,13 @@ static u32 vb2_plane_size(struct vb2_buffer *b,int p){assert(!p);return b->capac
 static void vb2_set_plane_payload(struct vb2_buffer *b,int p,u32 n){assert(!p);b->payload=n;}
 #include "vdec-input.h"
 #include "wmv3-header.h"
+#include "wmv3-native.h"
+/* Native entropy/transaction behavior is checked by the dedicated real-source test. */
+int wmv3_prepare_native_packet(u8 *data,u32 length,u32 capacity,u32 width,u32 height,
+			      struct wmv3_input *input)
+{
+	return wmv3_prepare_packet(data,length,capacity,width,height,input);
+}
 #include "vc1-header.h"
 static unsigned allocations;
 static bool fail_alloc;

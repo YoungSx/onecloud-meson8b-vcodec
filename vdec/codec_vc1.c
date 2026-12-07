@@ -15,6 +15,7 @@
 #include "vdec_helpers.h"
 #include "vdec-input.h"
 #include "wmv3-header.h"
+#include "wmv3-native.h"
 #include "vc1-header.h"
 
 /*
@@ -138,9 +139,9 @@ static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffe
 		u8 flags, type;
 		u32 prefix = wmv3_packet_prefix(&vc1->wmv3);
 
-		ret = wmv3_prepare_packet(data, amvdec_input_size(vb),
-					  amvdec_input_capacity(vb), sess->width, sess->height,
-					  &vc1->wmv3);
+		ret = wmv3_prepare_native_packet(data, amvdec_input_size(vb),
+						 amvdec_input_capacity(vb),
+						 sess->width, sess->height, &vc1->wmv3);
 		if (ret < 0)
 			return ret;
 		amvdec_input_set_size(vb, ret);
