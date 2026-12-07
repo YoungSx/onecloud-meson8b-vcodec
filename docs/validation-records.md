@@ -5495,3 +5495,30 @@ FIFO 后的容量，驱动在图像准备和 DMA 提交前将缓冲标记 ERROR 
 原 5.15.79-meson 的完整内核、外部/additive 模块、测试模块及 vermagic
 检查通过，补丁与 76 份驱动源码一致。decoder 模块 SHA-256 为
 `b098526cb7a076101f82558852305b34e1dc5e20af4f2575ad50046a24c56149`。
+
+## 12-07 解码导入 DMA-BUF 同步与格式切换主机修复
+
+提交 `4db8f81907b08f4524e36cd5b90ee86e55ab9173` 在 `amvdec_ge2d_capture`
+向导入的 DMA-BUF CAPTURE 缓冲提交 GE2D DMA 之前调用 `mem_ops->prepare`
+（在等待隐式 fence 与任何填充清零之后），并在转换返回后无论成败均成对
+调用 `mem_ops->finish`，补齐 vb2 对 `V4L2_MEMORY_DMABUF` 跳过的缓存维护。
+独立 JPEG 解码在 CPU 解包写入前等待导入 CAPTURE 缓冲 fence，要求 3 个平面，
+修复稀疏 `dbuf` 下 `dma_buf_begin_cpu_access` 失败时的索引越界/泄漏，并传播
+`dma_buf_end_cpu_access` 错误。`vdec_s_fmt` 在切换 OUTPUT 格式后同步更新
+`sess->pixfmt_cap`，避免 `JPEG`（`YUV420M`）与视频格式（`NV12M`）之间
+切换后沿用不兼容的 CAPTURE 像素格式与平面数。
+
+真实生产函数 ASan/UBSan 回归覆盖 GE2D 导入缓冲成功与失败路径上的
+`prepare`/`finish` 配对、JPEG 3 平面与 fence 超时/中断及稀疏 `dbuf` 清理、
+以及 OUTPUT 格式切换时的 CAPTURE 像素格式重协商。分别移除 `prepare`、
+`finish`、格式回写、JPEG fence 等待和稀疏 `dbuf` 索引修复后，对应回归
+均在运行时失败。
+
+本批主机与同提交独立源码包（全部散列校验、禁止父目录 Git 发现）各 248 项
+`make test`、C ASan/UBSan 和文档检查通过；69 文件运行包校验通过，FFmpeg
+标记为 `upstream`。原 5.15.79-meson 的完整内核、外部/additive 模块、测试
+模块、checkpatch（0 错误/0 警告）及 vermagic 检查通过，补丁与驱动源码一致。
+decoder 模块 SHA-256 为
+`872179d53421b169af31caa748d8fa4cd55f4cb87973db8480d9fd556acb421b`。
+全部工作在主机完成，未连接 WanOS 或进行实机 DMA/缓存/内容验收；本批修复
+未确定此前读取差异、文件系统损坏或红灯启动故障的根因。
