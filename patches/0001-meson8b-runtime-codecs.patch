@@ -3331,7 +3331,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_jpeg.c
-@@ -0,0 +1,591 @@
+@@ -0,0 +1,609 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Standalone JPEG picture decoder for Meson8b (S805) using VDEC_1 + PSCALE.
@@ -3857,26 +3857,33 @@
 +				return IRQ_HANDLED;
 +			}
 +			vb = &vbuf->vb2_buf;
-+			for (i = 0; i < 3; i++) {
++			if (vb->num_planes != 3) {
++				v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
++				amvdec_abort(sess);
++				return IRQ_HANDLED;
++			}
++			ret = amvdec_capture_wait(vb);
++			for (i = 0; !ret && i < 3; i++) {
 +				if (!vb->planes[i].dbuf)
 +					continue;
 +				ret = dma_buf_begin_cpu_access(vb->planes[i].dbuf,
 +							       DMA_BIDIRECTIONAL);
 +				if (ret)
 +					break;
-+				acquired++;
++				acquired = i + 1;
 +			}
-+			dst_y = vb2_plane_vaddr(vb, 0);
-+			dst_u = vb2_plane_vaddr(vb, 1);
-+			dst_v = vb2_plane_vaddr(vb, 2);
++			dst_y = !ret ? vb2_plane_vaddr(vb, 0) : NULL;
++			dst_u = !ret ? vb2_plane_vaddr(vb, 1) : NULL;
++			dst_v = !ret ? vb2_plane_vaddr(vb, 2) : NULL;
 +
 +			if (ret || !dst_y || !dst_u || !dst_v ||
 +			    luma > vb2_plane_size(vb, 0) ||
 +			    chroma > vb2_plane_size(vb, 1) ||
 +			    chroma > vb2_plane_size(vb, 2)) {
 +				while (acquired--)
-+					dma_buf_end_cpu_access(vb->planes[acquired].dbuf,
-+							       DMA_BIDIRECTIONAL);
++					if (vb->planes[acquired].dbuf)
++						dma_buf_end_cpu_access(vb->planes[acquired].dbuf,
++								       DMA_BIDIRECTIONAL);
 +				v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 +				amvdec_abort(sess);
 +				return IRQ_HANDLED;
@@ -3894,10 +3901,21 @@
 +							      src_v + row * hs, cs);
 +				}
 +			}
-+			for (i = 0; i < 3; i++)
-+				if (vb->planes[i].dbuf)
-+					dma_buf_end_cpu_access(vb->planes[i].dbuf,
-+							       DMA_BIDIRECTIONAL);
++			for (i = 0; i < 3; i++) {
++				int end_ret;
++
++				if (!vb->planes[i].dbuf)
++					continue;
++				end_ret = dma_buf_end_cpu_access(vb->planes[i].dbuf,
++								 DMA_BIDIRECTIONAL);
++				if (!ret)
++					ret = end_ret;
++			}
++			if (ret) {
++				v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
++				amvdec_abort(sess);
++				return IRQ_HANDLED;
++			}
 +			amvdec_dst_buf_done(sess, vbuf, V4L2_FIELD_NONE);
 +			jpeg->state = JPEG_STATE_WAIT_INFO;
 +		} else {
@@ -15412,7 +15430,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,822 @@
+@@ -0,0 +1,830 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -15662,7 +15680,7 @@
 +}
 +
 +/* Do not overwrite an imported CAPTURE buffer while another user holds it. */
-+static int amvdec_capture_wait(struct vb2_buffer *vb)
++int amvdec_capture_wait(struct vb2_buffer *vb)
 +{
 +	unsigned int i;
 +
@@ -15704,6 +15722,7 @@
 +	bool imported = vb->memory == V4L2_MEMORY_DMABUF;
 +	bool direct = imported ||
 +		      vb->vb2_queue->mem_ops == &vb2_dma_contig_memops;
++	const struct vb2_mem_ops *mem_ops = vb->vb2_queue ? vb->vb2_queue->mem_ops : NULL;
 +	struct meson_capture_size capture = meson_capture_resolve(&sess->capture,
 +							 geo->width, geo->height);
 +	struct meson_capture_size compose = meson_compose_resolve(&sess->capture,
@@ -15816,7 +15835,14 @@
 +			output.address[i] = stage->paddr + (i ? luma : 0);
 +		}
 +	}
++	/* vb2 skips imported-buffer cache maintenance; pair prepare and finish around DMA. */
++	if (imported && mem_ops && mem_ops->prepare)
++		for (i = 0; i < 2; i++)
++			mem_ops->prepare(vb->planes[i].mem_priv);
 +	ret = core->ge2d_api->convert(core->ge2d_dev, &input, &output, &crop);
++	if (imported && mem_ops && mem_ops->finish)
++		for (i = 0; i < 2; i++)
++			mem_ops->finish(vb->planes[i].mem_priv);
 +	if (ret)
 +		return ret;
 +	core->ge2d_frames++;
@@ -16811,7 +16837,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,1914 @@
+@@ -0,0 +1,1915 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -17916,6 +17942,7 @@
 +	format.fmt.pix_mp.height = orig_pixmp.height;
 +	vdec_try_fmt_common(sess, num_formats, &format);
 +
++	sess->pixfmt_cap = format.fmt.pix_mp.pixelformat;
 +	if (pixfmt_out != V4L2_PIX_FMT_JPEG) {
 +		sess->width = format.fmt.pix_mp.width;
 +		sess->height = format.fmt.pix_mp.height;
@@ -20452,7 +20479,7 @@
 +EXPORT_SYMBOL_GPL(amvdec_abort);
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_helpers.h
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,144 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -20559,6 +20586,7 @@
 + * userspace queues them. See struct amvdec_frame_pool.
 + */
 +bool amvdec_has_pool(const struct amvdec_session *sess);
++int amvdec_capture_wait(struct vb2_buffer *vb);
 +extern const struct vb2_mem_ops amvdec_capture_memops;
 +void amvdec_pool_init(struct amvdec_session *sess);
 +int amvdec_pool_prepare(struct amvdec_session *sess, u32 count);

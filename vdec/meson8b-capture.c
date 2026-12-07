@@ -247,7 +247,7 @@ finish:
 }
 
 /* Do not overwrite an imported CAPTURE buffer while another user holds it. */
-static int amvdec_capture_wait(struct vb2_buffer *vb)
+int amvdec_capture_wait(struct vb2_buffer *vb)
 {
 	unsigned int i;
 
@@ -289,6 +289,7 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 	bool imported = vb->memory == V4L2_MEMORY_DMABUF;
 	bool direct = imported ||
 		      vb->vb2_queue->mem_ops == &vb2_dma_contig_memops;
+	const struct vb2_mem_ops *mem_ops = vb->vb2_queue ? vb->vb2_queue->mem_ops : NULL;
 	struct meson_capture_size capture = meson_capture_resolve(&sess->capture,
 							 geo->width, geo->height);
 	struct meson_capture_size compose = meson_compose_resolve(&sess->capture,
@@ -401,7 +402,14 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 			output.address[i] = stage->paddr + (i ? luma : 0);
 		}
 	}
+	/* vb2 skips imported-buffer cache maintenance; pair prepare and finish around DMA. */
+	if (imported && mem_ops && mem_ops->prepare)
+		for (i = 0; i < 2; i++)
+			mem_ops->prepare(vb->planes[i].mem_priv);
 	ret = core->ge2d_api->convert(core->ge2d_dev, &input, &output, &crop);
+	if (imported && mem_ops && mem_ops->finish)
+		for (i = 0; i < 2; i++)
+			mem_ops->finish(vb->planes[i].mem_priv);
 	if (ret)
 		return ret;
 	core->ge2d_frames++;

@@ -92,7 +92,10 @@ struct v4l2_plane_pix_format {u32 reserved[1],sizeimage,bytesperline;};
 struct v4l2_pix_format_mplane {struct v4l2_plane_pix_format plane_fmt[3];u32 reserved[1],width,height,pixelformat,num_planes,field,colorspace,ycbcr_enc,quantization,xfer_func;};
 struct v4l2_format {u32 type;struct {struct v4l2_pix_format_mplane pix_mp;} fmt;};
 static u32 amvdec_get_output_size_wh(u32 width,u32 height){return width*height;}
-static int vdec_supports_pixfmt_cap(const struct amvdec_format *fmt,u32 id){return fmt->pixfmts_cap[0]==id;}
+static int vdec_supports_pixfmt_cap(const struct amvdec_format *fmt,u32 id){
+ for(u32 i=0;i<3&&fmt->pixfmts_cap[i];i++)if(fmt->pixfmts_cap[i]==id)return 1;
+ return 0;
+}
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 static const struct amvdec_format *find_format(const struct amvdec_format *f,u32 n,u32 id){for(u32 i=0;i<n;i++)if(f[i].pixfmt==id)return f+i;return NULL;}
 static u8 *vb2_plane_vaddr(struct vb2_buffer *b,int plane){assert(!plane);return b->data;}
@@ -211,6 +214,31 @@ int main(int argc,char **argv){
  assert(vdec_try_fmt(&f,NULL,&format)==-EINVAL&&vdec_g_fmt(&f,NULL,&format)==-EINVAL);
  assert(vdec_s_fmt(&f,NULL,&format)==-EINVAL&&!memcmp(&s,&saved,sizeof(s)));
  c.ge2d_dev=NULL;s=saved;s.width=128;s.height=96;
+ /* Switching OUTPUT formats re-negotiates incompatible CAPTURE pixel formats. */
+ struct amvdec_format mixed[]={
+  {V4L2_PIX_FMT_MPEG2,1920,1080,{V4L2_PIX_FMT_NV12M,V4L2_PIX_FMT_YUV420M,0}},
+  {V4L2_PIX_FMT_H264,1920,1080,{V4L2_PIX_FMT_NV12M,0}},
+  {V4L2_PIX_FMT_JPEG,4096,4096,{V4L2_PIX_FMT_YUV420M,0}},
+ };
+ p.formats=mixed;p.num_formats=3;
+ s.fmt_out=&mixed[1];s.pixfmt_cap=V4L2_PIX_FMT_NV12M;
+ format=(struct v4l2_format){.type=1};
+ format.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_JPEG;
+ format.fmt.pix_mp.width=640;format.fmt.pix_mp.height=480;
+ assert(!vdec_s_fmt(&f,NULL,&format));
+ assert(s.fmt_out==&mixed[2]&&s.pixfmt_cap==V4L2_PIX_FMT_YUV420M);
+ format=(struct v4l2_format){.type=1};
+ format.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_MPEG2;
+ format.fmt.pix_mp.width=320;format.fmt.pix_mp.height=240;
+ assert(!vdec_s_fmt(&f,NULL,&format));
+ assert(s.fmt_out==&mixed[0]&&s.pixfmt_cap==V4L2_PIX_FMT_YUV420M);
+ format=(struct v4l2_format){.type=1};
+ format.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_H264;
+ format.fmt.pix_mp.width=640;format.fmt.pix_mp.height=360;
+ assert(!vdec_s_fmt(&f,NULL,&format));
+ assert(s.fmt_out==&mixed[1]&&s.pixfmt_cap==V4L2_PIX_FMT_NV12M);
+ p.formats=formats;p.num_formats=5;
+ s=saved;s.width=128;s.height=96;
  u8 input[20000],original[10000],translated[20000];
  FILE *stream=fopen(argv[1],"rb");assert(stream);
  assert(fread(original,1,sizeof(original),stream)==8271&&feof(stream));fclose(stream);

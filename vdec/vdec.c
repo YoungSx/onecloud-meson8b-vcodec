@@ -1102,6 +1102,7 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	format.fmt.pix_mp.height = orig_pixmp.height;
 	vdec_try_fmt_common(sess, num_formats, &format);
 
+	sess->pixfmt_cap = format.fmt.pix_mp.pixelformat;
 	if (pixfmt_out != V4L2_PIX_FMT_JPEG) {
 		sess->width = format.fmt.pix_mp.width;
 		sess->height = format.fmt.pix_mp.height;

@@ -38,11 +38,28 @@ struct amvdec_shadow {dma_addr_t paddr;u32 luma,size,width,height,stride;void *v
 struct amvdec_session {struct meson_capture_geometry capture;struct core *core;struct format *fmt_out;struct {struct amvdec_shadow capture_stage;} pool;};
 struct dma_resv {long result;unsigned waits;bool write;};
 struct dma_buf {struct dma_resv *resv;};
-struct mem_ops {int unused;};static const struct mem_ops vb2_dma_contig_memops={1},cached_memops={2};
-struct vb2_queue {const struct mem_ops *mem_ops;};
-struct vb2_buffer {struct vb2_queue *vb2_queue;u32 index,num_planes,memory;struct {u32 data_offset,size;struct dma_buf *dbuf;void *vaddr;dma_addr_t dma;} planes[2];};
-static int gpu_calls,cpu_calls,begin_calls,end_calls,conversion_error,begin_error,end_error;
-static int begin_once_error,cpu_error;static unsigned cpu_access,vmaps,resv_waits,sync_calls;
+struct imported_plane {unsigned index,prepares,finishes;bool dirty_cpu,device_written,stale_cpu;};
+struct vb2_mem_ops {void (*prepare)(void *);void (*finish)(void *);};
+static unsigned import_prepares,import_finishes;
+static int cpu_calls,begin_calls,end_calls;
+static unsigned cpu_access;
+static void import_prepare(void *priv){
+ struct imported_plane *plane=priv;
+ assert(plane&&!cpu_access&&plane->prepares==plane->finishes);
+ plane->prepares++;plane->dirty_cpu=false;import_prepares++;
+}
+static void import_finish(void *priv){
+ struct imported_plane *plane=priv;
+ assert(plane&&!cpu_access&&plane->prepares==plane->finishes+1);
+ plane->finishes++;plane->stale_cpu=false;import_finishes++;
+}
+static const struct vb2_mem_ops vb2_dma_contig_memops={import_prepare,import_finish};
+static const struct vb2_mem_ops cached_memops={import_prepare,import_finish};
+struct vb2_queue {const struct vb2_mem_ops *mem_ops;};
+struct vb2_buffer {struct vb2_queue *vb2_queue;u32 index,num_planes,memory;struct {u32 data_offset,size;struct dma_buf *dbuf;void *vaddr;void *mem_priv;dma_addr_t dma;} planes[2];};
+static struct imported_plane imported_planes[2]={{.index=0},{.index=1}};
+static int gpu_calls,conversion_error,begin_error,end_error;
+static int begin_once_error,cpu_error;static unsigned vmaps,resv_waits,sync_calls;
 static void *begin_failure,*end_failure;
 static unsigned allocations,releases;static int allocation_error;static bool staged;static u32 output_luma=1024;
 static u32 expected_width=34,expected_height=16,expected_crop_left=2,expected_crop_top=4;
@@ -89,7 +106,13 @@ static int convert(void *d,const struct meson8b_ge2d_image *in,const struct meso
  if(staged){assert(out->address[0]==0x400000&&out->address[1]==0x400000+output_luma);
   if(!conversion_error)for(unsigned p=0;p<2;p++)for(unsigned row=0;row<(p?expected_height/2:expected_height);row++)
    memset(stage_address+(p?output_luma:0)+row*out->stride,0x37+p,expected_width);
- }else{assert(out->address[0]==0x200000&&out->address[1]==0x300000);}
+ }else{
+  assert(out->address[0]==0x200000&&out->address[1]==0x300000);
+  if(!conversion_error)for(unsigned p=0;p<2;p++){
+   if(imported_planes[p].prepares!=imported_planes[p].finishes)assert(!imported_planes[p].dirty_cpu);
+   imported_planes[p].device_written=true;imported_planes[p].stale_cpu=true;
+  }
+ }
  gpu_calls++;return conversion_error;
 }
 '''
@@ -103,14 +126,19 @@ int main(void){
  struct dma_resv resv[2]={{.result=1},{.result=1}};
  struct dma_buf dbuf[2]={{&resv[0]},{&resv[1]}};
  struct vb2_queue queue={&cached_memops};
- struct vb2_buffer b={.vb2_queue=&queue,.num_planes=2,.memory=V4L2_MEMORY_DMABUF,.planes={{.size=1024,.vaddr=y,.dma=0x200000},
- {.size=512,.vaddr=uv,.dma=0x300000}}};
+ struct vb2_buffer b={.vb2_queue=&queue,.num_planes=2,.memory=V4L2_MEMORY_DMABUF,.planes={{.size=1024,.vaddr=y,.mem_priv=&imported_planes[0],.dma=0x200000},
+ {.size=512,.vaddr=uv,.mem_priv=&imported_planes[1],.dma=0x300000}}};
  memset(y,0xa5,sizeof(y));memset(uv,0xa5,sizeof(uv));
+ imported_planes[0].dirty_cpu=imported_planes[1].dirty_cpu=true;
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&gpu_calls==1&&!cpu_calls&&c.ge2d_frames==1);
+ assert(import_prepares==2&&import_finishes==2&&!imported_planes[0].dirty_cpu&&!imported_planes[1].dirty_cpu);
+ assert(imported_planes[0].device_written&&imported_planes[1].device_written&&!imported_planes[0].stale_cpu&&!imported_planes[1].stale_cpu);
  assert(y[0]==0xa5&&y[33]==0xa5&&uv[33]==0xa5);
  conversion_error=-ETIMEDOUT;b.planes[0].dbuf=&dbuf[0];b.planes[1].dbuf=&dbuf[1];
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ETIMEDOUT&&gpu_calls==2&&!cpu_calls&&begin_calls==2&&end_calls==2&&resv_waits==2);
+ assert(import_prepares==4&&import_finishes==4);
  f.pixfmt=1;assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&gpu_calls==2&&cpu_calls==1&&resv_waits==4);
+ assert(import_prepares==4&&import_finishes==4);
  begin_error=-EIO;assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EIO&&cpu_calls==1);
  b.planes[1].dbuf=&dbuf[1];begin_failure=&dbuf[1];int ends=end_calls;
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EIO&&cpu_calls==1&&end_calls==ends+1);
@@ -213,8 +241,12 @@ int main(void){
  void *saved_y=b.planes[0].vaddr,*saved_uv=b.planes[1].vaddr;
  b.planes[0].vaddr=NULL;b.planes[1].vaddr=NULL;
  int old_begin=begin_calls,old_end=end_calls;unsigned old_vmaps=vmaps,old_waits=resv_waits;
+ unsigned old_prepares=import_prepares,old_finishes=import_finishes;
+ imported_planes[0].dirty_cpu=imported_planes[1].dirty_cpu=true;
  assert(!amvdec_meson8b_copy_capture(&s,&exact_g,&sh,&b));
  assert(begin_calls==old_begin&&end_calls==old_end&&vmaps==old_vmaps&&resv_waits==old_waits+2);
+ assert(import_prepares==old_prepares+2&&import_finishes==old_finishes+2);
+ assert(!imported_planes[0].dirty_cpu&&!imported_planes[1].dirty_cpu&&!imported_planes[0].stale_cpu&&!imported_planes[1].stale_cpu);
  b.planes[0].vaddr=saved_y;b.planes[1].vaddr=saved_uv;
  expected_width=34;expected_height=16;expected_crop_left=2;expected_crop_top=4;
  /* Imported fence timeouts and interrupts fail before any CPU or engine access. */
@@ -223,9 +255,11 @@ int main(void){
   expected_width=scaled?18:34;expected_height=scaled?8:16;
   resv[p].result=kind?-ERESTARTSYS:0;
   old_begin=begin_calls;old_end=end_calls;old_vmaps=vmaps;old_waits=resv_waits;
+  old_prepares=import_prepares;old_finishes=import_finishes;
   int old_gpu=gpu_calls;calls=cpu_calls;u64 converted=c.converted_frames,accelerated=c.ge2d_frames;
   assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==(kind?-ERESTARTSYS:-ETIMEDOUT));
   assert(resv_waits==old_waits+p+1&&begin_calls==old_begin&&end_calls==old_end&&vmaps==old_vmaps);
+  assert(import_prepares==old_prepares&&import_finishes==old_finishes);
   assert(gpu_calls==old_gpu&&cpu_calls==calls&&c.converted_frames==converted&&c.ge2d_frames==accelerated&&!cpu_access);
   resv[p].result=1;
  }
@@ -311,11 +345,13 @@ int main(void){
   staged=mode==0;
   for(unsigned error=0;error<ARRAY_SIZE(failures);error++){
    calls=cpu_calls;old_gpu=gpu_calls;
+   old_prepares=import_prepares;old_finishes=import_finishes;
    u64 before_converted=c.converted_frames,before_ge2d=c.ge2d_frames;
    u64 before_direct=c.ge2d_direct_frames,before_copy=c.capture_copy_ns;
    conversion_error=failures[error];
    assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==failures[error]);
    assert(cpu_calls==calls&&gpu_calls==old_gpu+1&&!cpu_access);
+   assert(import_prepares==old_prepares+(mode==2?2u:0u)&&import_finishes==old_finishes+(mode==2?2u:0u));
    assert(c.converted_frames==before_converted&&c.ge2d_frames==before_ge2d);
    assert(c.ge2d_direct_frames==before_direct&&c.capture_copy_ns==before_copy);
   }

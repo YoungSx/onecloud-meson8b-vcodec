@@ -7,6 +7,12 @@ changed.
 
 ## Unreleased
 
+- Pair imported DMA-BUF cache maintenance (`prepare` and `finish`) around
+  decoder GE2D writes, including error paths.
+- Wait on imported DMA-BUF fences in the standalone JPEG decoder, verify three
+  CAPTURE planes, and clean up sparse `dbuf` CPU access on failure.
+- Update the negotiated decoder CAPTURE pixel format when changing OUTPUT
+  format makes the previous CAPTURE format incompatible.
 - Reject decoder inputs that cannot fit the usable VIFIFO before DMA instead
   of retrying forever, with wide size arithmetic for framing and JPEG tails.
 - Read decoder-command codec callbacks under the session lock so a format

@@ -523,26 +523,33 @@ static irqreturn_t codec_jpeg_threaded_isr(struct amvdec_session *sess)
 				return IRQ_HANDLED;
 			}
 			vb = &vbuf->vb2_buf;
-			for (i = 0; i < 3; i++) {
+			if (vb->num_planes != 3) {
+				v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
+				amvdec_abort(sess);
+				return IRQ_HANDLED;
+			}
+			ret = amvdec_capture_wait(vb);
+			for (i = 0; !ret && i < 3; i++) {
 				if (!vb->planes[i].dbuf)
 					continue;
 				ret = dma_buf_begin_cpu_access(vb->planes[i].dbuf,
 							       DMA_BIDIRECTIONAL);
 				if (ret)
 					break;
-				acquired++;
+				acquired = i + 1;
 			}
-			dst_y = vb2_plane_vaddr(vb, 0);
-			dst_u = vb2_plane_vaddr(vb, 1);
-			dst_v = vb2_plane_vaddr(vb, 2);
+			dst_y = !ret ? vb2_plane_vaddr(vb, 0) : NULL;
+			dst_u = !ret ? vb2_plane_vaddr(vb, 1) : NULL;
+			dst_v = !ret ? vb2_plane_vaddr(vb, 2) : NULL;
 
 			if (ret || !dst_y || !dst_u || !dst_v ||
 			    luma > vb2_plane_size(vb, 0) ||
 			    chroma > vb2_plane_size(vb, 1) ||
 			    chroma > vb2_plane_size(vb, 2)) {
 				while (acquired--)
-					dma_buf_end_cpu_access(vb->planes[acquired].dbuf,
-							       DMA_BIDIRECTIONAL);
+					if (vb->planes[acquired].dbuf)
+						dma_buf_end_cpu_access(vb->planes[acquired].dbuf,
+								       DMA_BIDIRECTIONAL);
 				v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 				amvdec_abort(sess);
 				return IRQ_HANDLED;
@@ -560,10 +567,21 @@ static irqreturn_t codec_jpeg_threaded_isr(struct amvdec_session *sess)
 							      src_v + row * hs, cs);
 				}
 			}
-			for (i = 0; i < 3; i++)
-				if (vb->planes[i].dbuf)
-					dma_buf_end_cpu_access(vb->planes[i].dbuf,
-							       DMA_BIDIRECTIONAL);
+			for (i = 0; i < 3; i++) {
+				int end_ret;
+
+				if (!vb->planes[i].dbuf)
+					continue;
+				end_ret = dma_buf_end_cpu_access(vb->planes[i].dbuf,
+								 DMA_BIDIRECTIONAL);
+				if (!ret)
+					ret = end_ret;
+			}
+			if (ret) {
+				v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
+				amvdec_abort(sess);
+				return IRQ_HANDLED;
+			}
 			amvdec_dst_buf_done(sess, vbuf, V4L2_FIELD_NONE);
 			jpeg->state = JPEG_STATE_WAIT_INFO;
 		} else {
