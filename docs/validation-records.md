@@ -5627,6 +5627,8 @@ reset 显式放弃旧所有权，缺少策略的 MVC drop 通知拒绝。
 重复的编码输入映射测试，并使测试发现检查拒绝重复测试方法。
 
 本批 291 项 make test、C ASan/UBSan、shellcheck 和文档检查通过。
+make test 与 ARM FFmpeg 工具构建共享固定上游归档下载入口，下载后先
+检查 SHA-256 再原子落盘；冷环境不依赖本机预先准备的 FFmpeg 源码。
 驱动、固件及 ARM 模块沿用 efab7f7 的构建身份，未发生驱动变更。
 主机转换和协议重放不等于驱动透明接入或实机内容验收；WanOS 未连接、
 未发版、未部署。新增入口见 [WMV3 主机转换](codec-parity.md#wmv3-主机早期语法转换)。

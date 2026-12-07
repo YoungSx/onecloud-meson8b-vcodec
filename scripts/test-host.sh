@@ -10,6 +10,7 @@ for tool in ffmpeg ffprobe; do
 done
 mkdir -p build/host-tests
 python3 scripts/extract-firmware.py --fetch
+bash scripts/fetch-ffmpeg-source.sh
 python3 -m unittest discover -s tests -v
 python3 -I scripts/m4v-frame-compare.py --self-test
 shellcheck scripts/*.sh

@@ -5,10 +5,7 @@ root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 cache="$root/sources/ffmpeg"
 mkdir -p "$cache"
 archive="$cache/ffmpeg-7.0.2.tar.xz"
-if [[ ! -f "$archive" ]]; then
-    curl -fsSL --max-time 120 https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz -o "$archive"
-fi
-printf '%s  %s\n' 8646515b638a3ad303e23af6a3587734447cb8fc0a0c064ecdb8e95c4fd8b389 "$archive" | sha256sum -c -
+bash "$root/scripts/fetch-ffmpeg-source.sh" "$cache"
 variant=upstream
 case ${1:-} in
     '') ;;
