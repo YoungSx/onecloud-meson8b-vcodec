@@ -5550,3 +5550,46 @@ DMA-BUF fence 超时或 CPU 访问错误）时发生二次记账、扣除虚拟 
 `e29031e7ecf6abab44fdf065673cb2e001704cdd27f837a3a7a727fc450115fc` 与
 `56131a225dc35928b3de7246f2fa6e9b4f870c3dcf11b8a3b453bd72d8d3efa4`。
 全部工作在主机完成，未连接 WanOS 或进行实机编解码/内存验收。
+
+## 12-07 主机故障回滚与协议检查
+
+驱动提交 `efab7f7` 统一 CAPTURE 的平面数、零偏移和容量检查，保留
+SOURCE_CHANGE 时旧缓冲承载 LAST 的流程。H.264 扩展 SAR 任一项为零时
+保留最近有效比例。JPEG 编码的无效完成结果执行硬件停机，JPEG 排空仍有
+未消费输入时返回错误。解码启动失败释放 canvas 并清空 VIFIFO 指针。
+ESPARSER reset 错误传回启动流程，已启动的 decoder 和时钟回滚。HEVC
+时钟、电源和隔离设置失败释放此前资源，GE2D probe 失败先断言 reset
+再关闭时钟。
+
+真实函数 ASan/UBSan 回归覆盖上述失败点、正常输入、尺寸切换和恢复路径。
+恢复零值 SAR、缺少偏移检查、JPEG 错误停机/排空、canvas 清理、parser
+启动错误或 GE2D reset 回滚中的旧逻辑时，对应回归在运行时失败。
+原 5.15.79-meson 完整内核、外部/additive 模块、测试模块和 vermagic
+检查通过，76 份驱动源码及 additive 补丁一致。decoder、encoder 和 GE2D
+模块 SHA-256 分别为
+`546fd528493fa4d58c4a46865676dae9f89d3795b23ffaa3dcdccc3a04309d8b`、
+`9d96eead21193874b2e456c80db08630032e188a211f5b22a61006535f369c2f`、
+`efc1bd0a0b5cf0236ca40b8b88c83a319846e017e810e0d416a8c7dde073e986`。
+
+协议工具提交 `e948266` 读取完整 AVS JiZhun 序列头，核对尺寸、采样、
+帧率和 marker，检查相邻 start code 截断，保留 AU 原始字节范围。
+两条原始 JiZhun 参考分别得到 5 与 7 个图像。RV30 工具增加图像类型、
+PTS 和首宏块范围/递增检查，109 个包、174 个 slice 的原始 FATE 样片通过。
+LMEM 基准尺寸不能超过 8-bit 分量可表达的范围。MVC 预算工具复现固定
+厂商分配公式，1920×1088 双视图 Level 4.1/四参考，加固件工作区与
+4 MiB VIFIFO 为 69,085,184 字节。320×240/五个额外 CAPTURE 缓冲通过
+64 MiB 预算检查，实际布局与内容仍需接入验收。
+
+WMV3 检查工具区分 FINTERPFLAG 与 RES_RTM_FLAG，固定微码读取与四种
+组合通过回归。归档原始 Annex L 的四条输入共 1,960 个图像包通过完整
+分包/字段检查。完整早期语法转换仍需 TTBLK 熵边界、SKIPMB/MVTYPE
+bitplane、运动预测和系数解析，现有 trace 驱动改写保留为研究材料。
+DivX 时间戳转换拒绝空输入、无效时基、零/重复/递减的客户端时间戳。
+
+恢复工具提交 `730651b` 校验并落盘临时固件、备份与回滚日志，原子
+替换目标。拷贝中断和校验失败时原文件保持完整，重试回滚通过主机测试。
+本批 267 项 `make test`、C ASan/UBSan、shellcheck 和文档检查通过。
+同一提交的隔离源码包在完整散列校验、禁止父目录 Git 发现的条件下，
+267 项 `make test`、C ASan/UBSan、shellcheck 和文档检查均通过。
+全部操作在主机完成，真实 DMA/缓存、编解码内容和设备恢复继续等待
+可恢复的硬件入口。

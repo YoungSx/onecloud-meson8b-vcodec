@@ -258,6 +258,13 @@ PSNR、CPU 与延迟。
 ./res-switch-test /dev/video0 input.rcv VC1L 320 240
 ```
 
+在主机检查 Annex L 的声明图像数、序列字段及每包长度、时间戳和哈希。
+`interpolation` 与 `res_rtm_flag` 单独报告，`early_syntax` 表示早期语法分支。
+
+```sh
+python3 scripts/wmv3-inspect.py input.rcv
+```
+
 容量、尺寸或非 simple/main 输入失败，不截断图片。官方 FFmpeg 没有
 WMV3/Annex L 的 M2M 映射，不使用 WVC1 包装器冒充它。H.263入口接收原始
 baseline或已实现的PLUS/custom I/P单AU，驱动有界转换为h263_mc中间流并

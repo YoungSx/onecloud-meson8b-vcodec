@@ -208,6 +208,9 @@ CROP报告源裁剪，COMPOSE报告从原点开始的已裁剪CAPTURE区域，�
 MPEG-4/VC-1按厂商PIC_RATIO解码各自有效码表和扩展比例，未知/零分母回退
 1:1；H.263保留baseline 12:11、PLUS自定义比例和UFEP继承，失败转换不更新。
 H.264复用原码表并验证原映射行为。内部保存SAR x/y，CROPCAP按规范返回y/x。
+扩展 SAR 任一项为零时保留最近有效比例，CAPTURE 准备统一检查平面数、
+零偏移和已协商几何所需的各平面容量。SOURCE_CHANGE 排空阶段允许旧容量
+缓冲承载 LAST，新的 CAPTURE STREAMON 仍检查实际容量。
 官方FFmpeg 7.0.2的直接复制方向错误已通过真实函数复现，并独立放入既有
 可选bug修复流程；见[FFmpeg边界](ffmpeg-compatibility.md#bug-修复--bug-fixes)。
 这些检查没有硬件像素、尾帧或显示验收，不证明旧格式完整性问题已修复。
@@ -257,6 +260,8 @@ stateful 接口，正式枚举和原版 FFmpeg M2M 映射仍待接入。
 提交，B3 和 B6 开始 I 或 P/B 图像，B2 用户数据和 B5 扩展保留原始字节，
 B1 序列结束码可随末幅发送。工作机工具按这些起始码报告字节范围和散列，
 供驱动接入时核对输入和 PTS。AEC slice 的补前缀需要硬件输入证据。
+序列检查读取尺寸、progressive 标志、采样格式、帧率和低延迟字段，拒绝
+截断头部、零尺寸、错误 marker 和超出当前 8-bit 4:2:0 契约的输入。
 
 ```sh
 python3 scripts/avs-au.py input.avs --json
@@ -282,7 +287,8 @@ OEM V2.5.1 路径直接提交 FFmpeg 解复用后的切片表与图像字节，�
 声明的尺寸。流内切换和 S805 的 LMEM 表接入仍待验证。
 `scripts/rm-rpr-scan.py` 检查每个 slice 的偏移、RPR 前缀保留位和索引，
 并拒绝同一编码图像内选中不同尺寸；保留首 slice 统计并另报全部 slice
-统计。该检查仅覆盖切片表和尺寸选择，完整熵解码仍使用独立软件参考。
+统计。完整 slice 前缀还核对图像类型、时间戳、首宏块范围和单调起点，
+LMEM 尺寸字检查基准尺寸是否能放入其 8-bit 分量。完整熵解码使用独立软件参考。
 [分包与微码对照](validation-records.md#realvideo-rm-分包往返与微码对照) ·
 [备用尺寸复验](validation-records.md#rv30-备用尺寸选择)
 
@@ -305,6 +311,13 @@ JMVC 的两路各 9 幅比较，并核对视图标识和 POC 配对。
 参考工作区和 640 KiB 固件工作区合计 61.88 MiB。加本项目的 4 MiB
 VIFIFO 已达 65.88 MiB，尚未计 CAPTURE 或其他业务。该计算约束直接
 移植的资源预算。320×240 双视图样片可作为后续独立验收输入。
+主机预算入口按相同固定公式计入两视图图像/参考区、固件工作区、4 MiB
+VIFIFO 和指定数量的额外 CAPTURE 缓冲。
+
+```sh
+python3 scripts/mvc-budget.py 320 240 --references 4 --level 41 --capture-buffers 5
+```
+
 [固定厂商实现](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/vh264mvc.c#L485)
 
 11-28 一手源码与 UAPI/工具链再核对补充确认：`linux-5.15.79` `videodev2.h` 仍无 `AVS`/`RV30`/`RV40`/`DIV3` 压缩格式（已含 `V4L2_PIX_FMT_XVID` 与 `V4L2_PIX_FMT_H264_MVC`），官方 FFmpeg 7.0.2 亦无 `wmv3`/`avs`/`rv*`/`div3`/`h264_mvc`/`jpeg` M2M 解码器映射；`vreal.c` 依赖 `rmparser` 与 RV8 `LMEM_DMA`，`vh264mvc.c` 依赖 CCPU `CPC_P=0xc00` 与双视图 DPB。当前仅 [#30](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/30) 独立 JPEG 解码已完成移植并补全 `SOF2` 拒绝、`STREAMOFF` 重开、1295 字微码核对与 `JPEG->H264` 验收，其余 P3 路径继续保持研究/开放状态，不开放虚假能力枚举。

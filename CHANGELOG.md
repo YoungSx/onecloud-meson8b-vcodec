@@ -7,6 +7,17 @@ changed.
 
 ## Unreleased
 
+- Check decoder CAPTURE plane counts, offsets and capacities before queueing,
+  and retain the previous valid aspect ratio for malformed extended H.264 SAR.
+- Stop JPEG encoding after invalid completed output and reject an incomplete
+  JPEG drain. Release decoder canvases on failed startup.
+- Propagate ESPARSER reset and HEVC clock/power setup errors with resource rollback.
+- Assert GE2D reset after failed self-test or registration before releasing its clock.
+- Verify and atomically replace staged firmware after synchronizing backups
+  and rollback journals to storage.
+- Inspect WMV3 Annex L sequence syntax, AVS sequence fields and complete RV30
+  slice headers. Add a reproducible two-view MVC memory budget calculator.
+- Reject DivX timestamp conversion that produces invalid or repeated client timestamps.
 - Check CPB headroom before copying H.264 output in the encoder, account
   each encoded frame only once after capture publication succeeds, and
   immediately unmap rejected `is_iomem` DMA-BUF input mappings.
