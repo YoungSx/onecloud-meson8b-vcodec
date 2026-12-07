@@ -66,7 +66,7 @@ int main(void){
                             '-o', str(root / 'test'), '-lm'], check=True)
             subprocess.run([str(root / 'test')], check=True)
 
-    def test_stop_streaming_clears_capture_scaling_only_on_full_stop(self):
+    def test_resolution_change_stop_preserves_capture_geometry(self):
         source = (ROOT / 'vdec/vdec.c').read_text()
         start = source.index('static void vdec_stop_streaming_locked(')
         end = source.index('\nstatic void vdec_stop_streaming(', start)
