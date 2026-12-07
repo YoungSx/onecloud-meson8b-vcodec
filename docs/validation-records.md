@@ -5522,3 +5522,31 @@ decoder 模块 SHA-256 为
 `872179d53421b169af31caa748d8fa4cd55f4cb87973db8480d9fd556acb421b`。
 全部工作在主机完成，未连接 WanOS 或进行实机 DMA/缓存/内容验收；本批修复
 未确定此前读取差异、文件系统损坏或红灯启动故障的根因。
+
+## 12-07 编码输出发布事务与 DMA-BUF / 固件声明主机修复
+
+提交 `c60a2c514dc635fc372123c18293255273c97a48` 在 `venc_encode_frame` 中将
+CPB 速率上限检查置于写入 CAPTURE 之前，并将 `venc_account_picture` 的成功
+记账推迟至 `venc_capture_write` 成功之后执行，避免在输出发布失败（如导入
+DMA-BUF fence 超时或 CPU 访问错误）时发生二次记账、扣除虚拟 CPB 预算及污染
+码率控制、统计和参考帧状态；同时保持 CPB 超限帧在写入 `dst` 前即返回
+`-EOVERFLOW`。`venc_in_vaddr` 提取共享 `venc_in_vunmap` 辅助函数并在
+`dma_buf_vmap` 返回 `is_iomem` 映射时立即解除映射并清理状态，不再保留至
+`venc_in_unmap`。`vdec_platform` 补全 `MODULE_FIRMWARE("meson/vdec/meson8b_jpeg.bin")`，
+使每项 Meson8b 格式条目的 `firmware_path` 均有对应模块声明（`modinfo` 验证
+通过）。
+
+新增主机 ASan/UBSan 生产函数回归与固件声明检查覆盖：`venc_encode_frame` 与真实
+`venc_account_picture` 联调下的发布失败、CPB 超限拒绝与正常记账晋升，
+`venc_in_vaddr` 对 `is_iomem` 映射的即时清理及 `venc_in_unmap` 防重复解除，
+以及 Meson8b 解码器固件声明完整性。分别回退 `venc/venc.c`、`venc/input.c` 与
+`vdec/vdec_platform.c` 修改时，对应测试均在运行时失败。
+
+本批主机与同提交独立源码包（全部散列校验、禁止父目录 Git 发现）各 251 项
+`make test`、C ASan/UBSan、shellcheck 和文档检查通过；69 文件运行包校验
+通过。原 5.15.79-meson 完整内核、外部/additive 模块、测试模块、
+`checkpatch.pl`（0 错误/0 警告）及 vermagic 检查通过，补丁与驱动源码一致；
+`vdec/meson-vdec.ko` 与 `venc/meson-venc.ko` SHA-256 分别为
+`e29031e7ecf6abab44fdf065673cb2e001704cdd27f837a3a7a727fc450115fc` 与
+`56131a225dc35928b3de7246f2fa6e9b4f870c3dcf11b8a3b453bd72d8d3efa4`。
+全部工作在主机完成，未连接 WanOS 或进行实机编解码/内存验收。
