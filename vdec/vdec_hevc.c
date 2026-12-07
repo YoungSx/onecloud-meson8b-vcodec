@@ -181,7 +181,9 @@ static int vdec_hevc_start(struct amvdec_session *sess)
 
 	if (core->platform->revision == VDEC_REVISION_G12A ||
 	    core->platform->revision == VDEC_REVISION_SM1) {
-		clk_set_rate(core->vdec_hevcf_clk, 666666666);
+		ret = clk_set_rate(core->vdec_hevcf_clk, 666666666);
+		if (ret)
+			return ret;
 		ret = clk_prepare_enable(core->vdec_hevcf_clk);
 		if (ret)
 			return ret;
@@ -203,21 +205,21 @@ static int vdec_hevc_start(struct amvdec_session *sess)
 		ret = clk_set_rate(core->vdec_hevc_clk, 666666666);
 	}
 	if (ret)
-		return ret;
+		goto disable_hevcf;
 	ret = clk_prepare_enable(core->vdec_hevc_clk);
-	if (ret) {
-		if (core->platform->revision == VDEC_REVISION_G12A ||
-		    core->platform->revision == VDEC_REVISION_SM1)
-			clk_disable_unprepare(core->vdec_hevcf_clk);
-		return ret;
-	}
+	if (ret)
+		goto disable_hevcf;
 
 	if (core->platform->revision == VDEC_REVISION_SM1)
-		regmap_update_bits(core->regmap_ao, AO_RTI_GEN_PWR_SLEEP0 - core->platform->ao_sysctrl_offset,
+		ret = regmap_update_bits(core->regmap_ao, AO_RTI_GEN_PWR_SLEEP0 - core->platform->ao_sysctrl_offset,
 				   GEN_PWR_VDEC_HEVC_SM1, 0);
 	else
-		regmap_update_bits(core->regmap_ao, AO_RTI_GEN_PWR_SLEEP0 - core->platform->ao_sysctrl_offset,
+		ret = regmap_update_bits(core->regmap_ao, AO_RTI_GEN_PWR_SLEEP0 - core->platform->ao_sysctrl_offset,
 				   GEN_PWR_VDEC_HEVC, 0);
+	if (ret) {
+		clk_disable_unprepare(core->vdec_hevc_clk);
+		goto disable_hevcf;
+	}
 	usleep_range(10, 20);
 
 	/* Reset VDEC_HEVC*/
@@ -231,11 +233,13 @@ static int vdec_hevc_start(struct amvdec_session *sess)
 
 	/* Remove VDEC_HEVC Isolation */
 	if (core->platform->revision == VDEC_REVISION_SM1)
-		regmap_update_bits(core->regmap_ao, AO_RTI_GEN_PWR_ISO0 - core->platform->ao_sysctrl_offset,
+		ret = regmap_update_bits(core->regmap_ao, AO_RTI_GEN_PWR_ISO0 - core->platform->ao_sysctrl_offset,
 				   GEN_PWR_VDEC_HEVC_SM1, 0);
 	else
-		regmap_update_bits(core->regmap_ao, AO_RTI_GEN_PWR_ISO0 - core->platform->ao_sysctrl_offset,
+		ret = regmap_update_bits(core->regmap_ao, AO_RTI_GEN_PWR_ISO0 - core->platform->ao_sysctrl_offset,
 				   0xc00, 0);
+	if (ret)
+		goto stop;
 
 	amvdec_write_dos(core, DOS_SW_RESET3, 0xffffffff);
 	amvdec_write_dos(core, DOS_SW_RESET3, 0x00000000);
@@ -262,6 +266,12 @@ static int vdec_hevc_start(struct amvdec_session *sess)
 
 stop:
 	vdec_hevc_stop(sess);
+	return ret;
+
+disable_hevcf:
+	if (core->platform->revision == VDEC_REVISION_G12A ||
+	    core->platform->revision == VDEC_REVISION_SM1)
+		clk_disable_unprepare(core->vdec_hevcf_clk);
 	return ret;
 }
 

@@ -8,6 +8,50 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class JpegCaptureTests(unittest.TestCase):
+    def test_drain_rejects_unconsumed_input(self):
+        source = (ROOT / 'vdec/codec_jpeg.c').read_text()
+        body = source[source.index('static void codec_jpeg_drain_work(struct work_struct *work)\n{'):
+                      source.index('static void codec_jpeg_drain(struct amvdec_session *sess)')]
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+typedef uint32_t u32;typedef uint64_t u64;
+struct work_struct {int unused;};
+struct amvdec_session {void *core;int esparser_queued_bufs;u64 last_irq_jiffies;bool irq_active;};
+struct codec_jpeg {struct amvdec_session *sess;bool draining;int state;u64 drain_jiffies;};
+static struct codec_jpeg state;
+#define container_of(p,t,m) (&state)
+#define READ_ONCE(v) (v)
+#define max_t(t,a,b) ((t)(a)>(t)(b)?(t)(a):(t)(b))
+#define JPEG_STATE_DECODING 1
+#define dev_warn(...) ((void)0)
+static u64 now;
+#define time_is_after_jiffies64(t) ((t)>now)
+#define msecs_to_jiffies(ms) (ms)
+static int aborted,flushed;
+static int atomic_read(int *p){return *p;}
+static void msleep(int ms){now+=ms;}
+static void amvdec_abort(struct amvdec_session *s){(void)s;aborted++;}
+static void amvdec_flush_capture_buffers(struct amvdec_session *s){(void)s;flushed++;}
+''' + body + r'''
+int main(void){
+ struct amvdec_session s={.esparser_queued_bufs=1};struct work_struct work={0};
+ state.sess=&s;state.draining=true;now=200;
+ codec_jpeg_drain_work(&work);assert(aborted==1&&!flushed&&!state.draining);
+ s.esparser_queued_bufs=0;state.draining=true;
+ codec_jpeg_drain_work(&work);assert(aborted==1&&flushed==1&&!state.draining);
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / 'test.c').write_text(code)
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                            '-O1', '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                            str(path / 'test.c'), '-o', str(path / 'test')], check=True)
+            subprocess.run([str(path / 'test')], check=True)
+
     def test_imported_dmabuf_wait_sparse_cleanup_and_plane_bounds(self):
         capture_source = (ROOT / "vdec/meson8b-capture.c").read_text()
         wait_fn = capture_source[

@@ -52,16 +52,24 @@ int main(void){u8 data[80];struct vb2_buffer b={.data=data,.payload=13+4,.capaci
 #include <errno.h>
 #include <stddef.h>
 typedef uint32_t u32;
+typedef uint64_t u64;
 #define V4L2_TYPE_IS_OUTPUT(t) ((t)==1)
 #define V4L2_TYPE_IS_CAPTURE(t) ((t)==2)
 #define V4L2_FIELD_NONE 0
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
-struct vb2_buffer {void *vb2_queue;u32 type,num_planes;struct {u32 data_offset,length,bytesused;}planes[2];};
+struct vb2_buffer {void *vb2_queue;u32 type,num_planes;struct {u32 data_offset,length,bytesused;}planes[3];};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 field;};
 #define AMVDEC_TS_UNSPECIFIED 0
+#define V4L2_PIX_FMT_YUV420M 3
+#define V4L2_PIX_FMT_JPEG 4
+#define STATUS_NEEDS_RESUME 3
+#define swap(a,b) do{u32 tmp=(a);(a)=(b);(b)=tmp;}while(0)
+#include "capture-geometry.h"
 struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;bool eos;unsigned timestamp_kind;};
-struct core {void *ge2d_dev;};struct amvdec_session {struct core *core;};
-static struct core core;static struct amvdec_session sess={&core};
+struct core {void *ge2d_dev;};struct format {u32 pixfmt;};
+struct amvdec_session {struct core *core;struct format *fmt_out;struct meson_capture_geometry capture;u32 width,height,rotation,pixfmt_cap,status;};
+static struct core core;static struct format fmt;static struct amvdec_session sess={.core=&core,.fmt_out=&fmt,.width=64,.height=32};
+static u32 amvdec_get_output_size_wh(u32 w,u32 h){return ((w+31)&~31u)*((h+31)&~31u);}
 static struct amvdec_session *vb2_get_drv_priv(void *q){(void)q;return &sess;}
 static struct vb2_v4l2_buffer *to_vb2_v4l2_buffer(struct vb2_buffer *b){return (void *)b;}
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,int p){return b->planes[p].bytesused;}
@@ -74,7 +82,30 @@ int main(void){struct amvdec_vb2_buffer b={.vb.vb2_buf={.type=1,.num_planes=1,.p
  b.vb.vb2_buf.planes[0].bytesused=8193;assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL);
  b.vb.vb2_buf.planes[0].bytesused=35;b.vb.vb2_buf.num_planes=2;assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL);
  b.vb.vb2_buf.type=2;core.ge2d_dev=&core;assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL);
- b.vb.vb2_buf.planes[0].data_offset=0;assert(!vdec_vb2_buf_prepare(&b.vb.vb2_buf));
+ core.ge2d_dev=0;assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL);
+ b.vb.vb2_buf.planes[0].data_offset=0;
+ b.vb.vb2_buf.planes[0].length=2048;b.vb.vb2_buf.planes[1].length=1024;
+ assert(!vdec_vb2_buf_prepare(&b.vb.vb2_buf));
+ b.vb.vb2_buf.planes[1].data_offset=1;
+ assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL);
+ b.vb.vb2_buf.planes[1].data_offset=0;
+ b.vb.vb2_buf.planes[1].length=1023;b.eos=true;
+ assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL&&b.eos);
+ b.vb.vb2_buf.planes[1].length=1024;
+ b.vb.vb2_buf.num_planes=1;assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL);
+ b.vb.vb2_buf.num_planes=3;sess.pixfmt_cap=V4L2_PIX_FMT_YUV420M;
+ b.vb.vb2_buf.planes[1].length=b.vb.vb2_buf.planes[2].length=512;
+ assert(!vdec_vb2_buf_prepare(&b.vb.vb2_buf));
+ b.vb.vb2_buf.planes[2].length=511;assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL);
+ b.vb.vb2_buf.planes[2].length=512;
+ meson_capture_configure(&sess.capture,64,32,32,16,true);
+ b.vb.vb2_buf.planes[0].length=1024;b.vb.vb2_buf.planes[1].length=b.vb.vb2_buf.planes[2].length=256;
+ assert(!vdec_vb2_buf_prepare(&b.vb.vb2_buf));
+ b.vb.vb2_buf.planes[0].length=1023;assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL);
+ sess.status=STATUS_NEEDS_RESUME;
+ assert(!vdec_vb2_buf_prepare(&b.vb.vb2_buf));
+ b.vb.vb2_buf.planes[1].data_offset=1;
+ assert(vdec_vb2_buf_prepare(&b.vb.vb2_buf)==-EINVAL);
  return 0;}
 '''
         self.run_c(code)

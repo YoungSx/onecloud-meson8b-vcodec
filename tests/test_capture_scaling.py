@@ -186,10 +186,11 @@ struct amvdec_session {struct amvdec_core *core;const struct amvdec_format *fmt_
  u32 width,height;
  u32 reference_width,reference_height,crop_left,crop_top,dpb_size,sequence_cap,sequence_out,session_generation;
  struct {u32 numerator,denominator;} pixelaspect;struct meson_capture_geometry capture;
- int esparser_queued_bufs,ctrl_min_buf_capture,esparser_queue_work;bool stop_requested;};
+ int esparser_queued_bufs,ctrl_min_buf_capture,esparser_queue_work;bool stop_requested;u32 canvas_num;};
 static struct amvdec_session *vb2_get_drv_priv(struct vb2_queue *q){(void)q;extern struct amvdec_session session;return &session;}
 static bool fail_vififo, capture_fits;
 static unsigned src_ready, dst_ready, returned, resumes;
+static int power_error;
 static struct vb2_v4l2_buffer buf;
 static void *dma_alloc_coherent(void *d,u32 sz,dma_addr_t *p,int g){(void)d;(void)sz;(void)g;static char v; if(fail_vififo)return NULL;*p=0x100000;return &v;}
 static void dma_free_coherent(void *d,u32 sz,void *v,dma_addr_t p){(void)d;(void)sz;(void)v;(void)p;}
@@ -198,8 +199,9 @@ static void atomic_set(int *p,int v){*p=v;}
 static void v4l2_ctrl_s_ctrl(int c,int v){(void)c;extern struct amvdec_session session;session.ctrl_min_buf_capture=v;}
 static void disable_irq(int irq){(void)irq;}
 static void enable_irq(int irq){(void)irq;}
-static int vdec_poweron(struct amvdec_session *s){(void)s;return 0;}
+static int vdec_poweron(struct amvdec_session *s){if(power_error)s->canvas_num=4;return power_error;}
 static void vdec_poweroff(struct amvdec_session *s){(void)s;}
+__attribute__((unused)) static void vdec_free_canvas(struct amvdec_session *s){s->canvas_num=0;}
 static bool vdec_codec_needs_recycle(struct amvdec_session *s){(void)s;return false;}
 static void *kthread_run(void *fn,void *d,const char *n){(void)fn;(void)d;(void)n;return NULL;}
 static int vdec_recycle_thread(void *d){(void)d;return 0;}
@@ -230,8 +232,12 @@ int main(void){
  assert(session.status==STATUS_STOPPED && !core.cur_sess);
  src_ready=1; /* vb2 passes the triggering queue back to the driver on retry. */
  fail_vififo=false;
+ power_error=-ENOMEM;
+ assert(vdec_start_streaming_locked(&out,1)==-ENOMEM);
+ assert(!session.canvas_num&&!session.vififo_vaddr&&!core.cur_sess);
+ power_error=0;src_ready=1;
  assert(!vdec_start_streaming_locked(&out,1));
- assert(src_ready==1 && dst_ready==2 && returned==1);
+ assert(src_ready==1 && dst_ready==2 && returned==2);
  assert(session.status==STATUS_INIT&&!session.dpb_size);
  assert(!session.capture.source_width&&!session.capture.source_height&&!session.capture.width&&!session.capture.height);
  struct meson_capture_size resolved=meson_capture_resolve(&session.capture,1920,1080);
@@ -241,7 +247,7 @@ int main(void){
  session.streamon_cap=0;
  assert(vdec_start_streaming_locked(&cap,2)==-EINVAL);
  assert(!session.streamon_cap&&session.streamon_out&&core.cur_sess==&session);
- assert(session.status==STATUS_NEEDS_RESUME&&src_ready==1&&!dst_ready&&returned==3&&!resumes);
+ assert(session.status==STATUS_NEEDS_RESUME&&src_ready==1&&!dst_ready&&returned==4&&!resumes);
  dst_ready=2;
  capture_fits=true;
  assert(!vdec_start_streaming_locked(&cap,2));

@@ -1798,13 +1798,13 @@ static int ge2d_probe(struct platform_device *pdev)
 	ret = ge2d_selftest(core);
 	if (ret) {
 		dev_err(core->dev, "byte-order hardware self-test failed: %d\n", ret);
-		goto disable_clk;
+		goto assert_reset;
 	}
 	mutex_init(&core->lock);
 	INIT_WORK(&core->work, ge2d_work);
 	ret = v4l2_device_register(core->dev, &core->v4l2);
 	if (ret)
-		goto disable_clk;
+		goto assert_reset;
 	core->m2m = v4l2_m2m_init(&ge2d_m2m_ops);
 	if (IS_ERR(core->m2m)) {
 		ret = PTR_ERR(core->m2m);
@@ -1838,6 +1838,8 @@ release_m2m:
 	v4l2_m2m_release(core->m2m);
 unregister_v4l2:
 	v4l2_device_unregister(&core->v4l2);
+assert_reset:
+	reset_control_assert(core->reset);
 disable_clk:
 	clk_disable_unprepare(core->clk);
 free_src2:

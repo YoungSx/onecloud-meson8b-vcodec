@@ -360,7 +360,7 @@ static void codec_jpeg_drain_work(struct work_struct *work)
 	}
 
 	jpeg->draining = false;
-	if (!irq_quiet) {
+	if (!irq_quiet || atomic_read(&sess->esparser_queued_bufs)) {
 		dev_warn(sess->core->dev, "jpeg decode drain timeout (state=%d)\n",
 			 jpeg->state);
 		amvdec_abort(sess);

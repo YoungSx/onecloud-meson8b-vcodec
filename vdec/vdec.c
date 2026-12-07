@@ -160,7 +160,11 @@ static int vdec_poweron(struct amvdec_session *sess)
 		goto disable_dos;
 	}
 
-	esparser_power_up(sess);
+	ret = esparser_power_up(sess);
+	if (ret) {
+		vdec_ops->stop(sess);
+		goto disable_dos;
+	}
 
 	return 0;
 
@@ -456,6 +460,8 @@ static bool vdec_capture_queue_fits(struct amvdec_session *sess,
 	return true;
 }
 
+static void vdec_free_canvas(struct amvdec_session *sess);
+
 static int vdec_start_streaming_locked(struct vb2_queue *q,
 				       unsigned int count)
 {
@@ -587,10 +593,12 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 	return 0;
 
 vififo_free:
+	vdec_free_canvas(sess);
 	kfree(sess->priv);
 	sess->priv = NULL;
 	dma_free_coherent(sess->core->dev, sess->vififo_size,
 			  sess->vififo_vaddr, sess->vififo_paddr);
+	sess->vififo_vaddr = NULL;
 bufs_done:
 	/* vb2 retries this queue only. Its peer may already be streaming. */
 	if (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
@@ -728,10 +736,27 @@ static int vdec_vb2_buf_prepare(struct vb2_buffer *vb)
 	     vb2_get_plane_payload(vb, 0) > vb2_plane_size(vb, 0) ||
 	     vb->planes[0].data_offset >= vb2_get_plane_payload(vb, 0)))
 		return -EINVAL;
-	if (V4L2_TYPE_IS_CAPTURE(vb->type) && sess->core->ge2d_dev)
-		for (i = 0; i < vb->num_planes; i++)
-			if (vb->planes[i].data_offset)
+	if (V4L2_TYPE_IS_CAPTURE(vb->type)) {
+		u32 width = sess->width, height = sess->height;
+		struct meson_capture_size capture;
+		u32 luma, planes = sess->pixfmt_cap == V4L2_PIX_FMT_YUV420M ? 3 : 2;
+
+		if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_JPEG &&
+		    (sess->rotation == 90 || sess->rotation == 270))
+			swap(width, height);
+		capture = meson_capture_resolve(&sess->capture, width, height);
+		luma = amvdec_get_output_size_wh(capture.width, capture.height);
+		if (vb->num_planes != planes)
+			return -EINVAL;
+		for (i = 0; i < planes; i++) {
+			u32 size = i ? luma / (planes == 3 ? 4 : 2) : luma;
+
+			/* Old buffers can still carry SOURCE_CHANGE/LAST while reconfiguring. */
+			if (vb->planes[i].data_offset ||
+			    (sess->status != STATUS_NEEDS_RESUME && vb2_plane_size(vb, i) < size))
 				return -EINVAL;
+		}
+	}
 	vbuf->field = V4L2_FIELD_NONE;
 	buf->eos = false;
 	buf->timestamp_kind = AMVDEC_TS_UNSPECIFIED;

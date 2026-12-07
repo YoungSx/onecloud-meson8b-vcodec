@@ -7,7 +7,7 @@ class CaptureFitTests(unittest.TestCase):
     def test_planar_chroma_capacity(self):
         source = (ROOT / "vdec/vdec.c").read_text()
         start = source.index("static bool vdec_capture_queue_fits(")
-        end = source.index("static int vdec_start_streaming_locked(", start)
+        end = source.index("static void vdec_free_canvas(struct amvdec_session *sess);", start)
         body = (
             r"""
 #include <assert.h>

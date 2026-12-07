@@ -1585,6 +1585,7 @@ static int venc_encode_jpeg(struct venc_ctx *ctx, struct vb2_buffer *src,
 	    stream[size - 2] != 0xff || stream[size - 1] != 0xd9) {
 		dev_err(core->dev, "invalid JPEG output: size %u, write pointer %#x\n",
 			size, ptr);
+		venc_hw_stop(ctx);
 		return -EIO;
 	}
 	return venc_capture_write(dst, NULL, 0, stream, size);

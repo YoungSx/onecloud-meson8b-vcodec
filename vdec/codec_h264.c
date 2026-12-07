@@ -320,6 +320,8 @@ static void codec_h264_set_par(struct amvdec_session *sess)
 	if (ar_idc == AR_EXTEND) {
 		u32 ar_info = amvdec_read_dos(core, AV_SCRATCH_3);
 
+		if (!(ar_info & 0xffff) || !(ar_info >> 16))
+			return;
 		sess->pixelaspect.numerator = ar_info & 0xffff;
 		sess->pixelaspect.denominator = (ar_info >> 16) & 0xffff;
 		return;

@@ -159,6 +159,11 @@ int main(void){
  c.sequence=(17<<16)|1;codec_h264_set_par(&s);assert(s.pixelaspect.numerator==2&&s.pixelaspect.denominator==1);
  c.sequence=(255<<16)|1;c.extended=(13<<16)|17;codec_h264_set_par(&s);
  assert(s.pixelaspect.numerator==17&&s.pixelaspect.denominator==13);
+ const u32 invalid[]={0,17,13u<<16};
+ for(u32 i=0;i<ARRAY_SIZE(invalid);i++){
+  c.extended=invalid[i];codec_h264_set_par(&s);
+  assert(s.pixelaspect.numerator==17&&s.pixelaspect.denominator==13);
+ }
  return 0;
 }
 """
