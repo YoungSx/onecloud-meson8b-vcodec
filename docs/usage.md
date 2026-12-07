@@ -41,7 +41,7 @@ ffmpeg -nostdin -c:v h264_v4l2m2m -i input.mp4 \
 
 ```sh
 ffmpeg -nostdin -filter_threads 1 -c:v h264_v4l2m2m -i input.mp4 \
-  -pix_fmt nv12 -threads:v 1 -f framemd5 hardware.md5
+  -map 0:v:0 -an -pix_fmt nv12 -threads:v 1 -f framemd5 hardware.md5
 python3 scripts/verify-hashes.py software.md5 hardware.md5
 ```
 
@@ -49,6 +49,9 @@ python3 scripts/verify-hashes.py software.md5 hardware.md5
 增加私有控件，也不需改变硬件帧池。原版 7.0.2 的默认多线程哈希输出在
 原模块及候选模块上都曾提前结束，单线程配置用同一参考逐帧核查。
 正常退出码不足以证明交付完整，仍须核对所有帧数与哈希。
+比较脚本验证完整 `framemd5` 行、流号、帧字节数和主 MD5；普通文本、
+损坏或截断的行会失败。行尾附加的 side-data 哈希不会替代主图像哈希。
+该工具比较内容，PTS、音画同步和像素几何仍按各自的验收入口检查。
 
 ## H.264 编码控件
 

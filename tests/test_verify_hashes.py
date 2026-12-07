@@ -12,10 +12,49 @@ spec.loader.exec_module(verify_hashes)
 
 
 def framemd5(values):
-    return '\n'.join(f'0,{i},0,0,0,0,0,0,{v}' for i, v in enumerate(values)) + '\n'
+    return '\n'.join(f'0,{i},{i},1,100,{v * 16}' for i, v in enumerate(values)) + '\n'
 
 
 class HashComparisonTests(unittest.TestCase):
+    def test_identical_non_frame_text_is_rejected(self):
+        for text in ['same error message\n', '0,0,0,1,100,aa\n',
+                     '0,0,0,1,0,' + 'aa' * 16 + '\n',
+                     '0,0,0,1,100,' + 'zz' * 16 + '\n',
+                     '0,0,0,1,100,' + 'aa' * 16 + ', S=1\n']:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'frames.md5'
+                path.write_text(text)
+                with self.assertRaises(ValueError):
+                    verify_hashes.hashes(path)
+                result = subprocess.run([sys.executable, str(spec.origin), str(path), str(path)],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('expected a complete FFmpeg framemd5 row', result.stderr)
+                self.assertNotIn('Traceback', result.stderr)
+
+    def test_side_data_hash_cannot_hide_a_different_picture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first, second = root / 'first.md5', root / 'second.md5'
+            suffix = ', S=1, 16, ' + 'cc' * 16 + '\n'
+            first.write_text(framemd5(['aa']).strip() + suffix)
+            second.write_text(framemd5(['bb']).strip() + suffix)
+            self.assertNotEqual(verify_hashes.hashes(first), verify_hashes.hashes(second))
+            second.write_text(first.read_text().replace(',100,', ',101,'))
+            self.assertNotEqual(verify_hashes.hashes(first), verify_hashes.hashes(second))
+            second.write_text(first.read_text().replace('0,0,0,1,', '1,0,0,1,'))
+            self.assertNotEqual(verify_hashes.hashes(first), verify_hashes.hashes(second))
+
+    def test_real_ffmpeg_framemd5_is_accepted(self):
+        result = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi',
+                                 '-i', 'testsrc2=size=32x32:rate=1', '-frames:v', '2',
+                                 '-threads:v', '1', '-f', 'framemd5', '-'],
+                                check=True, capture_output=True, text=True, timeout=15)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'frames.md5'
+            path.write_text(result.stdout)
+            self.assertEqual(len(verify_hashes.hashes(path)), 2)
+
     def run_script(self, reference, output):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

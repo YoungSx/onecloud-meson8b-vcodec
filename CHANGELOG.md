@@ -7,6 +7,8 @@ changed.
 
 ## Unreleased
 
+- Validate complete framemd5 rows and compare the picture hash, stream and
+  byte count; trailing side-data hashes cannot hide different pictures.
 - Cancel measured local process groups with a bounded graceful stop before
   forcing exit, and protect media/references from report or log path collisions.
 - Preserve special characters in shared-transcode input filenames through

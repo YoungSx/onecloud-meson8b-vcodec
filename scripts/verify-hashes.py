@@ -8,11 +8,37 @@ while a first differing frame points inside the stream. Without this, a
 """
 import argparse
 from pathlib import Path
+import re
 
 
 def hashes(path):
-    return [line.rsplit(',', 1)[-1].strip() for line in path.read_text().splitlines()
-            if line and not line.startswith('#')]
+    frames = []
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        fields = [field.strip() for field in line.split(',')]
+        try:
+            stream, dts, pts, duration, size = map(int, fields[:5])
+            checksum = fields[5]
+            if (stream < 0 or duration < 0 or size <= 0
+                    or not re.fullmatch('[0-9a-fA-F]{32}', checksum)):
+                raise ValueError('invalid frame fields')
+            if len(fields) > 6:
+                if not re.fullmatch(r'S=\d+', fields[6]):
+                    raise ValueError('invalid side-data count')
+                count = int(fields[6][2:])
+                if len(fields) != 7 + count * 2:
+                    raise ValueError('truncated side-data fields')
+                for start in range(7, len(fields), 2):
+                    if (int(fields[start]) < 0 or
+                            not re.fullmatch('[0-9a-fA-F]{32}', fields[start + 1])):
+                        raise ValueError('invalid side-data fields')
+        except (ValueError, IndexError) as error:
+            raise ValueError(f'{path}:{number}: expected a complete FFmpeg framemd5 row') from error
+        # Side-data hashes follow the picture hash; PTS is checked separately.
+        frames.append((stream, size, checksum.lower()))
+    return frames
 
 
 def divergence(reference, output):
@@ -38,4 +64,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        raise SystemExit(f'FAIL: {error}') from None
