@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+- Check CPB headroom before copying H.264 output in the encoder, account
+  each encoded frame only once after capture publication succeeds, and
+  immediately unmap rejected `is_iomem` DMA-BUF input mappings.
+- Declare `meson/vdec/meson8b_jpeg.bin` via `MODULE_FIRMWARE` in the decoder
+  platform table to match every Meson8b format entry.
 - Pair imported DMA-BUF cache maintenance (`prepare` and `finish`) around
   decoder GE2D writes, including error paths.
 - Wait on imported DMA-BUF fences in the standalone JPEG decoder, verify three

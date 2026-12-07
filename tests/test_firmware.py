@@ -1,5 +1,6 @@
 import importlib.util
 import pathlib
+import re
 import struct
 import subprocess
 import tempfile
@@ -205,6 +206,17 @@ class FirmwareTests(unittest.TestCase):
                             '-o', str(path / 'check')], check=True)
             data = subprocess.check_output([str(path / 'check')])
         self.assertEqual(data, (ROOT / 'firmware/meson/vdec/meson8b_jpeg.bin').read_bytes())
+
+    def test_meson8b_vdec_declares_firmware_for_every_format(self):
+        platform_src = (ROOT / 'vdec/vdec_platform.c').read_text()
+        table = platform_src[platform_src.index('static const struct amvdec_format vdec_formats_meson8b[]'):
+                             platform_src.index('const struct vdec_platform vdec_platform_meson8b')]
+        paths = set(re.findall(r'\.firmware_path\s*=\s*"([^"]+)"', table))
+        declared = set(re.findall(r'MODULE_FIRMWARE\("([^"]+)"\)', platform_src))
+        self.assertTrue(paths)
+        self.assertTrue(paths.issubset(declared), sorted(paths - declared))
+        for firmware_path in paths:
+            self.assertTrue((ROOT / 'firmware' / firmware_path).is_file(), firmware_path)
 
 
 if __name__ == '__main__':

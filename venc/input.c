@@ -85,14 +85,19 @@ static int venc_in_map(void *buf_priv)
 	return 0;
 }
 
+static void venc_in_vunmap(struct venc_import *buf)
+{
+	if (!buf->map.vaddr)
+		return;
+	dma_buf_vunmap(buf->attach->dmabuf, &buf->map);
+	dma_buf_map_clear(&buf->map);
+}
+
 static void venc_in_unmap(void *buf_priv)
 {
 	struct venc_import *buf = buf_priv;
 
-	if (buf->map.vaddr) {
-		dma_buf_vunmap(buf->attach->dmabuf, &buf->map);
-		dma_buf_map_clear(&buf->map);
-	}
+	venc_in_vunmap(buf);
 	dma_buf_unmap_attachment(buf->attach, buf->sgt, DMA_TO_DEVICE);
 	buf->sgt = NULL;
 }
@@ -110,7 +115,11 @@ static void *venc_in_vaddr(struct vb2_buffer *vb, void *buf_priv)
 		return venc_mmap_ops()->vaddr(vb, buf_priv);
 	if (!buf->map.vaddr && dma_buf_vmap(buf->attach->dmabuf, &buf->map))
 		return NULL;
-	return buf->map.is_iomem ? NULL : buf->map.vaddr;
+	if (buf->map.is_iomem) {
+		venc_in_vunmap(buf);
+		return NULL;
+	}
+	return buf->map.vaddr;
 }
 
 /* Imports retain their scatter-gather handling with either MMAP allocator. */

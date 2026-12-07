@@ -20918,7 +20918,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec_platform.c
-@@ -0,0 +1,440 @@
+@@ -0,0 +1,441 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -21103,6 +21103,7 @@
 +MODULE_FIRMWARE("meson/vdec/meson8b_h263.bin");
 +MODULE_FIRMWARE("meson/vdec/meson8b_vc1.bin");
 +MODULE_FIRMWARE("meson/vdec/meson8b_mjpeg.bin");
++MODULE_FIRMWARE("meson/vdec/meson8b_jpeg.bin");
 +
 +static const struct amvdec_format vdec_formats_gxbb[] = {
 +	{
@@ -21932,7 +21933,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/input.c
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,229 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * OUTPUT (raw frame) buffer memory. MMAP defaults to vmalloc with a
@@ -22020,14 +22021,19 @@
 +	return 0;
 +}
 +
++static void venc_in_vunmap(struct venc_import *buf)
++{
++	if (!buf->map.vaddr)
++		return;
++	dma_buf_vunmap(buf->attach->dmabuf, &buf->map);
++	dma_buf_map_clear(&buf->map);
++}
++
 +static void venc_in_unmap(void *buf_priv)
 +{
 +	struct venc_import *buf = buf_priv;
 +
-+	if (buf->map.vaddr) {
-+		dma_buf_vunmap(buf->attach->dmabuf, &buf->map);
-+		dma_buf_map_clear(&buf->map);
-+	}
++	venc_in_vunmap(buf);
 +	dma_buf_unmap_attachment(buf->attach, buf->sgt, DMA_TO_DEVICE);
 +	buf->sgt = NULL;
 +}
@@ -22045,7 +22051,11 @@
 +		return venc_mmap_ops()->vaddr(vb, buf_priv);
 +	if (!buf->map.vaddr && dma_buf_vmap(buf->attach->dmabuf, &buf->map))
 +		return NULL;
-+	return buf->map.is_iomem ? NULL : buf->map.vaddr;
++	if (buf->map.is_iomem) {
++		venc_in_vunmap(buf);
++		return NULL;
++	}
++	return buf->map.vaddr;
 +}
 +
 +/* Imports retain their scatter-gather handling with either MMAP allocator. */
@@ -22822,7 +22832,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,2702 @@
+@@ -0,0 +1,2703 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -24354,15 +24364,16 @@
 +			return venc_account_picture(ctx, idr, hdr + size, ret);
 +		size = ret;
 +	}
-+	ret = venc_account_picture(ctx, idr, hdr + size, 0);
-+	if (ret)
-+		return ret;
++	if (ctx->limit.terminal || !venc_rate_limit_fits(&ctx->limit, hdr + size))
++		return venc_account_picture(ctx, idr, hdr + size, 0);
 +
 +	ret = venc_capture_write(dst, ctx->sps_pps, hdr, venc_stream_vaddr(ctx), size);
 +	if (ret)
 +		return venc_account_picture(ctx, idr, 0, ret);
-+	venc_frame_done(ctx, idr);
-+	return 0;
++	ret = venc_account_picture(ctx, idr, hdr + size, 0);
++	if (!ret)
++		venc_frame_done(ctx, idr);
++	return ret;
 +}
 +
 +static int venc_encode_jpeg(struct venc_ctx *ctx, struct vb2_buffer *src,

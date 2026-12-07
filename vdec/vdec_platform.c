@@ -182,6 +182,7 @@ MODULE_FIRMWARE("meson/vdec/meson8b_mpeg4_3.bin");
 MODULE_FIRMWARE("meson/vdec/meson8b_h263.bin");
 MODULE_FIRMWARE("meson/vdec/meson8b_vc1.bin");
 MODULE_FIRMWARE("meson/vdec/meson8b_mjpeg.bin");
+MODULE_FIRMWARE("meson/vdec/meson8b_jpeg.bin");
 
 static const struct amvdec_format vdec_formats_gxbb[] = {
 	{

@@ -1529,15 +1529,16 @@ static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
 			return venc_account_picture(ctx, idr, hdr + size, ret);
 		size = ret;
 	}
-	ret = venc_account_picture(ctx, idr, hdr + size, 0);
-	if (ret)
-		return ret;
+	if (ctx->limit.terminal || !venc_rate_limit_fits(&ctx->limit, hdr + size))
+		return venc_account_picture(ctx, idr, hdr + size, 0);
 
 	ret = venc_capture_write(dst, ctx->sps_pps, hdr, venc_stream_vaddr(ctx), size);
 	if (ret)
 		return venc_account_picture(ctx, idr, 0, ret);
-	venc_frame_done(ctx, idr);
-	return 0;
+	ret = venc_account_picture(ctx, idr, hdr + size, 0);
+	if (!ret)
+		venc_frame_done(ctx, idr);
+	return ret;
 }
 
 static int venc_encode_jpeg(struct venc_ctx *ctx, struct vb2_buffer *src,
