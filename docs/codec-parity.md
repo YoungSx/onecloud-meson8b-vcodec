@@ -34,7 +34,7 @@ HEVC 编码、Main10 或可靠高级 H.264 编码路径时，不添加虚假的�
 AVS 标准 UAPI/应用落点仍需明确。WMV3 Annex L/RCV 已通过五帧样片的
 尾帧与停流重开验收。早期语法样片的原流仍有像素误差，离线改写 TTBLK
 语法后的实机结果限于已验收片段。`niceday` 长片段还需要早期四运动
-矢量预测规则，原生兼容路径尚未实现。见
+矢量预测规则。原生输入转换候选已完成主机内容与 ARM 验证，实机仍待验收。见
 [长片段对照](validation-records.md#12-01-wmv3-早期语法长片段对照)。
 
 ## 新增实现与验收
@@ -46,7 +46,7 @@ AVS 标准 UAPI/应用落点仍需明确。WMV3 Annex L/RCV 已通过五帧样�
 | HEVC tiles | 标准均匀余数分配、最多 5×5 网格、有界尺寸、MPRED rectangle/row jump/new tile、跨 tile 滤波 | 几何和实际 MPRED/SAO 函数 ASan/UBSan、ARM 构建；042573f修正S805 SAO scratch单位后，4×2 1080p 4/4、非均匀640×384 3/3逐帧精确一致。 |
 | H.263 | 固定 h263_mc、单 AU 有界 VLC/反量化、baseline/PLUS I/P、会话内UFEP续帧、自定义尺寸/时钟/舍入位 | 12幅baseline及新增18幅PLUS中间流与厂商逐字节一致；官方软解、状态/容量/HD边界回归、ARM构建；VOP边界修正已部署，四份各3/3及四种176×144至704×396输入各12/12顺序/全平面通过。Slice Structured仍拒绝，HD与异常矩阵待补。 |
 | MJPEG | SOF/SOS几何与采样检查，PSCALE的unity双点滤波，planar色度对齐与NV12M转换 | 十组SOF0的归一化4:2:0/4:2:2/4:4:4各3/3完整内容/质量通过；五类错误输入拒绝与两种提前关闭顺序通过。SOF1、渐进、灰度及重复采样因子仍不支持。 |
-| WMV3 | 标准 Annex L/RCV 的序列/单帧边界、厂商长度/校验前缀、VC-1 simple/main 选择 | 前缀、容量、尺寸及状态回归通过。v0.6.22 的 320×240 样片通过 5/5、全平面、PTS、LAST/EOS 及停流重开。早期语法原流仍有像素误差，离线改写 TTBLK 后 640×384 Halo 2 70/70 逐字节一致，原生兼容路径待实现；Complex 档次拒绝。已核对的原版 FFmpeg 无 WMV3 M2M 包装器。见 [WMV3 尾帧复验](validation-records.md#12-01-v0622-wmv3-尾帧复验)和[早期语法复验](validation-records.md#12-01-v0622-wmv3-早期语法-70-帧复验)。 |
+| WMV3 | 标准 Annex L/RCV 的序列/单帧边界、厂商长度/校验前缀、VC-1 simple/main 选择 | 前缀、容量、尺寸及状态回归通过。v0.6.22 的 320×240 样片通过 5/5、全平面、PTS、LAST/EOS 及停流重开。早期语法原流仍有像素误差，离线改写 TTBLK 后 640×384 Halo 2 70/70 逐字节一致，原生转换候选已通过主机内容/错误回滚和 ARM 检查，实机仍待验收；Complex 档次拒绝。已核对的原版 FFmpeg 无 WMV3 M2M 包装器。见 [WMV3 尾帧复验](validation-records.md#12-01-v0622-wmv3-尾帧复验)和[早期语法复验](validation-records.md#12-01-v0622-wmv3-早期语法-70-帧复验)。 |
 | 编码多会话 | 标准 V4L2 M2M 逐帧调度，最多8个句柄；分别保留参考、canvas、固件、SPS/PPS 与码控，切换时恢复硬件 | 实际 activation/stop、canvas 角色、错误清理与 IRQ 同步主机回归和 ARM 构建；两路720p/两路1080p各12幅完整软解/YUV通过，HD最低采样CMA约5.1 MiB；不保证8路1080p或总吞吐。 |
 
 HEVC tile 几何遵守 H.265 均匀分区，例如 30 CTU/4 列为 `7/8/7/8`，
@@ -82,7 +82,20 @@ python3 scripts/wmv3-frame.py build/reports/wmv3-normalized.rcv
 resync marker、旧变换和 intra-X8。四条原始 I/P 长样片共 1,960 幅经
 原版 FFmpeg 严格软解，转换前后的全帧散列与时间戳逐一一致；B/BI 只具有
 合成小样片与解析回归，不能扩展为所有 B 流验收。RTM 输入再次转换保持
-逐字节一致。该转换器在主机运行，驱动内透明转换和实机内容仍待接入验收。
+逐字节一致。独立转换器在主机运行；相同逻辑已接入
+[VC1L 原生输入准备](../vdec/wmv3-native.c)，实机内容仍待验收。
+
+原生路径对早期语法逐包转换，保留会话中的原始序列，向固件发送 RTM
+序列头；重发序列时重复此处理。RTM 输入保留原有直送路径。早期
+multires、resync marker、旧变换和 intra-X8 明确拒绝。暂存使用
+普通内存，输入与序列状态在完整转换成功后同时提交；分配、截断和容量
+失败不会污染它们。ESPARSER 为该格式预留额外 2 KiB 的转换增长，
+仍受 OUTPUT 容量和 VIFIFO 边界限制。
+
+原生 C 转换的四条 I/P 长样片共 1,960 幅与独立转换器逐字节一致，
+原版 FFmpeg 的像素散列和时间戳也逐一相同。所有 VLC 码本、bitplane、
+运动预测、三处分配失败、首包/缓存序列容量不足及序列重发有主机回归。
+这些检查不替代固件执行、取消/重开和真实 DMA/缓存验收。
 
 帧头、七种 bitplane、三组 TTBLK/SUBBLKPAT、八套 AC 码表/escape 和
 渐进运动预测分别对照固定原版 FFmpeg 7.0.2 的实际函数。低层入口为

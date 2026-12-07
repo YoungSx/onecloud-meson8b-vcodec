@@ -7,6 +7,9 @@ changed.
 
 ## Unreleased
 
+- Normalize early WMV3 directly in the VC1L input path, preserve raw sequence
+  state across header resend, and reject capacity or entropy failures before
+  changing the input buffer. Reserve a bounded 2 KiB of normalization growth.
 - Normalize early WMV3 TTBLK and 4MV syntax on the host without decoder traces.
   Validate bitplanes, frame headers, AC codebooks and motion prediction against
   pristine FFmpeg; preserve full frame hashes and timestamps on 1,960 pictures.
