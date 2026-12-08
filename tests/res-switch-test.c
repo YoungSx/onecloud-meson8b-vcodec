@@ -24,6 +24,9 @@
  * EXPECT_CAPTURE_ERRORS=N accepts exactly N failed CAPTURE conversions, which
  * the decoder returns as ERROR buffers with an empty payload and the picture's
  * timestamp; requires INPUT_PTS. Every other ERROR still aborts the run.
+ * EXPECT_CAPTURE_TERMINAL_ERRORS=1 requires the stream to end with one or
+ * more consecutive empty ERROR buffers, accounting for every input access
+ * unit before LAST and EOS; requires INPUT_PTS.
  * TRACE_V4L2=1 logs the decoder's queue and event timeline to stderr, and
  * requires a successful V4L2_EVENT_EOS dequeue after the final LAST.
  * RESTART_AFTER_STREAMOFF=1 replays the input on the same fd after
@@ -99,9 +102,10 @@ static FILE *ptsf;
  * runs can be compared picture by picture without storing the pictures */
 static FILE *hashf;
 static unsigned long pictures;
-/* failed CAPTURE conversions the run expects; 0 keeps every ERROR fatal */
+/* Expected failures, or the total number of access units in terminal mode. */
 static unsigned int capture_errors_expected;
 static unsigned int capture_errors;
+static bool expect_terminal_errors;
 /* an accepted ERROR still owes a decode to prove the session recovered */
 static bool error_pending;
 /* Submitted INPUT_PTS entries, consumed once by CAPTURE pictures. */
@@ -690,6 +694,12 @@ static bool accept_capture_error(const struct v4l2_buffer *b)
 			b->index, b->sequence);
 		return false;
 	}
+	if (b->index >= (unsigned int)ncap || !b->length ||
+	    b->length != (unsigned int)capbufs[b->index].nplanes) {
+		fprintf(stderr, "invalid CAPTURE error buffer layout: index=%u planes=%u\n",
+			b->index, b->length);
+		return false;
+	}
 	for (unsigned int j = 0; j < b->length; j++) {
 		if (b->m.planes[j].bytesused) {
 			fprintf(stderr, "error buffer carried payload in plane %u\n", j);
@@ -701,6 +711,27 @@ static bool accept_capture_error(const struct v4l2_buffer *b)
 	capture_errors++;
 	if (!(b->flags & V4L2_BUF_FLAG_LAST))
 		error_pending = true;
+	return true;
+}
+
+static bool capture_errors_complete(void)
+{
+	if (expect_terminal_errors) {
+		if (capture_errors && pictures + capture_errors == capture_errors_expected)
+			return true;
+		fprintf(stderr, "expected terminal CAPTURE errors and %u outputs, saw %lu pictures and %u errors\n",
+			capture_errors_expected, pictures, capture_errors);
+		return false;
+	}
+	if (capture_errors != capture_errors_expected) {
+		fprintf(stderr, "expected %u error buffers, saw %u\n",
+			capture_errors_expected, capture_errors);
+		return false;
+	}
+	if (error_pending) {
+		fprintf(stderr, "stream ended without a picture after an error\n");
+		return false;
+	}
 	return true;
 }
 
@@ -731,6 +762,10 @@ static int dump_frame(struct v4l2_buffer *b, bool *requeue_vdec)
 	if (hashf && bytes)
 		fprintf(hashf, "%lu %zu %016llx\n", pictures, bytes, hash);
 	if (bytes) {
+		if (expect_terminal_errors && capture_errors) {
+			fprintf(stderr, "decoded picture arrived after a terminal CAPTURE error\n");
+			exit(1);
+		}
 		if (capture_errors_expected && !consume_capture_pts(b))
 			exit(1);
 		pictures++;
@@ -1242,6 +1277,7 @@ int main(int argc, char **argv)
 	}
 	{
 		const char *n = getenv("CAPTURE_BUFFERS");
+		const char *terminal = getenv("EXPECT_CAPTURE_TERMINAL_ERRORS");
 
 		if (n) {
 			capture_count = strtoul(n, NULL, 10);
@@ -1265,12 +1301,15 @@ int main(int argc, char **argv)
 		if (n)
 			stop_delay_ms = strtoul(n, NULL, 10);
 		n = getenv("EXPECT_CAPTURE_ERRORS");
-		if (n) {
-			if (parse_capture_errors(n)) {
-				fprintf(stderr, "EXPECT_CAPTURE_ERRORS must be 0..1000000\n");
-				return 2;
-			}
+		if (n && parse_capture_errors(n)) {
+			fprintf(stderr, "EXPECT_CAPTURE_ERRORS must be 0..1000000\n");
+			return 2;
 		}
+		if (terminal && (strcmp(terminal, "1") || n)) {
+			fprintf(stderr, "EXPECT_CAPTURE_TERMINAL_ERRORS must be 1 and used alone\n");
+			return 2;
+		}
+		expect_terminal_errors = terminal != NULL;
 	}
 	{
 		const char *p = getenv("FRAME_DUMP");
@@ -1455,9 +1494,16 @@ int main(int argc, char **argv)
 		}
 		fclose(timestamps);
 	}
+	if (expect_terminal_errors) {
+		if (!nchunks || nchunks > 1000000) {
+			fprintf(stderr, "terminal CAPTURE error check requires 1..1000000 access units\n");
+			return 2;
+		}
+		capture_errors_expected = nchunks;
+	}
 	if (capture_errors_expected) {
 		if (!input_pts || streamoff_after || capture_errors_expected > nchunks) {
-			fprintf(stderr, "EXPECT_CAPTURE_ERRORS requires INPUT_PTS and a complete run\n");
+			fprintf(stderr, "CAPTURE error checks require INPUT_PTS and a complete run\n");
 			return 2;
 		}
 		input_pts_paired = calloc(nchunks, sizeof(*input_pts_paired));
@@ -1637,15 +1683,8 @@ start_session:
 							return 1;
 						}
 					}
-					if (capture_errors != capture_errors_expected) {
-						fprintf(stderr, "expected %u error buffers, saw %u\n",
-							capture_errors_expected, capture_errors);
+					if (!capture_errors_complete())
 						return 1;
-					}
-					if (error_pending) {
-						fprintf(stderr, "stream ended without a picture after an error\n");
-						return 1;
-					}
 					if (out_fourcc == V4L2_PIX_FMT_DIV3 &&
 					    pictures + capture_errors != nchunks) {
 						fprintf(stderr, "incomplete DivX output: %lu pictures, %u errors, %zu input frames\n",
