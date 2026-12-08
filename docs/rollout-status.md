@@ -1,6 +1,16 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役 v0.6.34**（源 `159aa3b106ae4bca887d3cc2b9300b09083b2e02`）。
+**当前在役 v0.6.35**（源 `6644f3571b3c22cea265741f7751c05d0351baf2`）。
+12-08 17:35 UTC 接受热部署，运行包 SHA-256 为
+`bf0826413c98ad5efa7567b7b9828d98ed4240e214551ed1da4ce061e1265fa9`。
+主线 CI 通过。正式资产由干净标签独立构建，运行时加载模块与 `v4l2-ctl`
+使用该构建的实际二进制。正式包的 H.264 和 HEVC 缩放 HLS 各 36/36 幅，
+PTS、画质和音轨通过。安装后原版 FFmpeg 硬解与硬转码各通过 50/50 幅，
+默认 NEON、开机自启、帧池归零，四项核心服务与三项 HTTP 通过。
+保留完整 v0.6.34 回退包，验收后撤销独立计时器。
+[正式发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.35) · [部署验收](validation-records.md#v0635-正式发行包与热部署)
+
+**此前在役 v0.6.34**（源 `159aa3b106ae4bca887d3cc2b9300b09083b2e02`）。
 12-08 13:52 UTC 接受热部署，运行包 SHA-256 为
 `f7e5b89d7705a3286098f81df5f2f5204bc59a87495c6130cc2b5b1ef7cd1bdb`。
 main 与标签归档逐字节一致，模块和固件与 `09fb5f2` 一致。正式包临时启用 GE2D
