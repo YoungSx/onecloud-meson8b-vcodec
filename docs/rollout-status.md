@@ -17,6 +17,12 @@ systemd 重启 6 次后触发启动频率上限而放弃；18:29 UTC 的安全�
 恢复后续测 1080p→720p/360p 共 120 帧、360p 连续 1,800 帧和 GE2D 超时注入，
 测后再次确认生产配置。[失联与续测记录](validation-records.md#12-08-09fb5f2-正式部署与实机复验)
 
+设备侧另加 `/etc/systemd/system/tailscaled.service.d/10-restart-resilience.conf`，
+只设 `[Unit] StartLimitIntervalSec=0` 与 `[Service] RestartSec=5s`，unit 其余
+内容保持 Tailscale 上游原样。以 SIGKILL 模拟崩溃验证：20:36:27 CST 主进程退出，
+20:36:34 由 systemd 自动重启（`NRestarts=1`），节点恢复 Running。该 drop-in
+属于设备本地配置，不在运行包内。
+
 原生早期 WMV3 长流、码控切换/CPB 终态、编码导入直读与复制回退、
 官方 FFmpeg 硬解和转码各 50 幅均完成安装后检查。临时启用同包 GE2D
 连续 CAPTURE 后，1080p 共享编码 60 幅、720p→1080p 重配 120 幅和
