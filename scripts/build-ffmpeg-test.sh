@@ -23,10 +23,11 @@ if [[ "$variant" == bugfixes ]]; then
     patch -p1 --fuzz=0 < "$root/patches/ffmpeg-7.0.2-v4l2-bugs.patch"
     patch -p1 --fuzz=0 < "$root/patches/ffmpeg-7.0.2-v4l2-sar.patch"
 fi
+# Static tools cannot safely load gconv modules from the target's older glibc.
 ./configure --arch=arm --cpu=cortex-a5 --target-os=linux \
   --cross-prefix=arm-linux-gnueabihf- --cc=arm-linux-gnueabihf-gcc-11 \
   --enable-cross-compile --disable-shared --enable-static --extra-ldflags=-static \
-  --disable-doc --disable-debug --disable-autodetect --disable-everything \
+  --disable-doc --disable-debug --disable-autodetect --disable-everything --disable-iconv \
   --enable-ffmpeg --enable-ffprobe --enable-avformat --enable-avcodec --enable-avfilter \
   --enable-swscale --enable-swresample --enable-protocol=file,pipe,http,tcp \
   --enable-demuxer=mov,hevc,h264,h263,rawvideo,mjpeg,mpegts,aac,hls \

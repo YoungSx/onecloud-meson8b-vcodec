@@ -82,7 +82,9 @@ SPS字段与图片检查；硬编仍为已验证Baseline，11-24后续硬编验�
 ## Bug 修复 / Bug fixes
 
 默认 `scripts/build-ffmpeg-test.sh` 从校验过的官方 tarball 重新解压构建，
-防止旧补丁残留。显式 `--bugfixes` 才应用：
+防止旧补丁残留。静态 ARM 工具使用 upstream 的 `--disable-iconv`。
+MPEG-TS 服务名使用上游的原始字节回退，避免静态工具调用目标系统的 glibc
+字符转换模块而在读取本地 HLS/TS 时 abort。显式 `--bugfixes` 才应用：
 
 - [drain/POLLERR 修复](../patches/ffmpeg-7.0.2-v4l2-drain.patch)：队列耗尽的
   暂态不能直接当作 EOS；活动队列 POLLERR 应 dequeue 得到实际错误。
