@@ -185,10 +185,11 @@ python3 scripts/cma-budget.py hevc 1920x1080 --coded 1920x1088 \
 
 运行包的 `scripts/shared-transcode.py` 将共享链编码后的视频和原 AAC 音轨
 封装为 MPEG-TS 管道，再交给官方原版 FFmpeg 编码音频和生成 HLS。入口
-接受本地 MP4 的单路 H.264/HEVC 及可选单路 AAC，输出与输入同尺寸。
+接受本地 MP4 的单路 H.264/HEVC 及可选单路 AAC。设置 `--size` 时通过
+标准 `v4l2convert` 缩小视频，原尺寸的解码面与缩小后的转换面分别占用 CMA。
 输入文件名按 GStreamer 属性语法转义，保留空格、引号、反斜杠、换行和中文。
 输入或输出探测记录解复用/解析错误时，即使 ffprobe 返回 0 也拒绝本次转码。
-输出先写到独立临时目录，两个进程成功并核对视频包数、H.264 格式、原尺寸
+输出先写到独立临时目录，两个进程成功并核对视频包数、H.264 格式、请求尺寸
 和可选的双声道 48 kHz AAC 后，用 Linux 原子 no-replace rename 发布 HLS
 目录；已有路径不会被覆盖。像素、PTS 和完整软解仍须独立验收。
 失败和超时会停止两端进程，媒体保留在独立的 `-failed-*/media` 目录供诊断。

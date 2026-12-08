@@ -54,8 +54,37 @@ def video_device(name):
     return '/dev/' + nodes[0].parent.name
 
 
-def gst_command(args, video, audio, rate):
+def scale_size(text):
+    try:
+        width, height = map(int, text.split('x'))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError('expected WIDTHxHEIGHT') from error
+    if not (32 <= width <= 1920 and 16 <= height <= 1088) or width % 2 or height % 2:
+        raise argparse.ArgumentTypeError('expected even dimensions from 32x16 through 1920x1088')
+    return width, height
+
+
+def scaling_colorimetry(video):
+    matrix = video.get('color_space')
+    if matrix in (None, 'unknown'):
+        matrix = 'bt709' if video['height'] > 576 else 'smpte170m'
+    presets = {
+        'bt709': ('bt709', 'bt709', ('bt709',)),
+        'smpte170m': ('bt601', 'smpte170m', ('smpte170m', 'bt709')),
+        'bt470bg': ('2:4:5:3', 'bt470bg', ('smpte170m', 'bt709')),
+    }
+    if matrix not in presets or video.get('color_range') not in (None, 'unknown', 'tv'):
+        raise ValueError('shared scaling supports limited-range BT.601 and BT.709')
+    caps, primaries, transfers = presets[matrix]
+    if (video.get('color_primaries') not in (None, 'unknown', primaries) or
+            video.get('color_transfer') not in (None, 'unknown', *transfers)):
+        raise ValueError('shared scaling cannot preserve the declared colorimetry')
+    return caps
+
+
+def gst_command(args, video, audio, rate, output_size=None):
     codec = 'h264' if video['codec_name'] == 'h264' else 'h265'
+    color = scaling_colorimetry(video) if output_size else None
     location = '"' + str(args.input).replace('\\', '\\\\').replace('"', '\\"') + '"'
     controls = ('extra-controls=controls,video_bitrate=' + str(args.bitrate) +
                 ',video_gop_size=' + str(max(1, round(rate * 2))))
@@ -64,10 +93,22 @@ def gst_command(args, video, audio, rate):
         '!', 'qtdemux', 'name=demux', 'demux.video_0', '!', 'queue',
         'max-size-buffers=8', 'max-size-bytes=0', 'max-size-time=0',
         '!', codec + 'parse', '!', 'video/x-' + codec +
-        ',stream-format=byte-stream,alignment=au',
+        ',stream-format=byte-stream,alignment=au']
+    if color and video.get('color_transfer') == 'smpte170m':
+        # GStreamer 1.16 reports this equivalent BT.601 transfer as unknown.
+        command += ['!', 'capssetter', f'caps=video/x-{codec},colorimetry={color}']
+    command += [
         '!', 'v4l2' + codec + 'dec',
         'capture-io-mode=dmabuf', 'output-io-mode=mmap',
-        '!', 'video/x-raw,format=NV12',
+        '!', 'video/x-raw,format=NV12']
+    if output_size:
+        width, height = output_size
+        # GE2D scales the samples and reports the input colorimetry on CAPTURE.
+        command[-1] += f',colorimetry={color}'
+        command += ['!', 'v4l2convert', 'output-io-mode=dmabuf-import',
+                    'capture-io-mode=dmabuf', '!',
+                    f'video/x-raw,format=NV12,width={width},height={height},colorimetry={color}']
+    command += [
         '!', 'v4l2h264enc', 'output-io-mode=dmabuf-import',
         controls, '!', 'h264parse', 'config-interval=-1', '!', 'mux.']
     if audio:
@@ -173,6 +214,8 @@ def main():
     parser.add_argument('input', type=Path)
     parser.add_argument('output', type=Path, help='new HLS output directory')
     parser.add_argument('--bitrate', type=int, default=4000000)
+    parser.add_argument('--size', type=scale_size, metavar='WIDTHxHEIGHT',
+                        help='hardware downscale size, up to 4:1 per axis')
     parser.add_argument('--gst-launch', default='gst-launch-1.0')
     parser.add_argument('--ffmpeg', default='ffmpeg')
     parser.add_argument('--ffprobe', default='ffprobe')
@@ -188,16 +231,24 @@ def main():
     if Path('/sys/module/meson_vdec/parameters/capture_buffers').read_text().strip() != '5':
         raise ValueError('shared transcoding requires the fixed five-buffer CAPTURE pool')
     video, audio, rate, frames, duration = source_info(probe(args.ffprobe, args.input))
+    source_size = video['width'], video['height']
+    output_size = args.size if args.size != source_size else None
+    expected_video = video
+    if output_size:
+        if any(dst > src or dst * 4 < src for src, dst in zip(source_size, output_size)):
+            raise ValueError('GE2D supports up to 4:1 downscaling per axis')
+        video_device('meson8b-ge2d')
+        expected_video = dict(video, width=output_size[0], height=output_size[1])
     video_device('meson-video-decoder')
     video_device('meson-video-encoder')
+    gst = gst_command(args, video, audio, rate, output_size)
     signal.signal(signal.SIGTERM, interrupted)
     with tempfile.TemporaryDirectory(prefix='.shared-transcode-',
                                      dir=args.output.parent) as temporary:
         staging = Path(temporary)
         try:
-            run_pipeline(gst_command(args, video, audio, rate),
-                         ffmpeg_command(args, audio, staging), max(60, duration * 4 + 30))
-            validate_output(probe(args.ffprobe, staging / 'index.m3u8'), video, frames, audio)
+            run_pipeline(gst, ffmpeg_command(args, audio, staging), max(60, duration * 4 + 30))
+            validate_output(probe(args.ffprobe, staging / 'index.m3u8'), expected_video, frames, audio)
             publish(staging, args.output)
         except Exception as error:
             failed = Path(tempfile.mkdtemp(prefix=staging.name + '-failed-',

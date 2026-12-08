@@ -125,6 +125,15 @@ class SharedTranscodeTests(unittest.TestCase):
         self.assertIn('location="/input with spaces.mp4"', gst)
         self.assertIn('extra-controls=controls,video_bitrate=4000000,video_gop_size=60', gst)
         self.assertIn('demux.audio_0', gst)
+        self.assertNotIn('v4l2convert', gst)
+        scaled = shared.gst_command(args, video, audio, rate, shared.scale_size('1280x720'))
+        converter = scaled.index('v4l2convert')
+        self.assertLess(scaled.index('v4l2h264dec'), converter)
+        self.assertEqual(scaled[converter - 2], 'video/x-raw,format=NV12,colorimetry=bt709')
+        self.assertEqual(scaled[converter + 1:converter + 7], [
+            'output-io-mode=dmabuf-import', 'capture-io-mode=dmabuf', '!',
+            'video/x-raw,format=NV12,width=1280,height=720,colorimetry=bt709', '!', 'v4l2h264enc'])
+        self.assertIn('demux.audio_0', scaled)
         ffmpeg = shared.ffmpeg_command(args, audio, Path('/output'))
         self.assertEqual(ffmpeg[ffmpeg.index('-c:v') + 1], 'copy')
         self.assertEqual(ffmpeg[ffmpeg.index('-c:a') + 1], 'aac')
@@ -137,6 +146,33 @@ class SharedTranscodeTests(unittest.TestCase):
         source['streams'][1]['codec_name'] = 'mp3'
         with self.assertRaisesRegex(ValueError, 'AAC'):
             shared.source_info(source)
+
+    def test_rejects_invalid_scale_sizes(self):
+        for size in ['720p', '1280x720x1', '1279x720', '1280x719',
+                     '16x16', '1280x8', '1922x1080', '1920x1090']:
+            with self.subTest(size=size), self.assertRaises(shared.argparse.ArgumentTypeError):
+                shared.scale_size(size)
+
+    def test_scaling_uses_colorimetry_of_source_size_and_tags(self):
+        self.assertEqual(shared.scaling_colorimetry({'height': 480}), 'bt601')
+        self.assertEqual(shared.scaling_colorimetry({'height': 1080, 'color_space': 'smpte170m',
+                                                    'color_range': 'tv'}), 'bt601')
+        self.assertEqual(shared.scaling_colorimetry({'height': 480, 'color_space': 'bt709'}), 'bt709')
+        for metadata in [{'color_space': 'bt2020nc'}, {'color_range': 'pc'},
+                         {'color_space': 'bt709', 'color_transfer': 'smpte2084'}]:
+            with self.subTest(metadata=metadata), self.assertRaises(ValueError):
+                shared.scaling_colorimetry(dict(metadata, height=1080))
+
+    def test_scaled_smpte170m_normalizes_coded_caps_before_decoder(self):
+        args = SimpleNamespace(gst_launch='gst-launch-1.0', bitrate=4000000,
+                               input=Path('/input.mp4'))
+        video = {'codec_name': 'hevc', 'height': 480, 'color_space': 'smpte170m',
+                 'color_primaries': 'smpte170m', 'color_transfer': 'smpte170m'}
+        scaled = shared.gst_command(args, video, [], 30, (320, 240))
+        setter = scaled.index('capssetter')
+        self.assertEqual(scaled[setter + 1:setter + 4], [
+            'caps=video/x-h265,colorimetry=bt601', '!', 'v4l2h265dec'])
+        self.assertNotIn('capssetter', shared.gst_command(args, video, [], 30))
 
     def test_invalid_input_metadata_is_rejected(self):
         data = {'streams': [{'codec_type': 'video', 'codec_name': 'hevc',

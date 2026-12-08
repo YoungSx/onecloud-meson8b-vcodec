@@ -301,7 +301,7 @@ HLS 带宽；接入边界见[通用性说明](portability.md)。故障、空输�
 
 运行包附带 `scripts/shared-transcode.py`，使用标准 GStreamer V4L2 元素共享
 视频 DMA-BUF，官方原版 FFmpeg 编码音频并封装 HLS。输入为本地 MP4 的
-单路 H.264/HEVC 和可选单路 AAC，输出为同尺寸 H.264。该入口需要原版
+单路 H.264/HEVC 和可选单路 AAC，默认输出同尺寸 H.264。该入口需要原版
 GStreamer 1.16.3 或兼容版本及 `qtdemux`、H.264/HEVC parser、V4L2 和
 MPEG-TS mux 插件。Ubuntu 对应 `gstreamer1.0-tools`、
 `gstreamer1.0-plugins-good` 和 `gstreamer1.0-plugins-bad`。
@@ -318,6 +318,13 @@ python3 "$package/scripts/shared-transcode.py" input.mp4 output-hls \
   --ffmpeg "$package/tools/ffmpeg" --ffprobe "$package/tools/ffprobe"
 python3 "$package/scripts/runtime-device.py" restore-autoload
 ```
+
+使用 `--size 1280x720` 可在编码前通过 `v4l2convert` 硬件缩小视频。
+尺寸需为偶数，每个方向可以缩至原尺寸的四分之一。缩放使用有限量程
+BT.601 或 BT.709，在转换器两端保持相同的色彩属性。未标注矩阵时，
+按输入高度选择常用的标清或高清色彩属性。解码 CAPTURE 保持源尺寸，
+独立转换器另有一组输出缓冲，两组都计入 CMA 预算。
+标注 SMPTE 170M 传递特性的输入使用 GStreamer 标准 `capssetter` 统一解码协商。
 
 输出目录须为新目录。两个媒体进程退出成功并核对视频包数后发布 HLS 目录。
 失败媒体保留在独立的 `-failed` 目录，取消会清理本次临时输出。
