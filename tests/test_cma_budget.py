@@ -1,0 +1,131 @@
+"""Account for shared, separately allocated and retained S805 DMA buffers."""
+import importlib.util
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location('cma_budget', ROOT / 'scripts/cma-budget.py')
+CMA = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(CMA)
+
+
+class CmaBudgetTests(unittest.TestCase):
+    def test_1080p_share_or_allocate_independent_encoder_queue(self):
+        size = 1920, 1080
+        for count in (4, 5, 6, 24):
+            base = CMA.budget('h264', size, size, dpb_slots=7, h264_mv_refs=5,
+                              capture_buffers=count)
+            separate = CMA.budget('h264', size, size, dpb_slots=7, h264_mv_refs=5,
+                                  capture_buffers=count, encoder_mmap_buffers=4)
+            with self.subTest(buffers=count):
+                self.assertEqual(base['allocations_bytes']['decoder_capture'], count * 3 * CMA.MIB)
+                self.assertEqual(base['allocations_bytes']['decoder_reference_surfaces'], 21 * CMA.MIB)
+                self.assertEqual(base['allocations_bytes']['encoder_mmap_output'], 0)
+                self.assertEqual(separate['total_bytes'] - base['total_bytes'], 4 * 3133440)
+                self.assertEqual(base['fits_cma'], count != 24)
+                self.assertFalse(separate['fits_cma'])
+
+    def test_resize_charges_only_old_planes_still_held(self):
+        source, capture = (1920, 1080), (1280, 720)
+        base = CMA.budget('hevc', source, capture, coded=(1920, 1088), dpb_slots=6)
+        overlap = CMA.budget('hevc', source, capture, coded=(1920, 1088), dpb_slots=6,
+                             retained=((2, source), (1, capture)), encoder_staging=True)
+        allocations = overlap['allocations_bytes']
+        self.assertEqual(allocations['retained_capture'], 2 * 3 * CMA.MIB + 1474560)
+        self.assertEqual(allocations['decoder_reference_surfaces'], 18 * CMA.MIB)
+        self.assertEqual(allocations['decoder_capture'], 5 * 1474560)
+        self.assertEqual(allocations['encoder_input_staging'], 1384448)
+        self.assertEqual(overlap['total_bytes'] - base['total_bytes'],
+                         allocations['retained_capture'] + allocations['encoder_input_staging'])
+        self.assertEqual(overlap['headroom_bytes'], 64 * CMA.MIB - overlap['total_bytes'])
+
+    def test_invalid_decoder_and_allocation_geometry(self):
+        for options in ({'dpb_slots': 25}, {'h264_mv_refs': 0}, {'capture_buffers': 0},
+                        {'decoder_input_buffers': 5}, {'coded': (1280, 720)},
+                        {'retained': ((0, (1920, 1080)),)}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                CMA.budget('h264', (1920, 1080), (1280, 720),
+                           **({'dpb_slots': 7, 'h264_mv_refs': 5} | options))
+        with self.assertRaisesRegex(ValueError, 'downscaling'):
+            CMA.budget('hevc', (1920, 1080), (320, 180), dpb_slots=6)
+
+    def test_workspace_and_reference_sizes_match_current_driver(self):
+        venc = (ROOT / 'venc/venc.c').read_text()
+        header = (ROOT / 'venc/venc.h').read_text()
+        hevc = (ROOT / 'vdec/codec_hevc.c').read_text()
+
+        def function(source, signature):
+            start = source.index(signature)
+            return source[start:source.index('\n}', start) + 2] + '\n'
+
+        buffer_ids = function(header, 'enum venc_buffer_id {') + ';\n'
+        bitstream = next(line for line in header.splitlines() if line.startswith('#define VENC_BITSTREAM_SIZE'))
+        work_sizes = hevc[hevc.index('#define MPRED_MV_BUF_SIZE'):hevc.index('\n', hevc.index('#define LMEM_OFFSET'))]
+        workspace = next(line for line in hevc.splitlines() if line.startswith('#define SIZE_WORKSPACE '))
+        program = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef uint32_t u32;
+#define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
+#define DIV_ROUND_UP(n,d) (((n)+(d)-1)/(d))
+#define PAGE_SIZE 4096
+#define PAGE_ALIGN(n) ALIGN(n,PAGE_SIZE)
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define DMA_ATTR_WRITE_COMBINE 1
+#define GFP_KERNEL 0
+#define V4L2_PIX_FMT_JPEG 2
+#define SZ_1K 1024
+#include "codec_hevc.h"
+''' + '\n'.join((buffer_ids, bitstream, work_sizes, workspace)) + r'''
+struct venc_core {void *dev;};
+struct venc_ctx {
+ struct venc_core *core;
+ u32 width,height,coded_width,dst_fmt;
+ struct {void *vaddr;uintptr_t paddr;u32 size;} buffers[VENC_BUFFER_COUNT];
+};
+static void *dma_alloc_coherent(void *dev,u32 size,uintptr_t *address,int flags)
+{
+ assert(size);*address=size;return address;
+}
+static void dma_free_attrs(void *dev,u32 size,void *ptr,uintptr_t address,unsigned attrs){}
+#define dev_err(...) ((void)0)
+''' + ''.join(function(venc, signature) for signature in (
+            'static u32 venc_coded_width(', 'static void venc_free_buffers(',
+            'static int venc_alloc_buffers(')) + r'''
+int main(void)
+{
+ struct venc_core core={0};
+ unsigned width,height;
+ printf("%u\n",SIZE_WORKSPACE);
+ while(scanf("%u %u",&width,&height)==2){
+  struct venc_ctx ctx={.core=&core,.width=width,.height=height};
+  ctx.coded_width=venc_coded_width(&ctx);
+  assert(!venc_alloc_buffers(&ctx));
+  u32 refs=ctx.buffers[VENC_REF0].size+ctx.buffers[VENC_REF1].size;
+  u32 scratch=0;
+  for(unsigned i=VENC_WORKSPACE;i<VENC_BUFFER_COUNT;i++)scratch+=ctx.buffers[i].size;
+  printf("%u %u\n",refs,scratch);
+ }
+ return 0;
+}
+'''
+        dimensions = [(32, 32), (642, 362), (1040, 720), (1920, 1080)]
+        inputs = ''.join(f'{width} {height}\n' for width, height in dimensions)
+        with tempfile.TemporaryDirectory() as directory:
+            source, binary = Path(directory) / 'layout.c', Path(directory) / 'layout'
+            source.write_text(program)
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                            '-I', str(ROOT / 'vdec'), str(source), '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary)], input=inputs, text=True, capture_output=True,
+                                    check=True, timeout=10)
+        workspace_row, *rows = result.stdout.splitlines()
+        self.assertEqual(len(rows), len(dimensions))
+        for size, row in zip(dimensions, rows):
+            allocation = CMA.budget('hevc', size, size, dpb_slots=6)['allocations_bytes']
+            self.assertEqual(int(workspace_row), allocation['decoder_workspace'])
+            self.assertEqual(tuple(map(int, row.split())),
+                             (allocation['encoder_reference_surfaces'], allocation['encoder_workspace']))

@@ -14,6 +14,12 @@ def sharing_source():
     sharing = (FIXTURES / 'vb2-dma-contig-sharing-5.15.79.c').read_text()
     encoder = (ROOT / 'venc/input.c').read_text()
     encoder = encoder[encoder.index('struct venc_import {'):encoder.index('static const struct vb2_mem_ops *venc_mmap_ops(')]
+    decoder = (ROOT / 'vdec/vdec.c').read_text()
+    queue_functions = []
+    for signature in ('u32 amvdec_get_output_size_wh(', 'static void process_num_buffers(',
+                      'static int vdec_queue_setup(', 'static bool vdec_capture_queue_fits('):
+        start = decoder.index(signature)
+        queue_functions.append(decoder[start:decoder.index('\n}', start) + 2])
     return r'''
 #include <assert.h>
 #include <errno.h>
@@ -22,10 +28,23 @@ def sharing_source():
 #include <stdlib.h>
 #include <string.h>
 typedef uintptr_t dma_addr_t;
+typedef uint32_t u32;
 typedef uint64_t u64;
 typedef unsigned refcount_t;
 enum dma_data_direction {DMA_BIDIRECTIONAL,DMA_TO_DEVICE,DMA_FROM_DEVICE,DMA_NONE};
 #define V4L2_MEMORY_DMABUF 4
+#define V4L2_MEMORY_MMAP 1
+#define V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE 9
+#define V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE 10
+#define V4L2_PIX_FMT_NV12M 1
+#define V4L2_PIX_FMT_YUV420M 2
+#define VDEC_REVISION_MESON8B 0
+#define SZ_64K 65536
+#define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
+#define min(a,b) ((a)<(b)?(a):(b))
+#define max(a,b) ((a)>(b)?(a):(b))
+#define max_t(t,a,b) max((t)(a),(t)(b))
+#include "capture-geometry.h"
 #define GFP_KERNEL 0
 #define U32_MAX UINT32_MAX
 #define DMA_ATTR_NO_KERNEL_MAPPING 1
@@ -43,8 +62,28 @@ enum dma_data_direction {DMA_BIDIRECTIONAL,DMA_TO_DEVICE,DMA_FROM_DEVICE,DMA_NON
 #define IS_ERR(e) ((uintptr_t)(e)>=(uintptr_t)-4095)
 struct mutex {bool locked;};
 struct device {unsigned refs,maps,unmaps,syncs,finishes;dma_addr_t offset;};
-struct vb2_queue {unsigned long dma_attrs,gfp_flags;enum dma_data_direction dma_dir;};
-struct vb2_buffer {struct vb2_queue *vb2_queue;};
+struct vb2_queue {
+ unsigned long dma_attrs,gfp_flags;enum dma_data_direction dma_dir;
+ unsigned type,memory,num_buffers,min_buffers_needed;void *drv_priv;
+ struct vb2_buffer *bufs[32];
+};
+struct vb2_buffer {
+ struct vb2_queue *vb2_queue;
+ unsigned num_planes;
+ struct {unsigned length;} planes[3];
+};
+struct amvdec_format {unsigned min_buffers,max_buffers;};
+struct amvdec_platform {unsigned revision;};
+struct amvdec_core {const struct amvdec_platform *platform;};
+struct amvdec_session {
+ struct amvdec_core *core;const struct amvdec_format *fmt_out;
+ struct meson_capture_geometry capture;
+ unsigned width,height,pixfmt_cap,ctrl_min_buf_capture,src_buffer_size,num_dst_bufs;
+};
+static unsigned capture_buffers;
+static void *vb2_get_drv_priv(struct vb2_queue *q){return q->drv_priv;}
+static unsigned v4l2_ctrl_g_ctrl(unsigned control){return control;}
+static bool amvdec_has_pool(struct amvdec_session *s){return s->core->platform->revision==VDEC_REVISION_MESON8B;}
 struct vb2_vmarea_handler {refcount_t *refcount;void (*put)(void *);void *arg;};
 struct vm_area_struct;
 struct vm_operations_struct {void (*open)(struct vm_area_struct *);void (*close)(struct vm_area_struct *);};
@@ -67,6 +106,7 @@ struct dma_buf {unsigned long size;void *priv;const struct dma_buf_ops *ops;unsi
 struct dma_buf_export_info {unsigned long size,flags;void *priv;const struct dma_buf_ops *ops;};
 #define DEFINE_DMA_BUF_EXPORT_INFO(n) struct dma_buf_export_info n={0}
 static unsigned wrappers,dma_live,freed,sg_live,attachments,vmaps,vunmaps,attempt;
+static size_t dma_bytes,dma_capacity=SIZE_MAX;
 static int fail_at=-1,map_error;static bool map_gap;
 static bool fail(void){return (int)attempt++==fail_at;}
 static void *kzalloc(size_t n,int flags){assert(!flags);if(fail())return NULL;wrappers++;void *p=calloc(1,n);assert(p);return p;}
@@ -76,11 +116,12 @@ static void mutex_lock(struct mutex *m){assert(!m->locked);m->locked=true;}
 static void mutex_unlock(struct mutex *m){assert(m->locked);m->locked=false;}
 static void *dma_alloc_attrs(struct device *d,unsigned long n,dma_addr_t *a,unsigned flags,unsigned long attrs){
  assert(d&&flags==8&&attrs<=1);if(fail())return NULL;
+ assert(dma_bytes<=dma_capacity);if(n>dma_capacity-dma_bytes)return NULL;
  static unsigned serial;*a=0x1000000+(serial++%16)*0x800000;
- void *p=malloc(n);assert(p);memset(p,0xa5,n);dma_live++;return p;
+ void *p=malloc(n);assert(p);memset(p,0xa5,n);dma_live++;dma_bytes+=n;return p;
 }
 static void dma_free_attrs(struct device *d,unsigned long n,void *p,dma_addr_t a,unsigned long attrs){
- assert(d&&n&&p&&a&&attrs<=1&&dma_live);dma_live--;freed++;free(p);
+ assert(d&&n&&p&&a&&attrs<=1&&dma_live&&dma_bytes>=n);dma_live--;dma_bytes-=n;freed++;free(p);
 }
 static struct device *get_device(struct device *d){d->refs++;return d;}
 static void put_device(struct device *d){assert(d->refs);d->refs--;}
@@ -155,7 +196,7 @@ static void dma_buf_detach(struct dma_buf *b,struct dma_buf_attachment *a){
 static struct sg_table *dma_buf_map_attachment(struct dma_buf_attachment *a,enum dma_data_direction dir){return a->dmabuf->ops->map(a,dir);}
 static void dma_buf_unmap_attachment(struct dma_buf_attachment *a,struct sg_table *s,enum dma_data_direction dir){a->dmabuf->ops->unmap(a,s,dir);}
 static void dma_buf_vunmap(struct dma_buf *b,struct dma_buf_map *m){assert(b&&m->vaddr);vunmaps++;}
-''' + lifetime + sharing + encoder + r'''
+''' + lifetime + sharing + encoder + '\n'.join(queue_functions) + r'''
 static void *dc_import(struct vb2_buffer *vb,struct device *d,struct dma_buf *b){
  dma_buf_get(b);void *p=vb2_dc_attach_dmabuf(vb,d,b,b->size);
  if(IS_ERR(p))dma_buf_put(b);
@@ -176,11 +217,84 @@ static void encoder_release(struct venc_import *p){
  if(p->sgt)venc_in_unmap(p);
  venc_in_detach(p);dma_buf_put(b);
 }
-static void empty(struct device *d){assert(!wrappers&&!dma_live&&!sg_live&&!attachments&&!d->refs);}
+static void empty(struct device *d){assert(!wrappers&&!dma_live&&!dma_bytes&&!sg_live&&!attachments&&!d->refs);}
+
+static void capture_resize(struct device *decoder,struct device *encoder)
+{
+ const struct amvdec_platform platform={.revision=VDEC_REVISION_MESON8B};
+ const struct amvdec_format format={.min_buffers=1,.max_buffers=24};
+ struct amvdec_core core={.platform=&platform};
+ struct amvdec_session session={.core=&core,.fmt_out=&format,.width=1280,.height=720,
+                                .pixfmt_cap=V4L2_PIX_FMT_NV12M,.ctrl_min_buf_capture=7};
+ struct vb2_queue queue={.gfp_flags=8,.dma_dir=DMA_BIDIRECTIONAL,.drv_priv=&session,
+                         .memory=V4L2_MEMORY_MMAP,.type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE};
+ struct vb2_buffer old={.vb2_queue=&queue,.num_planes=2};
+ struct vb2_dc_buf *storage[2];
+ struct venc_import *imports[2];
+ unsigned count=24,planes=0,sizes[3];
+
+ capture_buffers=5;
+ assert(!vdec_queue_setup(&queue,&count,&planes,sizes,NULL));
+ assert(count==5&&planes==2&&queue.min_buffers_needed==1);
+ assert(sizes[0]==983040&&sizes[1]==491520);
+ for(unsigned i=0;i<planes;i++){
+  old.planes[i].length=sizes[i];
+  storage[i]=vb2_dc_alloc(&old,decoder,sizes[i]);
+  assert(!IS_ERR(storage[i]));
+  struct dma_buf *exported=vb2_dc_get_dmabuf(&old,storage[i],0);
+  assert(exported);
+  imports[i]=encoder_import(&old,encoder,exported);
+  assert(!IS_ERR(imports[i])&&!venc_in_map(imports[i]));
+  dma_buf_put(exported);
+ }
+ size_t retained=dma_bytes;
+ queue.bufs[0]=&old;
+ queue.num_buffers=1;
+ assert(vdec_capture_queue_fits(&session,&queue));
+ session.width=1920;session.height=1080;
+ assert(!vdec_capture_queue_fits(&session,&queue));
+
+ /* The queue drops its old allocation, but the encoder still holds the import. */
+ for(unsigned i=0;i<planes;i++)vb2_dc_put(storage[i]);
+ queue.num_buffers=0;
+ queue.bufs[0]=NULL;
+ count=1;planes=0;
+ assert(!vdec_queue_setup(&queue,&count,&planes,sizes,NULL));
+ assert(count==1&&planes==2&&sizes[0]==2097152&&sizes[1]==1048576);
+ assert(dma_bytes==retained);
+
+ struct vb2_buffer next={.vb2_queue=&queue,.num_planes=planes};
+ dma_capacity=4*1024*1024;
+ struct vb2_dc_buf *luma=vb2_dc_alloc(&next,decoder,sizes[0]);
+ assert(!IS_ERR(luma));
+ assert(PTR_ERR(vb2_dc_alloc(&next,decoder,sizes[1]))==-ENOMEM);
+ vb2_dc_put(luma);
+ assert(dma_bytes==retained);
+ for(unsigned i=0;i<planes;i++){
+  const unsigned char *bytes=storage[i]->vaddr;
+  assert(bytes[0]==0xa5&&bytes[old.planes[i].length-1]==0xa5);
+  encoder_release(imports[i]);
+ }
+ empty(decoder);
+
+ for(unsigned i=0;i<planes;i++){
+  storage[i]=vb2_dc_alloc(&next,decoder,sizes[i]);
+  assert(!IS_ERR(storage[i]));
+  next.planes[i].length=sizes[i];
+ }
+ queue.bufs[0]=&next;
+ queue.num_buffers=1;
+ assert(vdec_capture_queue_fits(&session,&queue));
+ assert(dma_bytes==3*1024*1024);
+ for(unsigned i=0;i<planes;i++)vb2_dc_put(storage[i]);
+ dma_capacity=SIZE_MAX;
+ empty(decoder);
+}
+
 int main(void){
  struct device producer={0},consumer={.offset=0x10000000},second={.offset=0x20000000};
  struct vb2_queue queue={.gfp_flags=8,.dma_dir=DMA_BIDIRECTIONAL};
- struct vb2_buffer vb={&queue};
+ struct vb2_buffer vb={.vb2_queue=&queue};
  const unsigned sizes[]={2097152,1048576};
  for(unsigned order=0;order<4;order++){
   struct vb2_dc_buf *buf[2],*imported[2];struct venc_import *enc[2];
@@ -245,6 +359,7 @@ int main(void){
  dma_buf_map_attachment(e->attach,DMA_BIDIRECTIONAL);
  assert(!venc_in_map(e)&&e->contiguous);
  encoder_release(e);dc_release(p);dma_buf_put(b);vb2_dc_put(buf);empty(&producer);
+ capture_resize(&producer,&second);
  assert(!consumer.offset||consumer.maps==consumer.unmaps);
  assert(second.maps==second.unmaps&&consumer.syncs==consumer.finishes);
  (void)vmaps;return 0;
@@ -262,6 +377,7 @@ class Vb2CaptureSharingTests(unittest.TestCase):
             (root / 'test.c').write_text(sharing_source())
             subprocess.run(['cc', '-O1', '-Wall', '-Wextra', '-Werror',
                             '-Wno-unused-parameter', '-fsanitize=address,undefined',
-                            '-fno-pie', '-no-pie', str(root / 'test.c'), '-o', str(root / 'test')],
+                            '-fno-pie', '-no-pie', '-I', str(ROOT / 'vdec'), str(root / 'test.c'),
+                            '-o', str(root / 'test')],
                            check=True)
             subprocess.run([str(root / 'test')], check=True, timeout=15)
