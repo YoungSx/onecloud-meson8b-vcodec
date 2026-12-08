@@ -70,3 +70,15 @@ they match the kernel tarball pinned in `scripts/build-kernel.sh`.
 queue release cannot free memory held by user mappings/exported fds, and failed
 CMA allocation/mmap/export must not leak or acquire a false reference. This
 proves callback bookkeeping, not real DMA/cache coherence or available CMA.
+
+The sharing fixture [vb2-dma-contig-sharing-5.15.79.c](vb2-dma-contig-sharing-5.15.79.c)
+retains the unmodified DMA-BUF attachment, map/unmap, contiguous-span and
+prepare/finish functions from the same pinned videobuf2-dma-contig.c. SHA256:
+d2a38f826d6b6aa7f5d6f7738a3b92ddf2716f4d7c48bd188847ee0cb3cd18f2.
+The sharing test combines both fixtures with the real encoder import
+functions to check independent device mappings, imported references,
+forked VMA lifetime, producer queue reallocation and attachment/map failures.
+The decoder sync test combines prepare/finish with actual decoder queue
+initialization and conversion to check CPU padding survives bidirectional
+synchronization. DMA/cache operations are stubbed; these tests do not
+establish real cache coherence, CMA availability or whole ioctl behavior.

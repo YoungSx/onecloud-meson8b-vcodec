@@ -1535,6 +1535,8 @@ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 	dst_vq->io_modes = VB2_MMAP | VB2_DMABUF;
 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+	/* CPU padding/fallback writes must survive imported-plane DMA synchronization. */
+	dst_vq->bidirectional = !!sess->core->ge2d_dev;
 	dst_vq->ops = &vdec_vb2_ops;
 	dst_vq->mem_ops = &vb2_dma_contig_memops;
 	if (sess->core->platform->revision == VDEC_REVISION_MESON8B) {

@@ -16844,7 +16844,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,1940 @@
+@@ -0,0 +1,1942 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -18382,6 +18382,8 @@
 +	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 +	dst_vq->io_modes = VB2_MMAP | VB2_DMABUF;
 +	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
++	/* CPU padding/fallback writes must survive imported-plane DMA synchronization. */
++	dst_vq->bidirectional = !!sess->core->ge2d_dev;
 +	dst_vq->ops = &vdec_vb2_ops;
 +	dst_vq->mem_ops = &vb2_dma_contig_memops;
 +	if (sess->core->platform->revision == VDEC_REVISION_MESON8B) {
