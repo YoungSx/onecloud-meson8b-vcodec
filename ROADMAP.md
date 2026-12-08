@@ -7,10 +7,11 @@
 能力、精确部署来源和版本结论分别见[能力与限制](docs/validation.md)、
 [部署快照](docs/rollout-status.md)及[验证记录](docs/validation-records.md)。
 
-12-08 设备恢复后，`09fb5f2` 已正式安装并保留，默认 NEON、开机加载 enabled。
-原生 WMV3 长流、CPB 码控、GE2D 共享编码与重配取消已有本版实机证据。
+12-08 接受 v0.6.34 热部署，默认 NEON、开机加载 enabled。
+原生 WMV3 长流、CPB 码控、GE2D 共享编码与重配取消已在同字节的 `09fb5f2`
+模块上验收。
 共享链 CMA 仍曾采样到零，完整应用吞吐、持续余量和冷启动仍需继续验收。
-格式软件工具与真实硬件入口的范围见[当前记录](docs/validation-records.md#12-08-09fb5f2-正式部署与实机复验)。
+格式软件工具与真实硬件入口的范围见[当前记录](docs/validation-records.md#v0634-正式发行包与热部署)。
 其余开放项的下一条件如下：
 
 | 范围 | 主机进展与下一条件 | Issue |

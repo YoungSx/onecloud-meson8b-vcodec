@@ -148,14 +148,19 @@ MFDIN 直接读取应用写入的缓冲，驱动只清零行尾和底部填充�
 GE2D 直接写入 CAPTURE，编码器归还导入输入后缓冲才能复用。1080p 的
 五个共享缓冲约占 15 MiB，帧池、VIFIFO、workspace 和编码参考另计 CMA。
 
-标准 FFmpeg 的 `h264_v4l2m2m` 硬解到硬编码不走 dmabuf 交接，需要约 20 个
-解码 CAPTURE 缓冲；实测 `-num_capture_buffers` 取 12/16/20/24 时分别交付
+标准 FFmpeg 的 `h264_v4l2m2m` 硬解到硬编码使用 MMAP。7.0.2 的 120 帧
+1080p 样片在 `-num_capture_buffers` 取 12/16/20/24 时分别交付
 18/33/120/120 帧，5 缓冲时 FFmpeg 报
 `All capture buffers returned to userspace`。按当前 NV12M 布局，20 个连续
 1080p CAPTURE 缓冲需要 60 MiB，加上解码参考、编码和工作区后超过 64 MiB。
 20 个 720p 缓冲需要 28.125 MiB。按下方 H.264 示例的参考槽和 MV 数，1080p→720p
 链路在五缓冲时共请求 45.14 MiB，增至二十缓冲时请求 66.24 MiB。原版 FFmpeg 缺少设置 decoder
 CAPTURE 缩放的入口。直接 V4L2 客户端调用该接口，GStreamer 通过独立 `v4l2convert` 缩放。
+
+另一条四参考帧、重排深度 1 的 36 帧 1080p 流在五缓冲配置下，7.0.2 的硬解和
+硬转码分别交付 6 和 5 帧，8.1.3 均交付 5 帧。两版都报告 CAPTURE 缓冲
+耗尽，但返回 0。此配置的交付检查必须核对完整帧数和内容。
+[实测记录](validation-records.md#共享-cma-实测与-ffmpeg-五缓冲对照)
 
 [cma-budget.py](../scripts/cma-budget.py) 按当前 Meson8b H.264/HEVC 解码和
 H.264 编码的 DMA 请求计入压缩 OUTPUT、VIFIFO、解码工作区和参考槽、

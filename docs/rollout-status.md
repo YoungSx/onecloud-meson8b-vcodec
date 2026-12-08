@@ -1,6 +1,15 @@
 # 生产部署快照 / Deployment snapshot
 
-**12-08 正式安装来源 `09fb5f2`**
+**当前在役 v0.6.34**（源 `159aa3b106ae4bca887d3cc2b9300b09083b2e02`）。
+12-08 13:52 UTC 接受热部署，运行包 SHA-256 为
+`f7e5b89d7705a3286098f81df5f2f5204bc59a87495c6130cc2b5b1ef7cd1bdb`。
+main 与标签归档逐字节一致，模块和固件与 `09fb5f2` 一致。正式包临时启用 GE2D
+通过 6/6 幅散列和 PTS。安装后原版 FFmpeg 硬解、硬转码各 50/50，PTS 均匹配。
+默认 NEON、开机自启、帧池归零，四项核心服务和三项 HTTP 通过。
+保留完整 `09fb5f2` 回退包，验收后撤销独立计时器。
+[正式发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.34) · [部署验收](validation-records.md#v0634-正式发行包与热部署)
+
+**此前在役开发包 `09fb5f2`**
 （`09fb5f2cac86569a352479b1399f075eaf75efed`）。08:54 UTC 接受安装，
 运行包 SHA-256 为
 `26b3848dcb03b367919b98aa43d1ee7277f4ca5777c8c79d916c428be4f3cfe7`。

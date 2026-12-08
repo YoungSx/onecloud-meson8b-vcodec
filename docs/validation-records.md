@@ -5847,6 +5847,22 @@ Go 1.27.4）：18:16:33 CST 以 `fatal error: unknown caller pc` 在
 和三项 HTTP 200 后撤销。记录和载荷经 SHA-256 核对后在设备外归档。
 [客户端用法](usage.md#dma-buf-输入) · [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) · [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
 
+### 共享 CMA 实测与 FFmpeg 五缓冲对照
+
+`09fb5f2` 使用同一六幅 1080p H.264 流、五个连续 CAPTURE 缓冲和三个编码导入
+缓冲做原尺寸与 720p 对照。tracefs 捕获 190 条事件，两组各 31 项 CMA 分配
+均按 PFN 和页数配对释放。会话峰值为 11,583 页（45.246 MiB）和 8,679 页
+（33.902 MiB），与四参考槽、两个 MV 参考的 `cma-budget.py` 逐页相符。两组
+各交付 6/6，PTS/LAST/EOS 通过，GE2D 和编码各直读六幅，CPU 复制为零。
+720p 对双线性参考的最低逐帧 Y/U/V PSNR 为 40.25/44.08/42.96 dB。
+
+另一条 36 幅 1080p 流声明四个参考帧、重排深度为 1。相同五缓冲及管道输入下，
+7.0.2 硬解/硬转码交付 6/5 幅，8.1.3 两项各 5 幅。两版均报 CAPTURE 缓冲
+耗尽并返回 0。解码前缀的帧散列和 PTS 匹配参考。8.1.3 使用临时容器，映射
+编解码节点并附实际设备组。试验后均恢复默认 NEON，帧池归零，业务检查通过。
+持续 CMA 余量与完整应用吞吐继续跟踪。
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14#issuecomment-7517952832) · [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32#issuecomment-7517952368) · [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7#issuecomment-7518443894)
+
 ## 12-08 RV40、码控回放与连续 CAPTURE 预算
 
 RV30 与 RV40 共用 demux 包的混合端序 slice 偏移检查。RV40 读取标准尺寸、
@@ -5870,3 +5886,22 @@ RV30 的原始 FATE 样片 109 包和 174 个 slice 复验通过。[FATE RealVid
 编码端持有时，1080p 新帧在模拟额度内成功分配 Y，UV 分配失败。释放临时 Y 后
 旧帧内容与额度保留，释放旧导入后重配成功并最终清零。真实 DMA/缓存、CMA
 峰值、像素和吞吐仍需实机检查。[用法与边界](performance.md#固定连续-capture-共享池)
+
+## v0.6.34 正式发行包与热部署
+
+发行源为 `159aa3b106ae4bca887d3cc2b9300b09083b2e02`。`make test` 在工作树和
+独立解压的源码包各通过 309 项，main 与标签 CI 的主机和 ARM 构建通过。
+运行及源码归档分别逐字节一致，包内四个模块与固件匹配 `09fb5f2`。
+运行归档 SHA-256 为
+`f7e5b89d7705a3286098f81df5f2f5204bc59a87495c6130cc2b5b1ef7cd1bdb`。
+
+发行资产临时加载 GE2D 后，1080p 六幅与主机参考的全平面散列、PTS 和 LAST/EOS
+一致。12-08 13:52 UTC 接受安装。包内原版 FFmpeg 7.0.2 硬解 50/50 幅的全平面
+散列和 PTS 与独立软解匹配。硬转码 50/50 幅通过完整软解与编码封装前 PTS 比对，
+最低逐帧 Y/U/V PSNR 为 42.04/40.30/40.08 dB。
+
+安装后已加载模块 build ID、启动标识、固件和安装状态校验通过。
+`tailscaled` 和 `containerd` 的缓存与 O_DIRECT 读取一致。默认 NEON、开机自启、
+解码池归零、ext4 错误为零，四项核心服务和三项 HTTP 检查通过。
+保留完整 `09fb5f2` 回退包及设备外校验备份，验收后撤销独立回退计时器。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.34) · [主线 CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/48066324904) · [标签 CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/48071085640)
