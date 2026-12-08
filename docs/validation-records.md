@@ -5905,3 +5905,32 @@ RV30 的原始 FATE 样片 109 包和 174 个 slice 复验通过。[FATE RealVid
 解码池归零、ext4 错误为零，四项核心服务和三项 HTTP 检查通过。
 保留完整 `09fb5f2` 回退包及设备外校验备份，验收后撤销独立回退计时器。
 [发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.34) · [主线 CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/48066324904) · [标签 CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/48071085640)
+
+## 12-08 标准共享 HLS 的硬件缩放与静态探测
+
+用 v0.6.34 模块、GStreamer 1.16.3 和重建的原版 FFmpeg 7.0.2 验证
+`shared-transcode.py --size`。`v4l2convert` 两端保留源色彩属性。
+旧版 GStreamer 将标注 SMPTE 170M 的 HEVC 传递特性报为未知，导致解码器
+未开始交付。用标准 `capssetter` 统一到等价的 BT.601 色彩协商后复测通过。
+
+| 输入和输出 | 完整帧数 | 最低逐帧 Y/U/V PSNR (dB) | 会话 CMA 峰值 |
+| --- | ---: | --- | ---: |
+| H.264 1080p→1080p | 60/60 | 38.35/35.75/34.84 | 47.25 MiB |
+| H.264 1080p→720p | 60/60 | 38.29/39.27/38.60 | 49.15 MiB |
+| 四参考帧 H.264 1080p→720p | 36/36 | 38.94/39.84/38.83 | 60.39 MiB |
+| HEVC 640×480→320×240 | 36/36 | 35.81/43.23/42.02 | 22.04 MiB |
+
+四组均发布完整 HLS，解码 GE2D 直写和编码直读计数等于帧数，驱动
+记录的 CPU 帧复制为零。逐帧相对 PTS 偏差最多一个 90 kHz tick，997 Hz
+立体声最低块 SNR 约 32.98 dB，音画起止偏差不超过 21.34 ms。可逐笔核对的
+CMA 分配全部释放。独立转换面的开销包含在峰值中，持续余量与完整应用吞吐
+继续跟踪。[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) · [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
+
+旧静态 `ffprobe` 在默认 NEON 下读取同一 HLS 和单个 TS 可复现 SIGABRT。
+系统调用跟踪记录到 MPEG-TS 服务名转换加载系统 `ISO_6937.so` 和 glibc 2.31。
+以官方 `--disable-iconv` 重新构建后，两种输入均正常返回，跟踪中没有 gconv
+模块访问。独立检查按一个视频容器 tick 与音频采样舍入判定连续性，容差低于
+一帧。HEVC 首次超时后的即时卸载因引用尚在被拒绝，引用释放后独立计时器
+完成恢复。最终默认 NEON、帧池归零、启动标识、ext4 计数与业务均复核。
+长时运行与历史瞬时字节差异继续按各自条件验收。
+[#34 取证](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34#issuecomment-7522470051)
