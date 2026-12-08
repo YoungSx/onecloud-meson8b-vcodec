@@ -148,6 +148,27 @@ MFDIN 直接读取应用写入的缓冲，驱动只清零行尾和底部填充�
 GE2D 直接写入 CAPTURE，编码器归还导入输入后缓冲才能复用。1080p 的
 五个共享缓冲约占 15 MiB，帧池、VIFIFO、workspace 和编码参考另计 CMA。
 
+[cma-budget.py](../scripts/cma-budget.py) 按当前 Meson8b H.264/HEVC 解码和
+H.264 编码的 DMA 请求计入压缩 OUTPUT、VIFIFO、解码工作区和参考槽、
+连续 NV12M CAPTURE、编码参考和工作区。`--dpb-slots` 填实际分配的帧池槽数，
+H.264 的 `--h264-mv-refs` 填固件参考数，HEVC 的 `--coded` 可填裁剪前尺寸。
+编码从连续 CAPTURE 导入时共用分配。独立连续 MMAP 输入用
+`--encoder-mmap-buffers` 计入，可能触发的复制区用 `--encoder-staging` 计入。
+重配时每组仍被导出或导入方持有的完整旧缓冲可用 `--retained-capture` 计费。
+
+```sh
+python3 scripts/cma-budget.py h264 1920x1080 --dpb-slots 7 --h264-mv-refs 5
+python3 scripts/cma-budget.py h264 1920x1080 --dpb-slots 7 --h264-mv-refs 5 \
+  --encoder-mmap-buffers 4
+python3 scripts/cma-budget.py hevc 1920x1080 --coded 1920x1088 \
+  --capture 1280x720 --dpb-slots 6 --retained-capture 2@1920x1080
+```
+
+按示例中的五个 1080p CAPTURE、两个 1 MiB 压缩输入和七个 H.264 参考槽，
+共享链请求 56.49 MiB，四个独立连续编码输入会把请求量增至 68.44 MiB。
+共享链若另有三个旧 1080p 缓冲仍被持有，总额为 65.49 MiB。预算为指定配置的
+稳定分配合计，实际余量还取决于瞬时 DMA、CMA 碎片和系统其他分配。
+
 运行包的 `scripts/shared-transcode.py` 将共享链编码后的视频和原 AAC 音轨
 封装为 MPEG-TS 管道，再交给官方原版 FFmpeg 编码音频和生成 HLS。入口
 接受本地 MP4 的单路 H.264/HEVC 及可选单路 AAC，输出与输入同尺寸。

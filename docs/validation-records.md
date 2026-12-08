@@ -5734,3 +5734,27 @@ encoder `e9ef323f7f3edcfb34c2609cf6a0fcdb879804f5cd7a4ddc299af97e914b376e`。
 验收通过，碰撞拒绝前后分段 SHA-256 一致。直接测量的正常报告和日志成功发布，
 日志路径碰撞后 30 幅图像仍能全部解码。性能目标仍待实机验收。
 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)
+
+## 12-08 RV40、码控回放与连续 CAPTURE 预算
+
+RV30 与 RV40 共用 demux 包的混合端序 slice 偏移检查。RV40 读取标准尺寸、
+转义尺寸及继承标志，按图像核对 I/P/B 类型、时间戳、首宏块和后续 slice。
+公开 RV40 `spygames-2MB.rmvb` 的 521 个可解复用包包含 1,890 个 slice，
+其中 390 幅 B 帧。原版 FFmpeg 严格软解前 480 幅。样片尾部有已知容器截断。
+RV30 的原始 FATE 样片 109 包和 174 个 slice 复验通过。[FATE RealVideo 样片](https://fate-suite.ffmpeg.org/real/)
+
+额外核对 42 个公开 WMV3 流的序列头，早期语法样片中未找到带 B 帧的输入。
+`Video_Smoothing.wmv` 的 480 幅自然早期 I/P 经原生转换，原版 FFmpeg 的
+全帧散列和时间戳逐一相同。早期自然 B/BI 继续等待样片。[WMV3 样片](https://samples.ffmpeg.org/V-codecs/WMV9/Video_smoothing/)
+
+码控回归使用 FFmpeg 生成的 90 个 H.264 AU 回放真实选帧与记账回调。
+有理数参考核对目标/帧周期切换、CPB 扩缩、超限终止、重开和待应用控件的时序，
+并用三份经过 SHA-256 核对的归档 S805 输出复验 36 个 AU。P 帧 QP 上限和
+实际编码码量的验收见 [码控限制](rate-control.md)。
+
+连续 CAPTURE 预算计入解码与编码的已知 DMA 分配、独立连续编码输入和旧导出。
+预算的编码参考和工作区与实际分配函数对照，HEVC 工作区与当前源码宏对照。
+联合回归执行真实队列布局检查、5.15.79 vb2 分配和编码导入。720p 的旧帧被
+编码端持有时，1080p 新帧在模拟额度内成功分配 Y，UV 分配失败。释放临时 Y 后
+旧帧内容与额度保留，释放旧导入后重配成功并最终清零。真实 DMA/缓存、CMA
+峰值、像素和吞吐仍需实机检查。[用法与边界](performance.md#固定连续-capture-共享池)
