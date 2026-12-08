@@ -7,6 +7,9 @@ changed.
 
 ## Unreleased
 
+- Map decoder GE2D CAPTURE imports bidirectionally so DMA synchronization
+  preserves CPU padding and fallback writes. Check stock vb2 export/import
+  lifetime together with encoder imports, reallocation and forked mappings.
 - Normalize early WMV3 directly in the VC1L input path, preserve raw sequence
   state across header resend, and reject capacity or entropy failures before
   changing the input buffer. Reserve a bounded 2 KiB of normalization growth.

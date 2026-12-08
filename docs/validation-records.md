@@ -5663,3 +5663,35 @@ ESPARSER 增长/排空事务回归通过。
 encoder 和 GE2D 延续 efab7f7 的构建身份。所有检查在主机完成，
 未连接 WanOS；固件实际执行、全链 DMA/缓存、取消/重开、硬件性能、
 发版与部署继续等待实机验收。
+
+## 12-08 GE2D CAPTURE 同步方向与共享引用
+
+decoder 的 GE2D CAPTURE 队列改为双向 DMA。直接写入前由 CPU 清零的
+行尾/底部填充，以及 CPU 回退写入，都需要在导入面设备同步时保留；
+旧 DMA_FROM_DEVICE 方向在固定 ARMv7 实现中执行缓存失效，不能保证
+保留这些 CPU 写入。默认 NEON 和连续 CAPTURE 的分配器选择延续原行为。
+
+新增联调执行真实队列初始化、decoder 转换和固定 5.15.79 的 vb2
+prepare/finish 回调，以独立 CPU/设备视图检查填充清零、反复入队、
+几何切换及先 prepare、后 GE2D、再 finish 的顺序。fence 超时和容量
+不足不提交 DMA；命令失败仍配对 finish，不增加成功帧和复制计数。
+仅恢复旧方向时，该回归在运行时失败。
+
+另一项回归执行固定内核的分配、导出、VMA、attach/map/unmap/detach
+及真实编码器输入函数。每个下游设备使用独立 SG 映射，两个下游
+导入者、fork 后的 VMA 与用户 fd 分别持有引用；源队列释放后新分配
+不覆盖旧面，最后引用释放才归还 DMA 内存。四种释放顺序、导入
+分配失败、非连续范围、方向切换、缓存映射复用与解除 CPU 映射通过
+ASan/UBSan。调用方的 fd 引用取得和 DMA/缓存操作仍为主机替身，
+不是实际 STREAMOFF/REQBUFS 全栈或硬件并发验收。
+
+297 项 make test、C ASan/UBSan、shellcheck 和文档检查通过。
+原 5.15.79-meson 完整内核、外部/additive 及测试模块构建、
+79 份驱动源码一致性和 vermagic 通过。checkpatch 为零错误、
+零警告、零检查项。候选 decoder SHA-256 为
+75e787a6b98db297d4e43952e1f312d6a611f860f8b07d87aae10213595fe58d。
+encoder 与 GE2D 的模块散列延续 12-07 构建。
+全部操作在主机完成，未连接 WanOS，未发版或部署。真实 DMA/缓存、
+CMA 持续余量、全平面/PTS/EOS、取消重开及标准应用收益继续由
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) 和
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32) 验收。
