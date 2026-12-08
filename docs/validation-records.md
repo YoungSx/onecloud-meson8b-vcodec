@@ -5827,11 +5827,25 @@ Go 1.27.4）：18:16:33 CST 以 `fatal error: unknown caller pc` 在
 `-num_capture_buffers` 取 12/16/20/24 时分别交付 18/33/120/120 帧，
 5 缓冲时 FFmpeg 自身报
 `All capture buffers returned to userspace. Increase num_capture_buffers`。
-20 个 1080p 缓冲约需 62 MiB，已接近整块 64 MiB CMA 且不含参考帧，
-所以 5 缓冲共享池无法服务标准 FFmpeg 的 1080p 直通；缩放到 720p 的
-CAPTURE 面约 27.7 MiB 可行，但标准 FFmpeg 没有设置 CAPTURE 缩放大小的入口，
-共享缩放只能经本仓库客户端或 GStreamer 链使用。软件解码加硬件编码
+20 个 1080p 连续 CAPTURE 缓冲需 60 MiB。按七槽 H.264 参考池和五个 MV
+参考估算，1080p→720p 使用五缓冲共请求 45.14 MiB，二十缓冲则请求 66.24 MiB，
+超出 64 MiB CMA。原版 FFmpeg 缺少设置 decoder CAPTURE 缩放的入口。
+直接客户端使用该接口，GStreamer 使用独立 `v4l2convert`。软件解码加硬件编码
 120/120、硬件解码 120/120 均正常，说明编解码器本身无回归。
+
+### GE2D 超时、隔离和重载复验
+
+在同一 `09fb5f2` 的 `--shared-capture` 配置下，`res-switch-test` 用六幅
+1080p H.264 纹理、三个连续 CAPTURE 缓冲和独立输入 PTS 逐幅核对。
+`command_timeout_us=1` 时前三幅哈希和 PTS 与原版 FFmpeg 软解参考相同。
+第四幅触发 `-ETIMEDOUT`，第五、六幅因隔离返回 `-EIO`。恢复原超时参数后，
+新会话协商 `CAPTURE_SIZE=1280x720`，六幅仍全部返回 `-EIO`。两次均逐幅收到
+正确 PTS、两个零载荷平面及 `ERROR`，末幅带 `LAST`，随后收到 `EOS`。
+
+重载 GE2D 后同一输入 6/6 幅的全平面散列、PTS、LAST/EOS 与基线一致。
+每次关闭会话后解码池均归零，独立回退计时器在验证默认 NEON、四项核心服务
+和三项 HTTP 200 后撤销。记录和载荷经 SHA-256 核对后在设备外归档。
+[客户端用法](usage.md#dma-buf-输入) · [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) · [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
 
 ## 12-08 RV40、码控回放与连续 CAPTURE 预算
 

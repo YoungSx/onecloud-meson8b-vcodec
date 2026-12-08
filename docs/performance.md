@@ -151,10 +151,11 @@ GE2D 直接写入 CAPTURE，编码器归还导入输入后缓冲才能复用。1
 标准 FFmpeg 的 `h264_v4l2m2m` 硬解到硬编码不走 dmabuf 交接，需要约 20 个
 解码 CAPTURE 缓冲；实测 `-num_capture_buffers` 取 12/16/20/24 时分别交付
 18/33/120/120 帧，5 缓冲时 FFmpeg 报
-`All capture buffers returned to userspace`。20 个 1080p 缓冲约 62 MiB，
-已占满 64 MiB CMA 且不含参考帧，所以五缓冲固定池无法服务标准 FFmpeg 的
-1080p 直通。缩放到 720p 的 CAPTURE 约 27.7 MiB 可行，但标准 FFmpeg 没有
-设置 CAPTURE 缩放大小的入口，共享缩放只能经本仓库客户端或 GStreamer 链。
+`All capture buffers returned to userspace`。按当前 NV12M 布局，20 个连续
+1080p CAPTURE 缓冲需要 60 MiB，加上解码参考、编码和工作区后超过 64 MiB。
+20 个 720p 缓冲需要 28.125 MiB。按下方 H.264 示例的参考槽和 MV 数，1080p→720p
+链路在五缓冲时共请求 45.14 MiB，增至二十缓冲时请求 66.24 MiB。原版 FFmpeg 缺少设置 decoder
+CAPTURE 缩放的入口。直接 V4L2 客户端调用该接口，GStreamer 通过独立 `v4l2convert` 缩放。
 
 [cma-budget.py](../scripts/cma-budget.py) 按当前 Meson8b H.264/HEVC 解码和
 H.264 编码的 DMA 请求计入压缩 OUTPUT、VIFIFO、解码工作区和参考槽、

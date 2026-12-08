@@ -16,7 +16,7 @@
 | 范围 | 主机进展与下一条件 | Issue |
 | --- | --- | --- |
 | 可靠性与恢复 | 资源释放和恢复入口已有故障回归；整机失联、根文件系统错误、红灯启动阶段及冷启动仍需现场证据。 | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4)、[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)、[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
-| 共享链与性能 | 固定五缓冲候选、GE2D 错误传播、输出发布和采样清理有主机回归；真实 DMA/cache/fence、完整内容/音画时序与 1.3× 仍待验收。 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)、[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)、[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)、[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) |
+| 共享链与性能 | GE2D 格式、矩阵、翻转混合、预留 fence 和超时后重载已通过有界实机验收。持续 CMA 余量、标准应用完整音画链和 1.3× 吞吐仍待验收。 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)、[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)、[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) |
 | 现有格式与码控 | 早期 WMV3 已接入原生 TTBLK/4MV 转换，1,960 幅主机内容、错误回滚与 ARM 构建通过，实机仍待验收；低目标码率/严格 CBR 仍需同芯片可执行协议。保持 P 帧 QP32 上限，质量报告拒绝无效数值。 | [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)、[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
 | RealVideo | 全 slice RPR、混合端序偏移、截断及图内尺寸一致性已有回归；S805 FIFO/LMEM 与参考回收、官方 M2M 映射仍待接入。 | [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27) |
 | AVS、MVC 与 DivX | AVS AU、MVC 双视图软件参考与 DivX 原生路径已有依据；AVS/DIV3 标准接口、MVC 双视图 CAPTURE 契约及实际内容仍待完成。 | [#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18)、[#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28)、[#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) |
@@ -50,7 +50,7 @@ issue，同阶段的主机开发、回归和可独立验收任务继续推进。
 | 1 | P1 | 减少拷贝：已通过 `1080p->720p` DRM dumb(4) `vdec->venc` 60/60（`direct=60, copy_ns=0, wall=6342 ms`）与 12+ `1080p` dumb 耗尽 64 MiB CMA 测界；标准 `1080p` 管道收益与长稳待完成 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) |
 | 2 | P1 | GE2D缩放：`1080p->720p` 60/60 已通过回压及两种 `STREAMOFF`+重开；标准客户端及 `1080p` 全链待完成 | [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32) |
 | 3 | P1 | 持续测量并闭环官方工具/OpenList原命令的1080p视频+AAC/HLS收益；官方 7.0.2 `1080p` 300/300 约 `0.857×`，候选已通过 `vdec` 16B 对齐 NEON 与 `system_unbound_wq` 派发加速单解码/编码（`encode-test` `32.14 fps`、`dec_300` `8.21 s`），完整 MMAP 转码仍为 `0.82×`，复制和内存竞争继续测量（`av_300` `12.26 s`），`1.3×` 仍待完整链优化验收 | [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) |
-| 随主线分阶段 | P1 | GE2D图像处理：扩展格式/矩阵/旋转、9/9 纹理 alpha 混合（`max_err <= 1`）、单队列取消，以及 DMA 排空后模拟超时的隔离与重载通过。真实硬件超时与生产默认启用待验证。 | [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31) |
+| 随主线分阶段 | P1 | GE2D 图像处理：扩展格式、矩阵、旋转和纹理 alpha 混合通过。实机缩短命令期限后验证了错误传递、隔离及重载后的内容与资源回收。 | [#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)（已验收） |
 
 11-29 增量：标准 COMPOSE 与 CAPTURE 缓冲几何分离、共享取消消费者先停，
 已完成主机与12帧有界检查。后续修复3:2水平分段的奇数源推进后，同一独立
