@@ -10,6 +10,9 @@ changed.
 - Map decoder GE2D CAPTURE imports bidirectionally so DMA synchronization
   preserves CPU padding and fallback writes. Check stock vb2 export/import
   lifetime together with encoder imports, reallocation and forked mappings.
+- Size early WMV3 output after entropy conversion and allocate picture tracking
+  before rewriting the packet. Check exact-fit output and allocation recovery.
+- Discard fractional H.264 CPB credit when the bucket reaches capacity.
 - Normalize early WMV3 directly in the VC1L input path, preserve raw sequence
   state across header resend, and reject capacity or entropy failures before
   changing the input buffer. Reserve a bounded 2 KiB of normalization growth.

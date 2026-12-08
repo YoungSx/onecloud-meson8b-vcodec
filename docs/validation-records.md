@@ -5695,3 +5695,30 @@ encoder 与 GE2D 的模块散列延续 12-07 构建。
 CMA 持续余量、全平面/PTS/EOS、取消重开及标准应用收益继续由
 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) 和
 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32) 验收。
+
+## 12-08 WMV3 转换事务与 H.264 CPB 分数额度
+
+`4ce7bed` 直接从 Annex L 原始负载做早期 WMV3 转换，按规范化后的
+长度写入，省去额外的整包暂存。先分配 VC1 帧记录，再提交包字节和
+序列状态。主机用例覆盖 11,837 组原包、逐位变异和截断，以及 99 组
+容量/分配失败及其同状态重试。缩短一字节的 B 帧在恰好容纳最终
+输出的容量下成功，原路径返回 ENOSPC。[#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)
+
+四条早期 I/P 流共 1,960 帧，转换输出散列与已验证的独立转换器一致，
+原版 FFmpeg 6.1.1 的像素散列和时间戳逐帧相同。三个 320×240 自然
+RTM 样片各取 120 帧，其中 177 幅为 B 帧，重封装前后包字节、全帧
+散列和时间戳逐一相同。早期 B/BI 转换覆盖合成输入，仍待自然早期 B 流和
+实机内容、尾帧及取消重开验收。[自然样片](https://samples.ffmpeg.org/V-codecs/WMV9/)
+
+`6262662` 在 H.264 CPB 满桶时清除分数额度。30 fps、23,999 bps、
+1 KiB CPB 的测试先用满首帧额度，下一帧只补到 799 bit，100 字节 AU
+超出预算。独立有理数模型对照 24,800 个状态，覆盖动态控件、分数
+帧率、终态与重开、QP 饱和及媒体时间窗口。CAPTURE 发布失败的记账
+回归通过。低目标可达性与严格 CBR 继续跟踪。[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)
+
+301 项主机测试、C ASan/UBSan、shellcheck 和文档检查通过。
+原 5.15.79-meson 内核、外部/additive 模块、79 份源码一致性及
+vermagic 通过，checkpatch 零问题。主机候选模块 SHA-256 为
+decoder `36cea739f0d67d0975383f8563a7edf70e687ea011f61927110fa3fd17317af9`，
+encoder `e9ef323f7f3edcfb34c2609cf6a0fcdb879804f5cd7a4ddc299af97e914b376e`。
+此批仅完成主机验收。实机验收通过后再发版和部署。

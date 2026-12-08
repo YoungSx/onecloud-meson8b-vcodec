@@ -50,14 +50,16 @@ with `BITRATE`. Both zero preserves the existing behavior. Enabling requires
 both positive and peak at least the target. Limits are 100 Mbps and 32768 KiB.
 JPEG does not use this budget.
 
-峰值预算首次启用时从满缓冲开始，按协商帧周期补充额度，保留整数除法余数。
+峰值预算首次启用时从满缓冲开始，按协商帧周期补充额度。低于容量时累积
+整数除法余数，额度达到容量时清除余数。
 流内编码硬件重新初始化后继续使用本次 V4L2 流的剩余额度和余数。
 完成 AU 的全部字节（含 SPS/PPS）从额度扣除。单幅 AU 不能超过缓冲容量，
 连续帧的码量受缓冲加媒体时间峰值预算约束。收紧缓冲会夹紧剩余额度，
 增大缓冲或改峰值不会重新赠送一次突发。STREAMOFF/ON 才开启新会话预算。
 
 Enabling the peak budget starts it with full credits. Each negotiated frame
-period refills them, retaining fractional division carry. Hardware recovery
+period refills them. Fractional credit accumulates below capacity and is
+discarded when credits reach capacity. Hardware recovery
 within a V4L2 stream preserves the remaining credits and carry. Every completed access unit,
 including SPS/PPS, spends credits. One access unit cannot exceed the capacity;
 contiguous pictures are bounded by capacity plus the media-time peak allowance.
