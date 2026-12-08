@@ -369,6 +369,28 @@ time.sleep(30)
                 with self.assertRaises(ValueError):
                     measure.av_timeline(data, 0.08, 0.001)
 
+    def test_video_rounding_does_not_hide_a_missing_frame(self):
+        for second_pts in (1439, 1441):
+            data = self.timeline()
+            data['frames'][2]['best_effort_timestamp'] = second_pts
+            self.assertTrue(measure.av_timeline(data, 0.08, 0.002)['audio_timeline_checked'])
+        data = self.timeline()
+        data['streams'][0]['time_base'] = '1/25'
+        data['frames'][0].update(best_effort_timestamp=35, duration=1)
+        data['frames'][2].update(best_effort_timestamp=37, pkt_duration=1)
+        with self.assertRaisesRegex(ValueError, 'discontinuous video'):
+            measure.av_timeline(data, 0.08, 0.1)
+
+    def test_audio_rounds_to_samples_and_transport_ticks(self):
+        data = self.timeline()
+        data['streams'][1]['time_base'] = '1/90000'
+        data['frames'][1]['best_effort_timestamp'] = 126000
+        data['frames'][3]['best_effort_timestamp'] = 129598
+        self.assertTrue(measure.av_timeline(data, 0.08, 0.001)['audio_timeline_checked'])
+        data['frames'][3]['best_effort_timestamp'] = 129590
+        with self.assertRaisesRegex(ValueError, 'discontinuous audio'):
+            measure.av_timeline(data, 0.08, 0.001)
+
     def test_audio_video_skew_and_decoder_errors_are_failures(self):
         data = self.timeline()
         for frame in data["frames"]:

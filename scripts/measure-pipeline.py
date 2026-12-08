@@ -176,11 +176,12 @@ def av_timeline(data, audio_seconds, tolerance):
                 raise ValueError("missing or invalid decoded " + kind + " timing") from error
             if duration <= 0:
                 raise ValueError("nonpositive decoded " + kind + " duration")
-            # Permit only one timestamp tick/sample of container rounding.
-            rounding = max(time_base, Fraction(1, rate)) if kind == "audio" else 0
-            if ((previous is not None and pts <= previous) or
-                    (end is not None and abs(pts - end) > rounding)):
-                raise ValueError("discontinuous " + kind + " timestamps")
+            # Audio is rounded to both a sample and a container tick.
+            rounding = time_base + (Fraction(1, rate) if kind == "audio" else 0)
+            if previous is not None:
+                # Keep the tolerance below the preceding frame's duration.
+                if pts <= previous or abs(pts - end) > min(rounding, (end - previous) / 2):
+                    raise ValueError("discontinuous " + kind + " timestamps")
             if start is None:
                 start = pts
             end = pts + duration
