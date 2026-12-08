@@ -7,6 +7,15 @@ changed.
 
 ## Unreleased
 
+## v0.6.35 — 2026-12-08
+
+- Add opt-in GStreamer V4L2 downscaling to the shared HLS tool and preserve
+  BT.601 or BT.709 during negotiation.
+- Disable iconv in the standalone static upstream FFmpeg tools so reading
+  MPEG-TS does not load conversion modules from the target libc.
+- Validate audio and video timestamps with transport rounding bounded below
+  a full frame.
+
 ## v0.6.34 — 2026-12-08
 
 - Check terminal decoder CAPTURE errors with per-picture timestamps, empty
