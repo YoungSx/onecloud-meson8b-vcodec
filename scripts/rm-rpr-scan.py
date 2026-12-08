@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check every RV30 slice's RPR index using ffprobe's demuxed packets."""
+"""Check RV30 RPR and RV40 picture geometry in ffprobe's demuxed packets."""
 import argparse
 from collections import Counter
 import json
@@ -73,15 +73,13 @@ def vendor_lmem_words(extradata, base_size):
             "copied_words": count, "lmem_words": lmem}
 
 
-def slice_rpr_indices(packet, max_rpr):
-    if not 0 <= max_rpr <= 7:
-        raise ValueError("invalid RV30 RPR table size")
+def packet_slices(packet, codec):
     if not packet:
-        raise ValueError("empty RV30 packet")
+        raise ValueError(f"empty {codec} packet")
     count = packet[0] + 1
     payload = 1 + 8 * count
     if payload >= len(packet):
-        raise ValueError("RV30 slice table has no payload")
+        raise ValueError(f"{codec} slice table has no payload")
     offsets = []
     for start in range(1, payload, 8):
         # Match FFmpeg's mixed-endian slice-offset reader.
@@ -90,15 +88,21 @@ def slice_rpr_indices(packet, max_rpr):
     end = len(packet) - payload
     if (offsets[0] != 0 or offsets[-1] >= end
             or any(a >= b for a, b in zip(offsets, offsets[1:]))):
-        raise ValueError("invalid RV30 slice offsets")
+        raise ValueError(f"invalid {codec} slice offsets")
+    view = memoryview(packet)[payload:]
+    return [view[start:stop] for start, stop in zip(offsets, offsets[1:] + [end])]
 
+
+def rpr_indices(slices, max_rpr):
+    if not 0 <= max_rpr <= 7:
+        raise ValueError("invalid RV30 RPR table size")
     width = (max_rpr | 1).bit_length()
     indices = []
-    for number, (start, stop) in enumerate(zip(offsets, offsets[1:] + [end]), 1):
-        if stop - start < 4:
+    for number, data in enumerate(slices, 1):
+        if len(data) < 4:
             raise ValueError(f"slice {number}: truncated RV30 slice header")
         # RPR follows the first 25 bits of each RV30 slice header.
-        header = int.from_bytes(packet[payload + start:payload + start + 4], "big")
+        header = int.from_bytes(data[:4], "big")
         if header & 0xe4000000:
             raise ValueError(f"slice {number}: reserved RV30 slice header bits are set")
         index = (header >> (7 - width)) & ((1 << width) - 1)
@@ -108,32 +112,51 @@ def slice_rpr_indices(packet, max_rpr):
     return indices
 
 
+def slice_rpr_indices(packet, max_rpr):
+    return rpr_indices(packet_slices(packet, 'RV30'), max_rpr)
+
+
 def first_slice_rpr(packet, max_rpr):
     return slice_rpr_indices(packet, max_rpr)[0]
 
 
+def mb_start_bits(macroblocks):
+    limits = (0x2f, 0x62, 0x18b, 0x62f, 0x18bf)
+    return next((bits for limit, bits in zip(limits, (6, 7, 9, 11, 13))
+                 if macroblocks - 1 <= limit), 14)
+
+
+def macroblock_count(width, height):
+    return ((width + 15) // 16) * ((height + 15) // 16)
+
+
+def check_slice(headers, header, number, codec):
+    width, height, start = header['width'], header['height'], header['first_mb']
+    if start >= macroblock_count(width, height) or (number == 1 and start):
+        raise ValueError(f'slice {number}: invalid {codec} first macroblock')
+    if headers and start <= headers[-1]['first_mb']:
+        raise ValueError(f'slice {number}: {codec} macroblock starts are not increasing')
+    if headers and any(header[key] != headers[0][key]
+                       for key in ('width', 'height', 'pts', 'picture_type')):
+        raise ValueError(f'slice {number}: {codec} picture identity differs')
+    headers.append(header)
+
+
 def slice_headers(packet, sizes):
     """Read complete RV30 slice prefixes, including picture identity and MB start."""
-    indices = slice_rpr_indices(packet, len(sizes) - 1)
-    payload = 1 + 8 * len(indices)
-    offsets = []
-    for start in range(1, payload, 8):
-        order = 'little' if packet[start:start + 4] == b'\x01\0\0\0' else 'big'
-        offsets.append(int.from_bytes(packet[start + 4:start + 8], order))
-    stops = offsets[1:] + [len(packet) - payload]
+    slices = packet_slices(packet, 'RV30')
+    indices = rpr_indices(slices, len(sizes) - 1)
+    if len({sizes[index] for index in indices}) != 1:
+        raise ValueError('RV30 slice dimensions differ within one picture')
     headers = []
-    for number, (offset, stop, index) in enumerate(zip(offsets, stops, indices), 1):
+    for number, (data, index) in enumerate(zip(slices, indices), 1):
         width, height = sizes[index]
-        macroblocks = ((width + 15) // 16) * ((height + 15) // 16)
-        limits = (0x2f, 0x62, 0x18b, 0x62f, 0x18bf, 0x23ff)
-        widths = (6, 7, 9, 11, 13, 14)
-        mb_bits = next((bits for limit, bits in zip(limits, widths)
-                        if macroblocks - 1 <= limit), 14)
+        mb_bits = mb_start_bits(macroblock_count(width, height))
         total_bits = 25 + ((len(sizes) - 1) | 1).bit_length() + mb_bits + 1
         length = (total_bits + 7) // 8
-        if stop - offset < length:
+        if len(data) < length:
             raise ValueError(f'slice {number}: truncated RV30 macroblock header')
-        prefix = int.from_bytes(packet[payload + offset:payload + offset + length], 'big')
+        prefix = int.from_bytes(data[:length], 'big')
         consumed = 0
 
         def read(count):
@@ -150,19 +173,96 @@ def slice_headers(packet, sizes):
         read(((len(sizes) - 1) | 1).bit_length())
         first_mb = read(mb_bits)
         read(1)
-        if first_mb >= macroblocks or (number == 1 and first_mb):
-            raise ValueError(f'slice {number}: invalid RV30 first macroblock')
-        if headers and first_mb <= headers[-1]['first_mb']:
-            raise ValueError(f'slice {number}: RV30 macroblock starts are not increasing')
         # FFmpeg maps both I-picture codes to the same picture type.
         picture_type = 0 if picture_type == 1 else picture_type
         header = {'rpr': index, 'width': width, 'height': height, 'pts': pts,
                   'picture_type': picture_type, 'quantizer': quantizer, 'first_mb': first_mb}
-        if headers and any(header[key] != headers[0][key]
-                           for key in ('width', 'height', 'pts', 'picture_type')):
-            raise ValueError(f'slice {number}: RV30 picture identity differs')
-        headers.append(header)
+        check_slice(headers, header, number, 'RV30')
     return headers
+
+
+# FFmpeg n7.0.2 rv40data.h dimension codes. Zero selects escaped size units.
+RV40_WIDTHS = (160, 172, 240, 320, 352, 640, 704, 0)
+RV40_HEIGHTS = (120, 132, 144, 240, 288, 480, -8, -10, 180, 360, 576, 0)
+
+
+def rv40_dimension(read, sizes):
+    size = sizes[read(3)]
+    if size < 0:
+        size = sizes[-size + read(1)]
+    if size:
+        return size
+    while True:
+        part = read(8)
+        size += part * 4
+        if part != 255:
+            return size
+
+
+def rv40_slice_headers(packet, geometry):
+    """Read encoded RV40 sizes, inheriting geometry only where the header asks."""
+    headers = []
+    for number, data in enumerate(packet_slices(packet, 'RV40'), 1):
+        position = 0
+
+        def read(count):
+            nonlocal position
+            end = position + count
+            if end > len(data) * 8:
+                raise ValueError(f'slice {number}: truncated RV40 slice header')
+            value = int.from_bytes(data[position // 8:(end + 7) // 8], 'big')
+            position = end
+            shift = (-end) % 8
+            return (value >> shift) & ((1 << count) - 1)
+
+        reserved = read(1)
+        kind = read(2)
+        qp = read(5)
+        if read(2) or reserved:
+            raise ValueError(f'slice {number}: reserved RV40 slice header bits are set')
+        vlc_set = read(2)
+        read(1)
+        pts = read(13)
+        kind = 0 if kind == 1 else kind
+        width, height = geometry
+        if not kind or not read(1):
+            width, height = rv40_dimension(read, RV40_WIDTHS), rv40_dimension(read, RV40_HEIGHTS)
+        if width <= 0 or height <= 0:
+            raise ValueError(f'slice {number}: invalid RV40 picture dimensions')
+        first_mb = read(mb_start_bits(macroblock_count(width, height)))
+        check_slice(headers, {'width': width, 'height': height, 'pts': pts, 'picture_type': kind,
+                              'quantizer': qp, 'vlc_set': vlc_set, 'first_mb': first_mb}, number, 'RV40')
+        geometry = width, height
+    return headers
+
+
+def demuxed_packet(entry):
+    packet = hexdump_bytes(entry['data'])
+    if len(packet) != int(entry['size']):
+        raise ValueError('packet length differs from ffprobe size')
+    return packet
+
+
+def scan_rv40(path, base, packets):
+    geometry = base
+    sizes = set()
+    pictures = Counter()
+    slices = 0
+    for number, entry in enumerate(packets, 1):
+        try:
+            headers = rv40_slice_headers(demuxed_packet(entry), geometry)
+        except (KeyError, IndexError, ValueError) as error:
+            raise ValueError(f'packet {number}: {error}') from error
+        geometry = headers[0]['width'], headers[0]['height']
+        sizes.add(geometry)
+        pictures[('I', 'I', 'P', 'B')[headers[0]['picture_type']]] += 1
+        slices += len(headers)
+    if not pictures:
+        raise ValueError('no RV40 video packets')
+    return {'sample': str(path), 'codec': 'rv40', 'container_size': base,
+            'packets': sum(pictures.values()), 'slices': slices,
+            'picture_types': dict(sorted(pictures.items())), 'slice_headers_checked': True,
+            'selected_sizes': sorted(sizes), 'uses_multiple_sizes': len(sizes) > 1}
 
 
 def scan(path):
@@ -175,23 +275,21 @@ def scan(path):
         str(path),
     ]))
     streams = data.get("streams", [])
-    if not streams or streams[0].get("codec_name") != "rv30":
-        raise ValueError("expected an RV30 video stream")
+    if not streams or streams[0].get("codec_name") not in ('rv30', 'rv40'):
+        raise ValueError("expected an RV30 or RV40 video stream")
     stream = streams[0]
+    base = stream['width'], stream['height']
+    if stream['codec_name'] == 'rv40':
+        return scan_rv40(path, base, data.get('packets', []))
     extradata = hexdump_bytes(stream["extradata"])
-    sizes = rpr_sizes(extradata, (stream["width"], stream["height"]))
-    vendor = vendor_lmem_words(extradata, (stream["width"], stream["height"]))
+    sizes = rpr_sizes(extradata, base)
+    vendor = vendor_lmem_words(extradata, base)
     histogram = Counter()
     slice_histogram = Counter()
     for number, entry in enumerate(data.get("packets", []), 1):
         try:
-            packet = hexdump_bytes(entry["data"])
-            if len(packet) != int(entry["size"]):
-                raise ValueError("packet length differs from ffprobe size")
-            indices = slice_rpr_indices(packet, len(sizes) - 1)
-            if len({sizes[index] for index in indices}) != 1:
-                raise ValueError("RV30 slice dimensions differ within one picture")
-            slice_headers(packet, sizes)
+            headers = slice_headers(demuxed_packet(entry), sizes)
+            indices = [header['rpr'] for header in headers]
             histogram[indices[0]] += 1
             slice_histogram.update(indices)
         except (KeyError, IndexError, ValueError) as error:

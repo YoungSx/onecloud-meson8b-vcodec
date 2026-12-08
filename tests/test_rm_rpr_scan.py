@@ -1,4 +1,4 @@
-"""Exercise container geometry and RV30 slice-table boundaries."""
+"""Exercise RV30/RV40 container geometry and slice-table boundaries."""
 import importlib.util
 import json
 from pathlib import Path
@@ -12,6 +12,47 @@ SPEC.loader.exec_module(SCAN)
 
 EXTRADATA = bytes.fromhex("010b90303020200240342c245848")
 TABLE = b"\x00\x01\x00\x00\x00\x00\x00\x00\x00"
+
+
+def rv40_header(dimensions, first_mb=0, kind=0, pts=37, mb_bits=9):
+    bits = f'0{kind:02b}{12:05b}00{2:02b}0{pts:013b}'
+    if kind >= 2:
+        bits += '1' if dimensions is None else '0'
+    bits += (dimensions or '') + f'{first_mb:0{mb_bits}b}'
+    return int(bits.ljust((len(bits) + 7) // 8 * 8, '0'), 2).to_bytes((len(bits) + 7) // 8, 'big')
+
+
+class Rv40HeaderTests(unittest.TestCase):
+    def test_escape_size_and_reuse_across_slices_and_pictures(self):
+        # 576x320 escapes both dimensions; 720 macroblocks use an 11-bit index.
+        escaped = '11110010000111101010000'
+        first = rv40_header(escaped, kind=2, mb_bits=11)
+        second = rv40_header(None, first_mb=360, kind=2, mb_bits=11)
+        table = b'\x01' + TABLE[1:] + b'\x00\x00\x00\x01' + len(first).to_bytes(4, 'big')
+        headers = SCAN.rv40_slice_headers(table + first + second, (320, 240))
+        self.assertEqual(headers, [dict(width=576, height=320, pts=37, picture_type=2,
+                                        quantizer=12, vlc_set=2, first_mb=start)
+                                   for start in (0, 360)])
+        inputs = [table + first + second, TABLE + rv40_header(None, kind=3, mb_bits=11),
+                  TABLE + rv40_header('100011', kind=1)]  # I switches to 352x240.
+        packets = [{'size': len(packet), 'data': '\n00000000: ' + packet.hex() + '  ignored\n'}
+                   for packet in inputs]
+        result = SCAN.scan_rv40(Path('input.rm'), (320, 240), packets)
+        self.assertEqual(result['picture_types'], {'I': 1, 'P': 1, 'B': 1})
+        self.assertEqual(result['selected_sizes'], [(352, 240), (576, 320)])
+        self.assertEqual(result['slices'], 4)
+
+    def test_reserved_bits_and_invalid_later_slices_are_rejected(self):
+        first = rv40_header('100011', kind=2)
+        table = b'\x01' + TABLE[1:] + b'\x01\x00\x00\x00' + len(first).to_bytes(4, 'little')
+        for second in (rv40_header(None, kind=2), rv40_header(None, 330, 2),
+                       rv40_header(None, 100, 2, pts=38), rv40_header(None, 100, 3),
+                       rv40_header('011011', 100, 2), rv40_header(None, 100, 2)[:-1]):
+            with self.subTest(second=second), self.assertRaisesRegex(ValueError, 'slice 2:'):
+                SCAN.rv40_slice_headers(table + first + second, (352, 240))
+        reserved = bytes([first[0] | 0x80]) + first[1:]
+        with self.assertRaisesRegex(ValueError, 'reserved RV40'):
+            SCAN.rv40_slice_headers(TABLE + reserved, (352, 240))
 
 
 class Rv30RprTests(unittest.TestCase):
