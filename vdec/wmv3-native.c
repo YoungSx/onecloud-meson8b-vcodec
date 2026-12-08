@@ -982,7 +982,8 @@ static int wmv3_normalize_picture(const u8 *data, u32 length, u8 *output, u32 ca
 	    (p.sequence & ((1 << 29) | (1 << 28) | (1 << 18) | (1 << 17) | (1 << 10) | (1 << 8))) ||
 	    !(p.sequence & (1 << 16)))
 		return -EOPNOTSUPP;
-	if (!width || !height || width > 1920 || height > 1080 || !length || length > 0xffffff)
+	if (!width || !height || width > 1920 || height > 1080 ||
+	    !length || length > WMV3_FRAME_SIZE_MASK)
 		return -EINVAL;
 	p.width = (width + 15) / 16;
 	p.height = (height + 15) / 16;
@@ -1018,8 +1019,6 @@ static int wmv3_normalize_picture(const u8 *data, u32 length, u8 *output, u32 ca
 			else
 				wmv3_b_mb(&p);
 	ret = p.reader.error ? p.reader.error : wmv3_render(&p, output, capacity);
-	if (ret > 0 && (u32)ret > length + WMV3_NATIVE_GROWTH)
-		ret = -ENOSPC;
 	kvfree(p.work);
 	return ret;
 }
@@ -1028,50 +1027,33 @@ int wmv3_prepare_native_packet(u8 *data, u32 length, u32 capacity, u32 width, u3
 			       struct wmv3_input *input)
 {
 	struct wmv3_input state = *input;
-	u32 offset = state.sequence_seen ? 0 : 36;
+	u32 offset = state.sequence_seen ? 0 : WMV3_SEQUENCE_HEADER_SIZE;
 	u32 prefix = wmv3_packet_prefix(&state), extent;
-	u8 *copy, *normalized;
+	u8 *normalized;
 	const u8 *sequence;
-	int ret, payload;
+	int frame_size, ret;
 
 	if (!data || length > capacity || length < offset + WMV3_FRAME_HEADER_SIZE)
 		return -EINVAL;
 	sequence = offset ? data + 8 : state.sequence;
 	if (sequence[3] & 1)
 		return wmv3_prepare_packet(data, length, capacity, width, height, input);
-	extent = min_t(u64, capacity, (u64)length + WMV3_NATIVE_PACKET_GROWTH);
-	copy = kvzalloc(extent, GFP_KERNEL);
-	if (!copy)
+	frame_size = wmv3_read_packet(data, length, width, height, &state);
+	if (frame_size < 0)
+		return frame_size;
+	if (capacity <= prefix)
+		return -ENOSPC;
+	extent = min_t(u32, frame_size + WMV3_NATIVE_GROWTH, WMV3_FRAME_SIZE_MASK);
+	extent = min_t(u32, extent, capacity - prefix);
+	normalized = kvzalloc(extent, GFP_KERNEL);
+	if (!normalized)
 		return -ENOMEM;
-	memcpy(copy, data, length);
-	ret = wmv3_prepare_packet(copy, length, extent, width, height, &state);
-	if (ret < 0)
-		goto free_copy;
-	if (extent <= prefix) {
-		ret = -ENOSPC;
-		goto free_copy;
+	ret = wmv3_normalize_picture(data + offset + WMV3_FRAME_HEADER_SIZE, frame_size,
+				     normalized, extent, width, height, state.sequence);
+	if (ret >= 0) {
+		ret = wmv3_write_packet(data, normalized, ret, width, height, &state, true);
+		*input = state;
 	}
-	normalized = kvzalloc(extent - prefix, GFP_KERNEL);
-	if (!normalized) {
-		ret = -ENOMEM;
-		goto free_copy;
-	}
-	payload = wmv3_normalize_picture(copy + prefix, ret - prefix, normalized, extent - prefix,
-					 width, height, state.sequence);
-	if (payload < 0) {
-		ret = payload;
-		goto free_normalized;
-	}
-	if (prefix > WMV3_FRAME_PREFIX_SIZE)
-		copy[29] |= 1;
-	wmv3_prefix(copy + prefix - WMV3_FRAME_PREFIX_SIZE, 0x0d, payload);
-	memcpy(data, copy, prefix);
-	memcpy(data + prefix, normalized, payload);
-	*input = state;
-	ret = prefix + payload;
-free_normalized:
 	kvfree(normalized);
-free_copy:
-	kvfree(copy);
 	return ret;
 }

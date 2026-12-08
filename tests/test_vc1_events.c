@@ -143,7 +143,15 @@ int main(void){
  memmove(data+13,data,47);memset(data,0xa5,13);
  vb=(struct vb2_v4l2_buffer){.vb2_buf={.data=data,.payload=60,.capacity=sizeof(data),.timestamp=123,.planes={{13}}}};
  session.width=640;assert(codec_vc1_inspect_input(&session,&vb.vb2_buf,0)==-EINVAL&&!state.wmv3.sequence_seen);
- session.width=320;assert(!codec_vc1_inspect_input(&session,&vb.vb2_buf,0)&&state.wmv3.sequence_seen&&vb.vb2_buf.payload==68);session.esparser_queued_bufs++;
+ assert(!allocations&&!state.pending);
+ session.width=320;
+ u8 saved[sizeof(data)];memcpy(saved,data,sizeof(saved));
+ fail_alloc=true;
+ assert(codec_vc1_inspect_input(&session,&vb.vb2_buf,0)==-ENOMEM);
+ fail_alloc=false;
+ assert(!state.wmv3.sequence_seen&&!state.pending&&!allocations);
+ assert(vb.vb2_buf.payload==60&&!memcmp(data,saved,sizeof(data)));
+ assert(!codec_vc1_inspect_input(&session,&vb.vb2_buf,0)&&state.wmv3.sequence_seen&&vb.vb2_buf.payload==68);session.esparser_queued_bufs++;
  assert(!memcmp(data+65,"abc",3));for(u32 i=0;i<13;i++)assert(data[i]==0xa5);
  finish_input();codec_vc1_picture_done(&session,0,0,0);assert(delivered==1&&queued[0].timestamp==123&&!session.esparser_queued_bufs);reset();
  /* Typed LMEM tails must map the last B before the older coded reference. */

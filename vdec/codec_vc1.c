@@ -130,26 +130,12 @@ static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffe
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 	struct amvdec_picture *event;
 	struct vc1_frame *frame = NULL;
+	bool annex_l = sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L;
 	bool skipped = false, nonreference = false;
 	u32 field = V4L2_FIELD_NONE;
 	int ret;
 
-	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L) {
-		u8 *data = amvdec_input_data(vb);
-		u8 flags, type;
-		u32 prefix = wmv3_packet_prefix(&vc1->wmv3);
-
-		ret = wmv3_prepare_native_packet(data, amvdec_input_size(vb),
-						 amvdec_input_capacity(vb),
-						 sess->width, sess->height, &vc1->wmv3);
-		if (ret < 0)
-			return ret;
-		amvdec_input_set_size(vb, ret);
-		flags = vc1->wmv3.sequence[3];
-		type = data[prefix];
-		type <<= 2 + !!(flags & 2) + !!(flags & 0x80);
-		nonreference = (flags & WMV3_MAX_B_FRAMES_MASK) && !(type & 0xc0);
-	} else {
+	if (!annex_l) {
 		ret = vc1_input_picture(&vc1->sequence, amvdec_input_data(vb),
 					amvdec_input_size(vb), &skipped);
 		if (ret)
@@ -169,6 +155,24 @@ static int codec_vc1_inspect_input(struct amvdec_session *sess, struct vb2_buffe
 		frame = kzalloc(sizeof(*frame), GFP_KERNEL);
 		if (!frame)
 			return -ENOMEM;
+		if (annex_l) {
+			u8 *data = amvdec_input_data(vb);
+			u32 prefix = wmv3_packet_prefix(&vc1->wmv3);
+			u8 flags, type;
+
+			ret = wmv3_prepare_native_packet(data, amvdec_input_size(vb),
+							 amvdec_input_capacity(vb),
+							 sess->width, sess->height, &vc1->wmv3);
+			if (ret < 0) {
+				kfree(frame);
+				return ret;
+			}
+			amvdec_input_set_size(vb, ret);
+			flags = vc1->wmv3.sequence[3];
+			type = data[prefix];
+			type <<= 2 + !!(flags & 2) + !!(flags & 0x80);
+			nonreference = (flags & WMV3_MAX_B_FRAMES_MASK) && !(type & 0xc0);
+		}
 		event = &frame->picture;
 		frame->last = event;
 		frame->events = 1;

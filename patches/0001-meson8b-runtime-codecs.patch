@@ -5251,7 +5251,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_vc1.c
-@@ -0,0 +1,558 @@
+@@ -0,0 +1,562 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -5384,26 +5384,12 @@
 +	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
 +	struct amvdec_picture *event;
 +	struct vc1_frame *frame = NULL;
++	bool annex_l = sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L;
 +	bool skipped = false, nonreference = false;
 +	u32 field = V4L2_FIELD_NONE;
 +	int ret;
 +
-+	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VC1_ANNEX_L) {
-+		u8 *data = amvdec_input_data(vb);
-+		u8 flags, type;
-+		u32 prefix = wmv3_packet_prefix(&vc1->wmv3);
-+
-+		ret = wmv3_prepare_native_packet(data, amvdec_input_size(vb),
-+						 amvdec_input_capacity(vb),
-+						 sess->width, sess->height, &vc1->wmv3);
-+		if (ret < 0)
-+			return ret;
-+		amvdec_input_set_size(vb, ret);
-+		flags = vc1->wmv3.sequence[3];
-+		type = data[prefix];
-+		type <<= 2 + !!(flags & 2) + !!(flags & 0x80);
-+		nonreference = (flags & WMV3_MAX_B_FRAMES_MASK) && !(type & 0xc0);
-+	} else {
++	if (!annex_l) {
 +		ret = vc1_input_picture(&vc1->sequence, amvdec_input_data(vb),
 +					amvdec_input_size(vb), &skipped);
 +		if (ret)
@@ -5423,6 +5409,24 @@
 +		frame = kzalloc(sizeof(*frame), GFP_KERNEL);
 +		if (!frame)
 +			return -ENOMEM;
++		if (annex_l) {
++			u8 *data = amvdec_input_data(vb);
++			u32 prefix = wmv3_packet_prefix(&vc1->wmv3);
++			u8 flags, type;
++
++			ret = wmv3_prepare_native_packet(data, amvdec_input_size(vb),
++							 amvdec_input_capacity(vb),
++							 sess->width, sess->height, &vc1->wmv3);
++			if (ret < 0) {
++				kfree(frame);
++				return ret;
++			}
++			amvdec_input_set_size(vb, ret);
++			flags = vc1->wmv3.sequence[3];
++			type = data[prefix];
++			type <<= 2 + !!(flags & 2) + !!(flags & 0x80);
++			nonreference = (flags & WMV3_MAX_B_FRAMES_MASK) && !(type & 0xc0);
++		}
 +		event = &frame->picture;
 +		frame->last = event;
 +		frame->events = 1;
@@ -21449,7 +21453,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/wmv3-header.h
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,135 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON8B_WMV3_HEADER_H
 +#define MESON8B_WMV3_HEADER_H
@@ -21457,6 +21461,8 @@
 +#define WMV3_FRAME_PREFIX_SIZE	22
 +#define WMV3_SEQUENCE_PREFIX_SIZE	30
 +#define WMV3_FRAME_HEADER_SIZE	8
++#define WMV3_SEQUENCE_HEADER_SIZE	36
++#define WMV3_FRAME_SIZE_MASK	0xffffff
 +#define WMV3_MAX_PACKET_GROWTH	(WMV3_SEQUENCE_PREFIX_SIZE + \
 +				 WMV3_FRAME_PREFIX_SIZE - WMV3_FRAME_HEADER_SIZE)
 +/* RAW skip flags plus at most one compensated 4MV differential per MB row. */
@@ -21510,19 +21516,14 @@
 +	header[21] = 0x88;
 +}
 +
-+/* Annex L: first buffer contains the 36-byte sequence and one complete frame;
-+ * subsequent buffers each contain an 8-byte frame header and its picture.
-+ */
-+static inline int wmv3_prepare_packet(u8 *data, u32 length, u32 capacity,
-+				      u32 width, u32 height, struct wmv3_input *input)
++/* Read one complete Annex L picture and stage its sequence in a private copy. */
++static inline int wmv3_read_packet(const u8 *data, u32 length, u32 width, u32 height,
++				   struct wmv3_input *state)
 +{
-+	u8 header[WMV3_SEQUENCE_PREFIX_SIZE + WMV3_FRAME_PREFIX_SIZE];
-+	const u8 *sequence = input->sequence;
-+	u32 offset = input->sequence_seen ? 0 : 36;
-+	u32 prefix = wmv3_packet_prefix(input);
++	u32 offset = state->sequence_seen ? 0 : WMV3_SEQUENCE_HEADER_SIZE;
 +	u32 frame_size, flags;
 +
-+	if (!data || length > capacity || length < offset + WMV3_FRAME_HEADER_SIZE)
++	if (!data || length < offset + WMV3_FRAME_HEADER_SIZE)
 +		return -EINVAL;
 +	if (offset) {
 +		if (data[3] != 0xc5 || wmv3_le32(data + 4) != 4 ||
@@ -21532,37 +21533,65 @@
 +			return -EINVAL;
 +		if ((data[8] >> 6) > 1)
 +			return -EOPNOTSUPP;
-+		sequence = data + 8;
 +	}
++	flags = wmv3_le32(data + offset);
++	frame_size = flags & WMV3_FRAME_SIZE_MASK;
++	if (!frame_size || (flags & 0x7f000000) ||
++	    frame_size != length - offset - WMV3_FRAME_HEADER_SIZE)
++		return -EINVAL;
++	if (offset)
++		memcpy(state->sequence, data + 8, sizeof(state->sequence));
++	return frame_size;
++}
++
++static inline int wmv3_write_packet(u8 *data, const u8 *payload, u32 frame_size,
++				    u32 width, u32 height, struct wmv3_input *state, bool rtm)
++{
++	u8 header[WMV3_SEQUENCE_PREFIX_SIZE + WMV3_FRAME_PREFIX_SIZE];
++	u32 prefix = wmv3_packet_prefix(state);
++
 +	if (prefix > WMV3_FRAME_PREFIX_SIZE) {
 +		wmv3_prefix(header, 0x10, 8);
 +		header[22] = width >> 8;
 +		header[23] = width;
 +		header[24] = height >> 8;
 +		header[25] = height;
-+		memcpy(header + 26, sequence, sizeof(input->sequence));
++		memcpy(header + 26, state->sequence, sizeof(state->sequence));
++		header[29] |= rtm;
 +	}
-+	flags = wmv3_le32(data + offset);
-+	frame_size = flags & 0xffffff;
-+	if (!frame_size || (flags & 0x7f000000) ||
-+	    frame_size != length - offset - WMV3_FRAME_HEADER_SIZE)
-+		return -EINVAL;
-+	if (capacity < prefix || frame_size > capacity - prefix)
-+		return -ENOSPC;
-+	if (offset)
-+		memcpy(input->sequence, sequence, sizeof(input->sequence));
 +	wmv3_prefix(header + prefix - WMV3_FRAME_PREFIX_SIZE, 0x0d, frame_size);
-+	memmove(data + prefix, data + offset + WMV3_FRAME_HEADER_SIZE, frame_size);
++	memmove(data + prefix, payload, frame_size);
 +	memcpy(data, header, prefix);
-+	input->sequence_seen = true;
-+	input->send_sequence = false;
++	state->sequence_seen = true;
++	state->send_sequence = false;
 +	return prefix + frame_size;
++}
++
++static inline int wmv3_prepare_packet(u8 *data, u32 length, u32 capacity,
++				      u32 width, u32 height, struct wmv3_input *input)
++{
++	struct wmv3_input state = *input;
++	u32 offset = state.sequence_seen ? 0 : WMV3_SEQUENCE_HEADER_SIZE;
++	u32 prefix = wmv3_packet_prefix(&state);
++	int ret;
++
++	if (length > capacity)
++		return -EINVAL;
++	ret = wmv3_read_packet(data, length, width, height, &state);
++	if (ret < 0)
++		return ret;
++	if (capacity < prefix || (u32)ret > capacity - prefix)
++		return -ENOSPC;
++	ret = wmv3_write_packet(data, data + offset + WMV3_FRAME_HEADER_SIZE, ret,
++				width, height, &state, false);
++	*input = state;
++	return ret;
 +}
 +
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/wmv3-native.c
-@@ -0,0 +1,1077 @@
+@@ -0,0 +1,1059 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Bounded WMV3 entropy normalization for the S805 RTM-only input path.
@@ -22547,7 +22576,8 @@
 +	    (p.sequence & ((1 << 29) | (1 << 28) | (1 << 18) | (1 << 17) | (1 << 10) | (1 << 8))) ||
 +	    !(p.sequence & (1 << 16)))
 +		return -EOPNOTSUPP;
-+	if (!width || !height || width > 1920 || height > 1080 || !length || length > 0xffffff)
++	if (!width || !height || width > 1920 || height > 1080 ||
++	    !length || length > WMV3_FRAME_SIZE_MASK)
 +		return -EINVAL;
 +	p.width = (width + 15) / 16;
 +	p.height = (height + 15) / 16;
@@ -22583,8 +22613,6 @@
 +			else
 +				wmv3_b_mb(&p);
 +	ret = p.reader.error ? p.reader.error : wmv3_render(&p, output, capacity);
-+	if (ret > 0 && (u32)ret > length + WMV3_NATIVE_GROWTH)
-+		ret = -ENOSPC;
 +	kvfree(p.work);
 +	return ret;
 +}
@@ -22593,51 +22621,34 @@
 +			       struct wmv3_input *input)
 +{
 +	struct wmv3_input state = *input;
-+	u32 offset = state.sequence_seen ? 0 : 36;
++	u32 offset = state.sequence_seen ? 0 : WMV3_SEQUENCE_HEADER_SIZE;
 +	u32 prefix = wmv3_packet_prefix(&state), extent;
-+	u8 *copy, *normalized;
++	u8 *normalized;
 +	const u8 *sequence;
-+	int ret, payload;
++	int frame_size, ret;
 +
 +	if (!data || length > capacity || length < offset + WMV3_FRAME_HEADER_SIZE)
 +		return -EINVAL;
 +	sequence = offset ? data + 8 : state.sequence;
 +	if (sequence[3] & 1)
 +		return wmv3_prepare_packet(data, length, capacity, width, height, input);
-+	extent = min_t(u64, capacity, (u64)length + WMV3_NATIVE_PACKET_GROWTH);
-+	copy = kvzalloc(extent, GFP_KERNEL);
-+	if (!copy)
++	frame_size = wmv3_read_packet(data, length, width, height, &state);
++	if (frame_size < 0)
++		return frame_size;
++	if (capacity <= prefix)
++		return -ENOSPC;
++	extent = min_t(u32, frame_size + WMV3_NATIVE_GROWTH, WMV3_FRAME_SIZE_MASK);
++	extent = min_t(u32, extent, capacity - prefix);
++	normalized = kvzalloc(extent, GFP_KERNEL);
++	if (!normalized)
 +		return -ENOMEM;
-+	memcpy(copy, data, length);
-+	ret = wmv3_prepare_packet(copy, length, extent, width, height, &state);
-+	if (ret < 0)
-+		goto free_copy;
-+	if (extent <= prefix) {
-+		ret = -ENOSPC;
-+		goto free_copy;
++	ret = wmv3_normalize_picture(data + offset + WMV3_FRAME_HEADER_SIZE, frame_size,
++				     normalized, extent, width, height, state.sequence);
++	if (ret >= 0) {
++		ret = wmv3_write_packet(data, normalized, ret, width, height, &state, true);
++		*input = state;
 +	}
-+	normalized = kvzalloc(extent - prefix, GFP_KERNEL);
-+	if (!normalized) {
-+		ret = -ENOMEM;
-+		goto free_copy;
-+	}
-+	payload = wmv3_normalize_picture(copy + prefix, ret - prefix, normalized, extent - prefix,
-+					 width, height, state.sequence);
-+	if (payload < 0) {
-+		ret = payload;
-+		goto free_normalized;
-+	}
-+	if (prefix > WMV3_FRAME_PREFIX_SIZE)
-+		copy[29] |= 1;
-+	wmv3_prefix(copy + prefix - WMV3_FRAME_PREFIX_SIZE, 0x0d, payload);
-+	memcpy(data, copy, prefix);
-+	memcpy(data + prefix, normalized, payload);
-+	*input = state;
-+	ret = prefix + payload;
-+free_normalized:
 +	kvfree(normalized);
-+free_copy:
-+	kvfree(copy);
 +	return ret;
 +}
 --- /dev/null

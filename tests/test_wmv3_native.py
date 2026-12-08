@@ -48,7 +48,7 @@ static void transaction_tests(const char *file){
  u32 length=44+(wmv3_le32(data+36)&0xffffff),capacity=length+WMV3_NATIVE_PACKET_GROWTH;
  u8 *original=malloc(capacity),*work=malloc(capacity);assert(original&&work);
  memset(original,0xa5,capacity);memcpy(original,data,length);
- for(int fail=0;fail<3;fail++){
+ for(int fail=0;fail<2;fail++){
   struct wmv3_input state={0},saved=state;
   memcpy(work,original,capacity);fail_at=fail;allocation=0;
   assert(wmv3_prepare_native_packet(work,length,capacity,48,48,&state)==-ENOMEM);
@@ -90,7 +90,7 @@ static void transaction_tests(const char *file){
  assert(!memcmp(&second_state,&saved_state,sizeof(saved_state)));
  assert(!memcmp(converted,raw_second,second_capacity)&&!live);
  saved_state.send_sequence=true;
- for(int fail=0;fail<3;fail++){
+ for(int fail=0;fail<2;fail++){
   memcpy(converted,raw_second,second_capacity);second_state=saved_state;
   fail_at=fail;allocation=0;
   assert(wmv3_prepare_native_packet(converted,second_length,second_capacity,48,48,&second_state)==-ENOMEM);
@@ -171,10 +171,59 @@ static void predictions(void){
   printf("\n");
  }
 }
+static void packet_cases(void)
+{
+ unsigned sequence,width,height,capacity,length,seen,resend,retry_capacity;
+ int failure;
+ char hex[8193];
+ u8 storage[4096],saved[4096];
+
+ while(scanf("%x %u %u %u %u %u %u %d %u %8192s",&sequence,&width,&height,
+             &capacity,&length,&seen,&resend,&failure,&retry_capacity,hex)==10){
+  assert(length<=capacity&&capacity<sizeof(storage)&&strlen(hex)==length*2);
+  memset(storage,0xa5,sizeof(storage));
+  for(unsigned i=0;i<length;i++){
+   unsigned value;
+
+   assert(sscanf(hex+i*2,"%2x",&value)==1);
+   storage[i]=value;
+  }
+  memcpy(saved,storage,sizeof(storage));
+  struct wmv3_input state={.sequence_seen=seen,.send_sequence=resend};
+  if(seen)for(unsigned i=0;i<4;i++)state.sequence[i]=sequence>>(24-i*8);
+  struct wmv3_input original=state;
+
+  for(unsigned attempt=0;attempt<1u+!!retry_capacity;attempt++){
+   if(attempt){
+    capacity=retry_capacity;
+    failure=-1;
+    assert(length<=capacity&&capacity<sizeof(storage));
+   }
+   fail_at=failure;
+   allocation=0;
+   int ret=wmv3_prepare_native_packet(storage,length,capacity,width,height,&state);
+
+   assert(!live);
+   if(ret<0){
+    assert(!memcmp(storage,saved,sizeof(storage)));
+    assert(!memcmp(&state,&original,sizeof(state)));
+    printf("%d -\n",ret);
+    continue;
+   }
+   assert((unsigned)ret<=capacity&&state.sequence_seen&&!state.send_sequence);
+   assert(!memcmp(state.sequence,seen?original.sequence:saved+8,4));
+   assert(!memcmp(storage+ret,saved+ret,sizeof(storage)-ret));
+   printf("%d ",ret);
+   for(int i=0;i<ret;i++)printf("%02x",storage[i]);
+   printf("\n");
+  }
+ }
+}
 int main(int argc,char **argv){
  if(argc==2&&!strcmp(argv[1],"--planes")){bitplanes();return 0;}
  if(argc==2&&!strcmp(argv[1],"--vlc")){vlcs();return 0;}
  if(argc==2&&!strcmp(argv[1],"--predictions")){predictions();return 0;}
+ if(argc==2&&!strcmp(argv[1],"--packets")){packet_cases();return 0;}
  assert(argc==3);
  if(!strcmp(argv[1],"--self-test")){transaction_tests(argv[2]);return 0;}
  size_t size;u8 *input=read_file(argv[1],&size);
