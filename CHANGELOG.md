@@ -7,6 +7,10 @@ changed.
 
 ## Unreleased
 
+## v0.6.34 — 2026-12-08
+
+- Check terminal decoder CAPTURE errors with per-picture timestamps, empty
+  payloads and a complete LAST/EOS sequence.
 - Map decoder GE2D CAPTURE imports bidirectionally so DMA synchronization
   preserves CPU padding and fallback writes. Check stock vb2 export/import
   lifetime together with encoder imports, reallocation and forked mappings.
