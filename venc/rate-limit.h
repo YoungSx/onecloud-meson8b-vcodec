@@ -21,7 +21,7 @@ static inline void venc_rate_limit_configure(struct venc_rate_limit *limit,
 		limit->credit_bits = capacity;
 	else if (limit->credit_bits > capacity)
 		limit->credit_bits = capacity;
-	if (!limit->active || limit->denominator != denominator)
+	if (limit->credit_bits == capacity || limit->denominator != denominator)
 		limit->remainder = 0;
 	limit->peak_bps = peak_bps;
 	limit->capacity_bits = capacity;
@@ -38,11 +38,14 @@ static inline u64 venc_rate_limit_begin(struct venc_rate_limit *limit)
 		return 0;
 	bits = limit->peak_bps * limit->numerator + limit->remainder;
 	added = div64_u64(bits, limit->denominator);
-	limit->remainder = bits - added * limit->denominator;
-	if (added >= limit->capacity_bits - limit->credit_bits)
+	if (added >= limit->capacity_bits - limit->credit_bits) {
 		limit->credit_bits = limit->capacity_bits;
-	else
+		/* A full bucket cannot bank even a fractional bit for a later burst. */
+		limit->remainder = 0;
+	} else {
 		limit->credit_bits += added;
+		limit->remainder = bits - added * limit->denominator;
+	}
 	return limit->credit_bits;
 }
 

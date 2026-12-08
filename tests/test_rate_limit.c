@@ -22,10 +22,10 @@ int main(void)
 		total += budget;
 		limit.credit_bits = 0;
 	}
-	assert(total == 8000000 && limit.remainder == 20);
+	assert(total == 8000000 && !limit.remainder);
 	venc_rate_limit_configure(&limit, 4000000, 256 * 1024, 1, 30);
 	assert(!limit.credit_bits); /* Enlarging the buffer does not grant a burst. */
-	assert(venc_rate_limit_begin(&limit) == 133334);
+	assert(venc_rate_limit_begin(&limit) == 133333);
 	assert(!venc_rate_limit_accept(&limit, 16667) && limit.terminal && limit.violations == 1);
 	assert(!venc_rate_limit_accept(&limit, 0) && limit.violations == 1);
 	limit = (struct venc_rate_limit){0};
@@ -43,6 +43,14 @@ int main(void)
 	assert(limit.credit_bits == 8192);
 	venc_rate_limit_configure(&limit, 0, 0, 1, 30);
 	assert(!limit.active && venc_rate_limit_accept(&limit, UINT32_MAX));
+
+	limit = (struct venc_rate_limit){0};
+	venc_rate_limit_configure(&limit, 23999, 1024, 1, 30);
+	venc_rate_limit_begin(&limit);
+	assert(venc_rate_limit_accept(&limit, 1024));
+	assert(venc_rate_limit_begin(&limit) == 799);
+	assert(!venc_rate_limit_fits(&limit, 100));
+	assert(venc_rate_limit_accept(&limit, 99));
 	puts("media-time rate envelope checks passed");
 	return 0;
 }

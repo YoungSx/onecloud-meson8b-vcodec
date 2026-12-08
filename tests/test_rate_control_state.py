@@ -101,7 +101,7 @@ int main(void) {
     assert(!venc_pick_picture(&c, false));
     assert(venc_account_picture(&c, false, 0, -ETIMEDOUT) == -ETIMEDOUT);
     assert(venc_pick_picture(&c, true));
-    assert(c.limit.credit_bits == 67 && c.limit.remainder == 0);
+    assert(c.limit.credit_bits == 66 && c.limit.remainder == 20);
     assert(venc_account_picture(&c, true, 9, 0) == -EOVERFLOW);
 
     /* STREAMOFF clears the envelope before the next session. */
