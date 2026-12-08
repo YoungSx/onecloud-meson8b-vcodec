@@ -91,11 +91,16 @@ time.sleep(30)
             alias.hardlink_to(reference)
             symlink = root / 'symlink.json'
             symlink.symlink_to(reference)
+            playlist = root / 'reference.m3u8'
+            segment = root / 'reference.ts'
+            segment.write_bytes(b'original segment')
+            playlist.write_text('#EXTM3U\n#EXTINF:1,\nreference.ts\n#EXT-X-ENDLIST\n')
             for arguments in [
                     ['--report', str(reference), '--reference', str(reference)],
                     ['--report', str(reference), '--video-reference', str(reference)],
                     ['--report', str(alias), '--reference', str(reference)],
                     ['--report', str(symlink), '--reference', str(reference)],
+                    ['--report', str(segment), '--video-reference', str(playlist)],
                     ['--report', str(root / 'result.log')],
                     ['--report', str(root / 'reference.json'), '--reference', str(root / 'reference.log')],
                     ['--report', str(output)],
@@ -109,6 +114,7 @@ time.sleep(30)
                     self.assertEqual(error.exception.code, 2)
                     run.assert_not_called()
                     self.assertEqual(reference.read_bytes(), b'original reference')
+                    self.assertEqual(segment.read_bytes(), b'original segment')
 
     def test_sigterm_cancels_the_cli_and_its_local_workers(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -274,6 +280,44 @@ time.sleep(30)
                 (host / "segment.ts").write_bytes(b"measured media")
                 self.assertFalse(run(host, *options))
                 decode.assert_called_once()
+
+                segment = host / "segment.ts"
+                hardlink, symlink = root / "hardlink.json", root / "symlink.json"
+                hardlink.hardlink_to(segment)
+                symlink.symlink_to(segment)
+                for target in (segment, hardlink, symlink):
+                    with self.subTest(target=target):
+                        with self.assertRaises(SystemExit) as error:
+                            run(host, "--report", str(target), "--verify-measurement", str(pending))
+                        self.assertEqual(error.exception.code, 2)
+                        self.assertEqual(segment.read_bytes(), b"measured media")
+                decode.assert_called_once()
+
+    def test_measurement_writes_cannot_replace_new_hls_segments(self):
+        for kind, status in (("report", 0), ("log", 7)):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                playlist, segment = root / "index.m3u8", root / "segment.ts"
+                report = segment if kind == "report" else root / "result.json"
+                if kind == "log":
+                    report.with_suffix(".log").symlink_to(segment)
+
+                def produce(command, timeout, debugfs, log):
+                    segment.write_bytes(b"encoded media")
+                    playlist.write_text("#EXTM3U\n#EXTINF:1,\nsegment.ts\n" +
+                                        ("#EXT-X-ENDLIST\n" if not status else ""))
+                    log.write_bytes(b"command log")
+                    return {"returncode": status, "wall_seconds": 1}
+
+                argv = ["measure", "--stage", "full", "--frames", "1", "--media-seconds", "1",
+                        "--report", str(report), "--output", str(playlist), "--measure-only",
+                        "--", "command"]
+                with mock.patch.object(sys, "argv", argv), \
+                        mock.patch.object(measure, "measure", side_effect=produce), \
+                        self.assertRaises(SystemExit) as error:
+                    measure.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertEqual(segment.read_bytes(), b"encoded media")
 
     @staticmethod
     def timeline():

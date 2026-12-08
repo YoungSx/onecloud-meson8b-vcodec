@@ -65,11 +65,15 @@ def digest(path):
     return sha.hexdigest()
 
 
+def playlist_lines(path):
+    return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
 def output_hashes(path):
     hashes = {"output_sha256": digest(path)}
     if path.suffix.lower() != ".m3u8":
         return hashes
-    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    lines = playlist_lines(path)
     if (not lines or lines[0] != "#EXTM3U" or "#EXT-X-ENDLIST" not in lines
             or any("URI=" in line or line.startswith("#EXT-X-KEY:")
                    for line in lines if line.startswith("#"))):
@@ -91,6 +95,22 @@ def output_hashes(path):
         raise ValueError("HLS playlist has no media segments")
     hashes["hls_segment_sha256"] = segments
     return hashes
+
+
+def check_report_paths(parser, writes, protected):
+    media = list(protected)
+    try:
+        for playlist in protected:
+            if playlist.suffix.lower() == ".m3u8" and playlist.is_file():
+                media.extend(playlist.parent / name for name in playlist_lines(playlist)
+                             if not name.startswith("#"))
+        for index, target in enumerate(writes):
+            for source in media + writes[:index]:
+                if (target.resolve() == source.resolve() or
+                        (target.exists() and source.exists() and target.samefile(source))):
+                    parser.error('report and log must use separate paths from media, references and measurements')
+    except (OSError, RuntimeError, ValueError) as error:
+        parser.error(f"could not check report and log paths: {error}")
 
 
 def frame_hashes(text):
@@ -355,11 +375,7 @@ def main():
     writes = [args.report] if args.verify_measurement else [args.report, args.report.with_suffix('.log')]
     protected = [p for p in (args.output, args.reference, args.video_reference,
                              args.verify_measurement) if p is not None]
-    for index, target in enumerate(writes):
-        for source in protected + writes[:index]:
-            if (target.resolve() == source.resolve() or
-                    (target.exists() and source.exists() and target.samefile(source))):
-                parser.error('report and log must use separate paths from media, references and measurements')
+    check_report_paths(parser, writes, protected)
     if not args.verify_measurement and args.output.exists():
         parser.error("output must be a new file, to exclude a stale successful result")
     args.report.parent.mkdir(parents=True, exist_ok=True)
@@ -384,6 +400,16 @@ def main():
                 raise ValueError("HLS segment SHA-256 differs from pending measurement")
             report.update(measured, status="failed", content_passed=False,
                           audio_timeline_checked=False, video_quality_checked=False)
+        elif args.output.suffix.lower() == ".m3u8":
+            # HLS segment names are only known once the command writes a playlist.
+            with tempfile.TemporaryDirectory(prefix=".measure-", dir=args.report.parent) as directory:
+                log = Path(directory) / "pipeline.log"
+                try:
+                    report.update(measure(command, args.timeout, args.debugfs, log))
+                finally:
+                    check_report_paths(parser, writes, protected)
+                    if log.exists():
+                        log.replace(writes[1])
         else:
             report.update(measure(command, args.timeout, args.debugfs,
                                   args.report.with_suffix(".log")))
