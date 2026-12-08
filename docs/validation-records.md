@@ -5735,6 +5735,104 @@ encoder `e9ef323f7f3edcfb34c2609cf6a0fcdb879804f5cd7a4ddc299af97e914b376e`。
 日志路径碰撞后 30 幅图像仍能全部解码。性能目标仍待实机验收。
 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)
 
+## 12-08 09fb5f2 正式部署与实机复验
+
+候选运行包为 CI `v0.0.0-ci` 资产，来源
+`09fb5f2cac86569a352479b1399f075eaf75efed`，运行包 SHA-256 为
+`26b3848dcb03b367919b98aa43d1ee7277f4ca5777c8c79d916c428be4f3cfe7`。
+设备先保存并逐成员校验 `124cc53` 在役包、state、固件和 systemd unit，
+再交换目录安装。08:54 UTC 完成接受，设备回读确认 `SOURCE_COMMIT`、模块
+build ID 和清单一致。默认 `capture_ge2d=N`、service active/enabled、
+pool_bytes=0，根分区为 rw，ext4 错误计数 0，boot_id 不变，5245/8800/8123
+均返回 200。设备保留 `124cc53` 整包回退目录，主机保留已校验的独立备份，
+验收后独立回退计时器为零。
+
+安装后默认 NEON 验收如下。
+
+- WMV3 早期语法四条长流共 1,960 帧，全部按序交付，PTS/EOS 与软件参考匹配。640×384、352×288、320×240 4MV 和 Simple 均包含在内。另有 640×480 10 帧和 256×144 合成早期 B 帧 3 帧逐字节匹配。
+- VC-1 Advanced `SA00040` 15 帧、`SA00050` 30 帧逐字节匹配。`SA00040` 的同 fd 停流重开交付 3+15 帧。
+- H.264 官方 FFmpeg 硬解/转码各 50/50。H.264 动态码控 24 帧、窄 CPB 12 帧和超限终态均与模型一致。低目标 640×360 500 kbps 交付 30 帧，QP32 饱和 28/30 帧，实测约 1.42 Mbps。
+- 默认输入路径的 H.264/JPEG 和 `lima` 复制回退检查通过。
+
+临时共享验收使用同一正式包的 `--shared-capture`，完成后恢复默认 NEON。
+
+- HEVC 1280×720 16 帧、H.264 1920×1080 共享编码 60 帧、H.264 1280×720→1920×1080 重配 120 帧、HEVC 停流重开 24 帧均核对完整帧哈希、PTS、EOS 和旧导出。
+- 1080p 共享编码的 GE2D 直接帧 60/60，编码器直接帧 60/60，复制帧 0。720p 缩放共享编码的最低 PSNR 为 Y/U/V 40.14/42.55/41.78 dB。
+- RGB/混合、格式、旋转和 reservation fence 的独立矩阵共 26+26+56 组通过。测后测试模块卸载、GE2D 关闭、pool_bytes 清零。
+- 1080p 共享链的 CMA 采样最低 0 KiB，属于当前缓冲预算边界。完整应用 1.3×、持续余量、冷启动和异常重启继续开放。
+
+验收原件分别归档到工作区外，并已逐成员 SHA-256 核对。测试期间发生一次
+Tailscale DERP 链路短暂超时，冷却后通过 128 KiB 分片续传恢复。设备最终健康
+状态再次确认。Issue #17 已关闭，#7/#14/#24/#27/#31/#32/#34 仍开放。
+
+10:01–10:05 UTC 回读确认仍为已接受的 `09fb5f2`，默认 NEON（`capture_ge2d=N`）、
+`pool_bytes=0`、清单和已加载 build ID 一致，三个业务入口正常。同步只读复核运行中
+容器 `openlist` 内置官方 FFmpeg 8.1.3（含 `h264_v4l2m2m` / `hevc_v4l2m2m`
+编译支持），但其容器配置 `Devices=null`、不存在 `/dev/video*` 设备节点，当前不能
+直接在容器内打开 V4L2 硬编解码。
+
+随后补增可复用矩阵客户端 [ge2d-matrix.c](../tests/ge2d-matrix.c) 并接入主机回归
+（`make test` 309 项与 C ASan/UBSan 全通过）。10:14 UTC 启用同包 `--shared-capture`
+（`capture_ge2d=Y`、5 连续 CAPTURE 缓冲）后，前半程已取回 `ge2d-matrix` 标准输出：
+`ENUM_FMT`（`out=21 / cap=20`）、`UYVY` CAPTURE 重写拒绝（回退
+`0x59455247` / `GREY`），以及 11 种 RGB 像素格式（`RGB24`、`BGR24`、`XBGR32`、
+`ABGR32`、`RGBX32`、`RGBA32`、`XRGB32`、`ARGB32`、`BGRX32`、`BGRA32` 与
+`RGB565`）共 31 组原图/互转全像素匹配，实测确认硬件 `RGB565→RGB24` 低位补零为
+`(r5<<3, g6<<2, b5<<3)`、无 alpha 源到 `ABGR32` 目标的未混合复制保持 alpha=0。
+
+10:15 UTC 使用修正后含周期 `restore-autoload`（900 s / 30 s）安全计时器的
+脚本重新加载 `--shared-capture`：`ge2d-matrix` 以返回码 0 结束并进入
+`1080p` 共享长流与超时测试序列，约 10:20 UTC 起设备在 Tailscale 失联，SSH 与
+`tailscale ping` 超时，截至 10:31:38 UTC 仍为 `offline, last seen 11m ago`。
+
+**失联原因（设备恢复后由上一启动日志确认）**。失联期间内核日志没有 Oops、
+panic、OOM 或 CMA 分配失败，`journald` 在 18:16–18:38 CST 仍持续写入，
+说明内核与编解码驱动没有挂死。实际退出的是 `tailscaled`（v1.106.4，
+Go 1.27.4）：18:16:33 CST 以 `fatal error: unknown caller pc` 在
+`tailscale.com/feature/conn25.(*extension).Init.gowrap1` 的栈展开中终止，
+`systemd` 连续重启 6 次后触发 `Start request repeated too quickly` 停止重试。
+因此本次掉线是 Tailscale 进程退出叠加重启上限，不是共享 CAPTURE 负载导致的
+内核/CMA 死机；也不能据此排除历史 #4/#34 的其他原因。
+
+安全计时器 18:29:56 CST 确实触发，但调用参数多传了安装根目录，
+`runtime-device.py restore-autoload` 拒绝未识别参数并以 2 退出，恢复未执行；
+设备若未断电会继续停留在 `--shared-capture` 测试配置。包内 CLI 契约本身正确，
+该错误来自本轮临时脚本。用户于 18:38 CST 断电重启，`meson8b-vcodec.service`
+开机自启恢复生产配置。
+
+**恢复后续测**（11:20–11:41 UTC，同一 `09fb5f2` 包）。上一批脚本把
+`CAPTURE_WIDTH`/`CAPTURE_HEIGHT` 传给客户端，而 `res-switch-test` 只解析
+`CAPTURE_SIZE`，因此失联前那批输出实为 1080p 直通；本轮改用正确变量复测：
+
+- 1080p→1280×720 与 1080p→640×360 各 120 帧按序交付，输出几何与 `ffprobe`
+  一致；`ge2d_direct_frames` 与编码器直接帧均为 120，`capture_copy_ns=0`，
+  编码复制帧 0。
+- 1080p→640×360 连续 1,800 帧（60 s @ 30 fps）交付 1,800/1,800，
+  8,455,272 字节，耗时 39.4 s（约 45.7 fps）；GE2D 直接帧与编码器直接帧
+  均为 1,800，CPU 复制为 0。1080p→720p 的 CMA 与 360p 长流两处最低采样
+  仍到 0 KiB。
+- 解码链内 GE2D 超时注入：`command_timeout_us=1` 后内核记录
+  `command interrupt timed out, switching to polling`、
+  `GE2D command failed: -110` 和 `dropping 1920x1080 picture: -110`；
+  客户端在 0.29 s 内收到 `flags=0x4041`、`bytesused=0` 的 CAPTURE 错误面，
+  固件重载后的下一次尝试在 0.29 s 内以 `-EIO` 返回，未挂起、无 Oops。
+  该客户端把预期错误面视为失败（返回码 1），错误可见性成立但没有自动化
+  通过路径。
+- 恢复后 `capture_ge2d=N`、`pool_bytes=0`、ext4 错误 0，编解码在默认模式
+  继续工作。
+
+**官方 FFmpeg 与共享池的相容边界**。失联前记录中的
+`ffmpeg702_shared_1080_*_120` 只输出 3 帧。复测确认这是客户端参数而非驱动
+缺陷：`h264_v4l2m2m` 硬解到硬转码在 1080p 下需要足够的解码 CAPTURE 缓冲，
+`-num_capture_buffers` 取 12/16/20/24 时分别交付 18/33/120/120 帧，
+5 缓冲时 FFmpeg 自身报
+`All capture buffers returned to userspace. Increase num_capture_buffers`。
+20 个 1080p 缓冲约需 62 MiB，已接近整块 64 MiB CMA 且不含参考帧，
+所以 5 缓冲共享池无法服务标准 FFmpeg 的 1080p 直通；缩放到 720p 的
+CAPTURE 面约 27.7 MiB 可行，但标准 FFmpeg 没有设置 CAPTURE 缩放大小的入口，
+共享缩放只能经本仓库客户端或 GStreamer 链使用。软件解码加硬件编码
+120/120、硬件解码 120/120 均正常，说明编解码器本身无回归。
+
 ## 12-08 RV40、码控回放与连续 CAPTURE 预算
 
 RV30 与 RV40 共用 demux 包的混合端序 slice 偏移检查。RV40 读取标准尺寸、
