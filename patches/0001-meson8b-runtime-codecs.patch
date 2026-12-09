@@ -15453,7 +15453,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,830 @@
+@@ -0,0 +1,835 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -16012,7 +16012,12 @@
 +			dev_err(sess->core->dev,
 +				"frame pool of %u slots needs %u bytes of CMA each; got %u slots\n",
 +				count, luma + luma / 2, i);
-+			amvdec_pool_free_slots(sess);
++			/* Hardware may still reference every previously published slot. */
++			while (i > pool->state.count) {
++				i--;
++				sess->core->pool_bytes -= pool->slot[i].size;
++				amvdec_shadow_free(sess, &pool->slot[i]);
++			}
 +			goto unlock;
 +		}
 +		sess->core->pool_bytes += pool->slot[i].size;

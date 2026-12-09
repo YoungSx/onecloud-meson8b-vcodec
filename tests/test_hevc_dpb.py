@@ -143,7 +143,9 @@ int main(void){struct codec_hevc h={0};struct amvdec_core c={0};struct amvdec_fo
  assert(!codec_hevc_setup_pool(&s)&&pool_count==16&&!forgotten);
  for(u32 i=0;i<16;i++){assert(tables[2*i]==slots[i].paddr);assert(tables[2*i+1]==slots[i].paddr+slots[i].luma);}
  pool_count=6;budget=16;fail=1;int previous_rpms=rpms,previous_segments=segments;
+ u32 published_tables[64];memcpy(published_tables,tables,sizeof(tables));
  codec_hevc_threaded_isr(&s);assert(aborts==1&&rpms==previous_rpms+1&&segments==previous_segments&&!changes&&!forgotten);
+ assert(pool_count==6&&!memcmp(published_tables,tables,sizeof(tables)));
  return 0;}
 '''
         run_c(code)

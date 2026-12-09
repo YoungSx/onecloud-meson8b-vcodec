@@ -556,7 +556,12 @@ int amvdec_pool_prepare(struct amvdec_session *sess, u32 count)
 			dev_err(sess->core->dev,
 				"frame pool of %u slots needs %u bytes of CMA each; got %u slots\n",
 				count, luma + luma / 2, i);
-			amvdec_pool_free_slots(sess);
+			/* Hardware may still reference every previously published slot. */
+			while (i > pool->state.count) {
+				i--;
+				sess->core->pool_bytes -= pool->slot[i].size;
+				amvdec_shadow_free(sess, &pool->slot[i]);
+			}
 			goto unlock;
 		}
 		sess->core->pool_bytes += pool->slot[i].size;
