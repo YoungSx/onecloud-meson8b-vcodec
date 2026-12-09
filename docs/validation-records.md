@@ -5984,3 +5984,33 @@ CMA 峰值为 20.18 MiB。GStreamer 1.16.3 的多平面缓冲在空 LAST 后回�
 同时运行的 CMA 用户、真实缓存导出方和完整 OpenList 吞吐继续单独验收。
 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
+
+### v0.6.36 标签包复验
+
+在 WanOS S805 的原版 5.15.79-meson 内核上临时加载标签包，发行源为
+`c10b16114e21b478fac1b864933d4cfb02c77423`。主线和标签 CI 均通过，
+运行与源码归档分别逐字节一致。运行归档 SHA-256 为
+`465470486910df5f73911891c7d079606ceedcbd9f642c49e2a81558ca2cc096`，
+解码模块 SHA-256 为
+`9292bf5df4b9adfa2ae48d0a84938c5c321953db30cdc85d2616be63ae4f07bc`。
+
+同源 H.264 短片 36/36 幅，CMA 峰值 47.14 MiB。20 秒四参考帧 H.264
+长片 600/600 幅，峰值 47.15 MiB，最低逐帧 Y/U/V PSNR
+为 40.03/37.55/38.07 dB。HEVC 640×480→320×240 为 36/36 幅，
+峰值 20.18 MiB，空 LAST 回收时复现同一 GStreamer 断言。
+三条 HLS 链的 PTS 和 997 Hz 立体声音轨均经独立软解核对。
+六组直接 V4L2 源切换与两种停流重开复验通过 108/108 幅，旧导出内容、
+PTS 和 LAST/EOS 通过。H.264 矩阵中记录一次未识别的固件中断。
+九组共 384 笔 CMA 分配按页地址和页数全部核销，分配失败、退出后的帧池和
+DMA-BUF 对象均为零。
+
+试验完成后恢复 v0.6.35 和默认 NEON，启动标识、ext4 计数、四项核心服务
+及三项 HTTP 复核通过。此后 Tailscale SSH 会话启动失败，日志记录
+`ssh-monitor: RPC channel closed`。到 11:07 UTC，`tailscaled` 的缓存
+读取与 O_DIRECT 相差 3 页、2,922 字节。直接读取与经校验的官方 ARM
+1.106.4 包一致。三处差异各包含同一二进制从页内更高偏移移来的连续内容，
+位移分别为 304、80、40 字节。原始差异页及实机输出已校验归档。
+11:54 UTC 连续两次复读匹配，SSH 已恢复，根因由 #34 跟踪。
+v0.6.36 保留为草稿，生产仍运行 v0.6.35。
+[标签 CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/48274853325) ·
+[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34)
