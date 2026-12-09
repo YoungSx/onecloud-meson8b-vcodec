@@ -7,6 +7,7 @@ struct meson_capture_geometry {
 	u32 source_width, source_height;
 	u32 width, height;
 	u32 compose_width, compose_height;
+	u32 preferred_size;
 };
 
 struct meson_capture_size {
@@ -18,18 +19,37 @@ struct meson_capture_ratio {
 };
 
 static inline struct meson_capture_size
+meson_capture_clamp(u32 source_width, u32 source_height, u32 width, u32 height)
+{
+	u32 min_width = ((source_width + 3) / 4 + 1) & ~1u;
+	u32 min_height = ((source_height + 3) / 4 + 1) & ~1u;
+
+	if (((source_width | source_height) & 1) ||
+	    source_width < 2 || source_height < 2)
+		return (struct meson_capture_size) { source_width, source_height };
+	width = width ? width : source_width;
+	height = height ? height : source_height;
+	return (struct meson_capture_size) {
+		width < min_width ? min_width :
+			width > source_width ? source_width : (width + 1) & ~1u,
+		height < min_height ? min_height :
+			height > source_height ? source_height : (height + 1) & ~1u,
+	};
+}
+
+static inline struct meson_capture_size
 meson_capture_resolve(const struct meson_capture_geometry *capture,
 		      u32 source_width, u32 source_height)
 {
-	struct meson_capture_size size = { source_width, source_height };
-
 	if (capture->source_width == source_width &&
 	    capture->source_height == source_height &&
-	    capture->width && capture->height) {
-		size.width = capture->width;
-		size.height = capture->height;
-	}
-	return size;
+	    capture->width && capture->height)
+		return (struct meson_capture_size) { capture->width, capture->height };
+	if (capture->preferred_size)
+		return meson_capture_clamp(source_width, source_height,
+					   capture->preferred_size >> 16,
+					   capture->preferred_size & 0xffff);
+	return (struct meson_capture_size) { source_width, source_height };
 }
 
 /* Composition changes the visible rectangle, never the allocated buffer layout. */
@@ -55,24 +75,16 @@ meson_capture_configure(struct meson_capture_geometry *capture,
 			u32 source_width, u32 source_height,
 			u32 width, u32 height, bool scalable)
 {
-	u32 min_width = ((source_width + 3) / 4 + 1) & ~1u;
-	u32 min_height = ((source_height + 3) / 4 + 1) & ~1u;
+	struct meson_capture_size size = { source_width, source_height };
 
 	capture->compose_width = 0;
 	capture->compose_height = 0;
 	capture->source_width = source_width;
 	capture->source_height = source_height;
-	capture->width = source_width;
-	capture->height = source_height;
-	if (!scalable || ((source_width | source_height) & 1) ||
-	    source_width < 2 || source_height < 2)
-		return;
-	width = width ? width : source_width;
-	height = height ? height : source_height;
-	capture->width = width < min_width ? min_width :
-		width > source_width ? source_width : (width + 1) & ~1u;
-	capture->height = height < min_height ? min_height :
-		height > source_height ? source_height : (height + 1) & ~1u;
+	if (scalable)
+		size = meson_capture_clamp(source_width, source_height, width, height);
+	capture->width = size.width;
+	capture->height = size.height;
 }
 
 static inline u32 meson_capture_gcd(u32 a, u32 b)

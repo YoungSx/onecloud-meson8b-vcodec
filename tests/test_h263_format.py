@@ -72,16 +72,18 @@ struct amvdec_format {u32 pixfmt,max_width,max_height,pixfmts_cap[3];};
 struct platform {const struct amvdec_format *formats;u32 num_formats;};
 struct core {struct platform *platform;void *ge2d_dev;};
 struct vb2_queue {bool busy;};struct m2m {struct vb2_queue src,dst;};
-struct amvdec_session {int fh,lock;struct meson_capture_geometry capture;u32 dpb_size;struct core *core;const struct amvdec_format *fmt_out;u32 width,height,rotation,src_buffer_size,vififo_size,pixfmt_cap,colorspace,ycbcr_enc,quantization,xfer_func;struct v4l2_fract pixelaspect;void *priv;struct m2m *m2m_ctx;};
+struct amvdec_session {int fh,lock,ctrl_capture_size;struct meson_capture_geometry capture;u32 dpb_size;struct core *core;const struct amvdec_format *fmt_out;u32 width,height,rotation,src_buffer_size,vififo_size,pixfmt_cap,colorspace,ycbcr_enc,quantization,xfer_func;struct v4l2_fract pixelaspect;void *priv;struct m2m *m2m_ctx;};
 static inline struct vb2_queue *v4l2_m2m_get_src_vq(struct m2m *m){return &m->src;}
 static inline struct vb2_queue *v4l2_m2m_get_dst_vq(struct m2m *m){return &m->dst;}
+static int v4l2_ctrl_g_ctrl(int ctrl){return ctrl;}
 static int locked;
 static void mutex_lock(int *lock){(void)lock;assert(!locked);locked=1;}
 static void mutex_unlock(int *lock){(void)lock;assert(locked);locked=0;}
 static inline bool vb2_is_busy(struct vb2_queue *q){assert(locked);return q->busy;}
 struct file {void *private_data;};
+struct v4l2_frmsize_stepwise {u32 min_width,max_width,step_width,min_height,max_height,step_height;};
 struct v4l2_frmsizeenum {u32 pixel_format,index,type;struct {u32 width,height;} discrete;
- struct {u32 min_width,max_width,step_width,min_height,max_height,step_height;} stepwise;};
+ struct v4l2_frmsize_stepwise stepwise;};
 struct vb2_buffer {u8 *data;u32 size,capacity;struct {u32 data_offset;}planes[1];};
 struct amvdec_vb2_buffer {struct vb2_buffer vb;unsigned int timestamp_kind;};
 #define amvdec_has_pool(s) false
@@ -152,6 +154,15 @@ int main(int argc,char **argv){
  e.index=1;assert(vdec_enum_framesizes(&f,NULL,&e)==-EINVAL);
  e.pixel_format=V4L2_PIX_FMT_VC1_ANNEX_G;e.index=0;
  assert(!vdec_enum_framesizes(&f,NULL,&e)&&e.stepwise.min_width==176&&e.stepwise.min_height==144);
+ e.pixel_format=V4L2_PIX_FMT_NV12M;
+ s.fmt_out=&formats[2];
+ assert(vdec_enum_framesizes(&f,NULL,&e)==-EINVAL);
+ s.ctrl_capture_size=1280<<16|720;
+ assert(!vdec_enum_framesizes(&f,NULL,&e)&&e.type==3);
+ assert(e.stepwise.min_width==32&&e.stepwise.min_height==16&&e.stepwise.step_height==2);
+ assert(e.stepwise.max_width==1920&&e.stepwise.max_height==1080&&e.stepwise.step_width==2);
+ e.index=1;assert(vdec_enum_framesizes(&f,NULL,&e)==-EINVAL);
+ s.ctrl_capture_size=0;s.fmt_out=&formats[0];
  format.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_VC1_ANNEX_G;
  format.fmt.pix_mp.width=176;format.fmt.pix_mp.height=144;
  assert(!vdec_s_fmt(&f,NULL,&format)&&s.width==176&&s.height==144);

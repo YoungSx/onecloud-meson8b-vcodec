@@ -99,16 +99,16 @@ def gst_command(args, video, audio, rate, output_size=None):
         command += ['!', 'capssetter', f'caps=video/x-{codec},colorimetry={color}']
     command += [
         '!', 'v4l2' + codec + 'dec',
-        'capture-io-mode=dmabuf', 'output-io-mode=mmap',
-        '!', 'video/x-raw,format=NV12']
+        'capture-io-mode=dmabuf', 'output-io-mode=mmap']
+    raw_caps = 'video/x-raw,format=NV12'
     if output_size:
         width, height = output_size
-        # GE2D scales the samples and reports the input colorimetry on CAPTURE.
-        command[-1] += f',colorimetry={color}'
-        command += ['!', 'v4l2convert', 'output-io-mode=dmabuf-import',
-                    'capture-io-mode=dmabuf', '!',
-                    f'video/x-raw,format=NV12,width={width},height={height},colorimetry={color}']
+        # Set the CAPTURE preference before GStreamer reads the source-change format.
+        command += [f'extra-controls=controls,meson8b_capture_size={width << 16 | height}']
+        # The decoder also forwards raw size constraints to its compressed sink.
+        raw_caps += f',colorimetry={color}'
     command += [
+        '!', raw_caps,
         '!', 'v4l2h264enc', 'output-io-mode=dmabuf-import',
         controls, '!', 'h264parse', 'config-interval=-1', '!', 'mux.']
     if audio:
@@ -237,7 +237,6 @@ def main():
     if output_size:
         if any(dst > src or dst * 4 < src for src, dst in zip(source_size, output_size)):
             raise ValueError('GE2D supports up to 4:1 downscaling per axis')
-        video_device('meson8b-ge2d')
         expected_video = dict(video, width=output_size[0], height=output_size[1])
     video_device('meson-video-decoder')
     video_device('meson-video-encoder')

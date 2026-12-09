@@ -167,6 +167,8 @@ typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t dma_addr_t;
 #define VDEC_REVISION_MESON8B 1
 #define V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE 1
 #define V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE 2
+#define V4L2_PIX_FMT_H264 1
+#define V4L2_PIX_FMT_HEVC 2
 #define V4L2_FMT_FLAG_DYN_RESOLUTION 1
 #define VB2_BUF_STATE_QUEUED 0
 #define WRITE_ONCE(x,v) ((x)=(v))
@@ -175,10 +177,10 @@ typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t dma_addr_t;
 #define dev_err(...) ((void)0)
 #include "capture-geometry.h"
 enum {STATUS_STOPPED,STATUS_INIT,STATUS_RUNNING,STATUS_NEEDS_RESUME};
-struct vb2_queue {u32 type;};
+struct vb2_queue {u32 type;bool busy;};
 struct vb2_v4l2_buffer {int unused;};
 struct amvdec_codec_ops {void (*resume)(void *);};
-struct amvdec_format {u32 flags;struct amvdec_codec_ops *codec_ops;};
+struct amvdec_format {u32 flags,pixfmt;struct amvdec_codec_ops *codec_ops;};
 struct platform {u32 revision;};
 struct amvdec_core {struct platform *platform;void *dev;int vdec_irq;void *cur_sess;};
 struct amvdec_session {struct amvdec_core *core;const struct amvdec_format *fmt_out;void *m2m_ctx,*priv,*vififo_vaddr,*recycle_thread;
@@ -186,8 +188,10 @@ struct amvdec_session {struct amvdec_core *core;const struct amvdec_format *fmt_
  u32 width,height;
  u32 reference_width,reference_height,crop_left,crop_top,dpb_size,sequence_cap,sequence_out,session_generation;
  struct {u32 numerator,denominator;} pixelaspect;struct meson_capture_geometry capture;
- int esparser_queued_bufs,ctrl_min_buf_capture,esparser_queue_work;bool stop_requested;u32 canvas_num;};
+ int esparser_queued_bufs,ctrl_min_buf_capture,ctrl_capture_size,esparser_queue_work;bool stop_requested;u32 canvas_num;};
 static struct amvdec_session *vb2_get_drv_priv(struct vb2_queue *q){(void)q;extern struct amvdec_session session;return &session;}
+static struct vb2_queue *v4l2_m2m_get_dst_vq(void *ctx){return ctx;}
+static bool vb2_is_busy(struct vb2_queue *q){return q->busy;}
 static bool fail_vififo, capture_fits;
 static unsigned src_ready, dst_ready, returned, resumes;
 static int power_error;
@@ -197,6 +201,7 @@ static void dma_free_coherent(void *d,u32 sz,void *v,dma_addr_t p){(void)d;(void
 static void kfree(const void *p){(void)p;}
 static void atomic_set(int *p,int v){*p=v;}
 static void v4l2_ctrl_s_ctrl(int c,int v){(void)c;extern struct amvdec_session session;session.ctrl_min_buf_capture=v;}
+static int v4l2_ctrl_g_ctrl(int c){return c;}
 static void disable_irq(int irq){(void)irq;}
 static void enable_irq(int irq){(void)irq;}
 static int vdec_poweron(struct amvdec_session *s){if(power_error)s->canvas_num=4;return power_error;}
@@ -213,7 +218,7 @@ static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,int st){assert(b==&buf&&
 static struct platform plat={.revision=VDEC_REVISION_MESON8B};
 static void resume(void *p){struct amvdec_session *s=p;assert(s->streamon_cap&&s->streamon_out);resumes++;}
 static struct amvdec_codec_ops ops={.resume=resume};
-static struct amvdec_format fmt={.flags=V4L2_FMT_FLAG_DYN_RESOLUTION,.codec_ops=&ops};
+static struct amvdec_format fmt={.flags=V4L2_FMT_FLAG_DYN_RESOLUTION,.pixfmt=V4L2_PIX_FMT_H264,.codec_ops=&ops};
 static struct amvdec_core core={.platform=&plat};
 struct amvdec_session session;
 ''' + source[start:end] + r'''
@@ -222,6 +227,7 @@ int main(void){
   .capture={.source_width=1920,.source_height=1080,.width=1280,.height=720}};
  struct vb2_queue out={.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE};
  struct vb2_queue cap={.type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE};
+ session.m2m_ctx=&cap;
  dst_ready=2;
  assert(!vdec_start_streaming_locked(&cap,2));
  src_ready=1;
@@ -290,6 +296,30 @@ int main(void){
  resolved=meson_compose_resolve(&session.capture,1920,1080);
  assert(resolved.width==1920&&resolved.height==1080);
  assert(!vdec_start_streaming_locked(&cap,2));
+
+ /* A new run snapshots the control and retains it across CAPTURE reallocation. */
+ session.status=STATUS_STOPPED;
+ session.streamon_out=session.streamon_cap=0;
+ session.ctrl_capture_size=640u<<16|360u;
+ cap.busy=true;
+ assert(vdec_start_streaming_locked(&out,1)==-EBUSY);
+ assert(!session.streamon_out&&session.capture.preferred_size==0);
+ cap.busy=false;
+ assert(!vdec_start_streaming_locked(&out,1));
+ session.ctrl_capture_size=0;
+ resolved=meson_capture_resolve(&session.capture,1920,1080);
+ assert(resolved.width==640&&resolved.height==360);
+ meson_capture_configure(&session.capture,1920,1080,1280,720,true);
+ resolved=meson_capture_resolve(&session.capture,1280,720);
+ assert(resolved.width==640&&resolved.height==360);
+ resolved=meson_capture_resolve(&session.capture,1920,1080);
+ assert(resolved.width==1280&&resolved.height==720);
+ session.width=1280;
+ session.height=720;
+ session.status=STATUS_NEEDS_RESUME;
+ assert(!vdec_start_streaming_locked(&cap,2));
+ resolved=meson_capture_resolve(&session.capture,1920,1080);
+ assert(resolved.width==640&&resolved.height==360);
  return 0;
 }
 '''

@@ -360,6 +360,7 @@ struct amvdec_session {
 	struct v4l2_ctrl_handler ctrl_handler;
 	struct v4l2_ctrl *ctrl_min_buf_capture;
 	struct v4l2_ctrl *ctrl_rotate;
+	struct v4l2_ctrl *ctrl_capture_size;
 	struct mutex lock; /* cap & out queues lock */
 
 	const struct amvdec_format *fmt_out;

@@ -30,6 +30,7 @@
 
 /* 16 MiB for parsed bitstream swap exchange */
 #define SIZE_VIFIFO SZ_16M
+#define V4L2_CID_MESON8B_CAPTURE_SIZE (V4L2_CID_USER_BASE + 0x2000)
 
 static bool capture_ge2d;
 module_param(capture_ge2d, bool, 0444);
@@ -469,6 +470,7 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
 	struct amvdec_core *core = sess->core;
 	struct vb2_v4l2_buffer *buf;
+	u32 preferred_size = 0;
 	int ret;
 
 	if (core->cur_sess && core->cur_sess != sess) {
@@ -485,7 +487,9 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 		/* The previous source's buffers have now been drained. */
 		if (sess->capture.source_width != sess->width ||
 		    sess->capture.source_height != sess->height)
-			memset(&sess->capture, 0, sizeof(sess->capture));
+			sess->capture = (struct meson_capture_geometry) {
+				.preferred_size = sess->capture.preferred_size,
+			};
 		sess->streamon_cap = 1;
 		codec_ops->resume(sess);
 		sess->status = STATUS_RUNNING;
@@ -518,6 +522,15 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 	    sess->status == STATUS_INIT)
 		return 0;
 
+	if (sess->ctrl_capture_size &&
+	    (sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 ||
+	     sess->fmt_out->pixfmt == V4L2_PIX_FMT_HEVC))
+		preferred_size = v4l2_ctrl_g_ctrl(sess->ctrl_capture_size);
+	if (preferred_size && vb2_is_busy(v4l2_m2m_get_dst_vq(sess->m2m_ctx))) {
+		ret = -EBUSY;
+		goto bufs_done;
+	}
+
 	sess->vififo_size = core->platform->revision == VDEC_REVISION_MESON8B ?
 		SZ_4M : SIZE_VIFIFO;
 	sess->vififo_vaddr =
@@ -537,7 +550,9 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 	sess->pixelaspect.numerator = 1;
 	sess->pixelaspect.denominator = 1;
 	if (sess->fmt_out->flags & V4L2_FMT_FLAG_DYN_RESOLUTION)
-		memset(&sess->capture, 0, sizeof(sess->capture));
+		sess->capture = (struct meson_capture_geometry) {
+			.preferred_size = preferred_size,
+		};
 	sess->reference_width = 0;
 	sess->reference_height = 0;
 	sess->crop_left = 0;
@@ -871,7 +886,7 @@ static bool vdec_capture_scalable(const struct amvdec_session *sess)
 {
 	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_JPEG)
 		return true;
-	return sess->core->ge2d_dev && sess->dpb_size &&
+	return sess->core->ge2d_dev && (sess->dpb_size || sess->capture.preferred_size) &&
 		(sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 ||
 		 sess->fmt_out->pixfmt == V4L2_PIX_FMT_HEVC);
 }
@@ -1178,6 +1193,22 @@ static int vdec_enum_framesizes(struct file *file, void *fh,
 	const struct amvdec_format *fmt;
 	u32 num_formats = sess->core->platform->num_formats;
 
+	if (fsize->index)
+		return -EINVAL;
+
+	/* Clients may probe CAPTURE before the first source-change event. */
+	if (fsize->pixel_format == V4L2_PIX_FMT_NV12M &&
+	    sess->ctrl_capture_size && v4l2_ctrl_g_ctrl(sess->ctrl_capture_size) &&
+	    (sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 ||
+	     sess->fmt_out->pixfmt == V4L2_PIX_FMT_HEVC)) {
+		fsize->type = V4L2_FRMSIZE_TYPE_STEPWISE;
+		fsize->stepwise = (struct v4l2_frmsize_stepwise) {
+			.min_width = 32, .max_width = sess->fmt_out->max_width, .step_width = 2,
+			.min_height = 16, .max_height = sess->fmt_out->max_height, .step_height = 2,
+		};
+		return 0;
+	}
+
 	fmt = find_format(formats, num_formats, fsize->pixel_format);
 	if (!fmt)
 		return -EINVAL;
@@ -1185,8 +1216,6 @@ static int vdec_enum_framesizes(struct file *file, void *fh,
 	    fmt->pixfmt == V4L2_PIX_FMT_JPEG) {
 		u32 step = fmt->pixfmt == V4L2_PIX_FMT_H263 ? 4 : 2;
 
-		if (fsize->index)
-			return -EINVAL;
 		fsize->type = V4L2_FRMSIZE_TYPE_STEPWISE;
 		fsize->stepwise.min_width = vdec_min_width(fmt->pixfmt);
 		fsize->stepwise.max_width = fmt->max_width;
@@ -1196,9 +1225,6 @@ static int vdec_enum_framesizes(struct file *file, void *fh,
 		fsize->stepwise.step_height = step;
 		return 0;
 	}
-	if (fsize->index)
-		return -EINVAL;
-
 	fsize->type = V4L2_FRMSIZE_TYPE_CONTINUOUS;
 
 	fsize->stepwise.min_width = vdec_min_width(fmt->pixfmt);
@@ -1503,6 +1529,15 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 			return -EBUSY;
 		sess->rotation = ctrl->val;
 		return 0;
+	case V4L2_CID_MESON8B_CAPTURE_SIZE: {
+		u32 width = (u32)ctrl->val >> 16;
+		u32 height = ctrl->val & 0xffff;
+
+		if (ctrl->val && (width < 32 || width > 1920 || height < 16 ||
+				  height > 1088 || ((width | height) & 1)))
+			return -EINVAL;
+		return 0;
+	}
 	default:
 		return -EINVAL;
 	}
@@ -1510,6 +1545,15 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 
 static const struct v4l2_ctrl_ops vdec_ctrl_ops = {
 	.s_ctrl = vdec_s_ctrl,
+};
+
+static const struct v4l2_ctrl_config vdec_capture_size_ctrl = {
+	.ops = &vdec_ctrl_ops,
+	.id = V4L2_CID_MESON8B_CAPTURE_SIZE,
+	.name = "Meson8b Capture Size",
+	.type = V4L2_CTRL_TYPE_INTEGER,
+	.max = (1920 << 16) | 1088,
+	.step = 1,
 };
 
 static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
@@ -1560,7 +1604,7 @@ static int vdec_init_ctrls(struct amvdec_session *sess)
 	struct v4l2_ctrl_handler *ctrl_handler = &sess->ctrl_handler;
 	int ret;
 
-	ret = v4l2_ctrl_handler_init(ctrl_handler, 2);
+	ret = v4l2_ctrl_handler_init(ctrl_handler, 3);
 	if (ret)
 		return ret;
 
@@ -1571,6 +1615,9 @@ static int vdec_init_ctrls(struct amvdec_session *sess)
 	sess->ctrl_rotate =
 		v4l2_ctrl_new_std(ctrl_handler, &vdec_ctrl_ops,
 				  V4L2_CID_ROTATE, 0, 270, 90, 0);
+	if (sess->core->ge2d_dev)
+		sess->ctrl_capture_size =
+			v4l2_ctrl_new_custom(ctrl_handler, &vdec_capture_size_ctrl, NULL);
 
 	ret = ctrl_handler->error;
 	if (ret) {

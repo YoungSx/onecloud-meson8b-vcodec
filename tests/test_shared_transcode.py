@@ -127,12 +127,13 @@ class SharedTranscodeTests(unittest.TestCase):
         self.assertIn('demux.audio_0', gst)
         self.assertNotIn('v4l2convert', gst)
         scaled = shared.gst_command(args, video, audio, rate, shared.scale_size('1280x720'))
-        converter = scaled.index('v4l2convert')
-        self.assertLess(scaled.index('v4l2h264dec'), converter)
-        self.assertEqual(scaled[converter - 2], 'video/x-raw,format=NV12,colorimetry=bt709')
-        self.assertEqual(scaled[converter + 1:converter + 7], [
-            'output-io-mode=dmabuf-import', 'capture-io-mode=dmabuf', '!',
-            'video/x-raw,format=NV12,width=1280,height=720,colorimetry=bt709', '!', 'v4l2h264enc'])
+        decoder = scaled.index('v4l2h264dec')
+        encoder = scaled.index('v4l2h264enc')
+        self.assertNotIn('v4l2convert', scaled)
+        self.assertEqual(scaled[decoder + 1:encoder], [
+            'capture-io-mode=dmabuf', 'output-io-mode=mmap',
+            'extra-controls=controls,meson8b_capture_size=83886800', '!',
+            'video/x-raw,format=NV12,colorimetry=bt709', '!'])
         self.assertIn('demux.audio_0', scaled)
         ffmpeg = shared.ffmpeg_command(args, audio, Path('/output'))
         self.assertEqual(ffmpeg[ffmpeg.index('-c:v') + 1], 'copy')
