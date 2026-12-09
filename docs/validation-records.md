@@ -6063,3 +6063,41 @@ DMA-BUF 对象为零，ext4 错误为零，四项核心服务与三项 HTTP 通�
 [发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.37) ·
 [主线 CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/48330898276) ·
 [标签 CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/48335784544)
+
+## 12-09 HEVC 同可见尺寸的源变更候选
+
+旧实现在 HEVC 编码参考几何改变、可见宽高不变时交付 LAST，却被通用
+同尺寸快捷路径直接恢复，缺少对应 SOURCE_CHANGE 事件；同宽高的裁剪
+原点移动也未被识别。修复保持源协商状态，发送事件并等待旧 LAST 出队，
+支持客户端提前或延后发送 START，复用容量合适的 CAPTURE 缓冲。
+协商期间禁止排队回调重试新图像，恢复后清除过期等待状态。
+
+OneCloud S805、5.15.79-meson、64 MiB CMA 临时模块 SHA-256 为
+`ab7d078e359d6ae3718e37bc5e372391d46b2ce8d88b88a93213818b5b32a33c`，
+build ID 为 `5a47c3760bfa9900a8e8a2cd792a684bcf95511d`。
+使用主机 x265 生成含 B 帧的连续片段，仅改写 SPS 显示窗口，分别覆盖
+320×192→384×192 编码尺寸改变及 384×192 内裁剪左原点 0→32。
+可见尺寸始终为 320×192，GE2D CAPTURE 始终为 160×96。
+两种变更各以提前和延后 START 检查，共四组 24/24 幅。
+两个 CAPTURE 导出缓冲持续复用，编码器直接导入；两次源事件、旧 LAST、
+最终 EOS、全部 PTS 和完整 Y/U/V 内容通过。参考由官方 FFmpeg 独立软解，
+裁剪原点样片使用标准 `-flags +unaligned`，再以 bilinear 缩小。
+逐帧最低 Y/U/V PSNR 原始缩放为 31.44/60.10/59.98 dB，编码后为
+31.46/38.22/37.56 dB。四组 CMA 峰值均为 15.57 MiB，112 笔成功分配
+全部释放，无分配失败或 trace 丢失，退出后帧池和 DMA-BUF 对象均为零。
+独立恢复 v0.6.37 后，原启动标识、模块、四项服务、三项 HTTP、ext4
+计数及试验前后系统文件缓存/O_DIRECT 读取检查通过。
+
+主机真实 IRQ/事件、裁剪解析、早晚 START、出队失败、错误容量及会话
+状态回归通过，旧事件实现可复现失败。315 项检查、完整 ARM 内核和
+外部/additive 模块构建、补丁同步及严格 checkpatch 通过。最终审查补齐
+恢复失败时保留已成功出队 LAST 的语义，并简化 HEVC 等待状态赋值；
+最终主机构建 decoder SHA-256 为
+`76df7e01a573b91366619fb1e493c8ea885900a5e65435540dcc7e6b9739c00d`，
+build ID 为 `5fd5ec15aab33c5335b848759647cbdca936d8a0`，这两处收尾改动
+尚未以最终二进制重新实机验收。临时客户端复现标准 START 顺序，未替代
+原版 FFmpeg/GStreamer 动态切换完整链、真实扩容失败或长期压力验收。
+原件和模块完成本地 SHA-256 归档，无永久公开附件。在役保持 v0.6.37，
+#14/#32 的剩余矩阵及 #34 的历史读取异常继续跟踪。
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)

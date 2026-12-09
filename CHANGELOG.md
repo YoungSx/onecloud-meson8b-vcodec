@@ -7,6 +7,10 @@ changed.
 
 ## Unreleased
 
+- Report HEVC coded-geometry and crop-origin changes even when visible
+  dimensions stay the same. Allow CAPTURE reuse with early or late decoder
+  START, resuming only after the previous source's LAST buffer is dequeued.
+
 ## v0.6.37 — 2026-12-09
 
 - Retain existing decoder frame-pool slots when same-geometry growth fails,
