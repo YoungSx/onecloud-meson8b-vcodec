@@ -133,6 +133,7 @@ struct amvdec_session {
 	int ts_spinlock, esparser_queued_bufs, should_stop, status, fh, recycle_wq;
 	u32 recycle_pending;
 	int streamon_cap, streamon_out, ctrl_min_buf_capture;
+	bool resume_requested;
 	u64 last_irq_jiffies;
 	bool irq_active;
 	u32 width, height, reference_width, reference_height, crop_left, crop_top;

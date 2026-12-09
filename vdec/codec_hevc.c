@@ -1589,6 +1589,9 @@ static int codec_hevc_process_rpm(struct amvdec_session *sess)
 	hevc->height = param->p.pic_height_in_luma_samples;
 	dst_width = hevc->applied.width;
 	dst_height = hevc->applied.height;
+	if (dst_width != hevc->dst_width || dst_height != hevc->dst_height ||
+	    sess->crop_left != hevc->applied.left || sess->crop_top != hevc->applied.top)
+		src_changed |= HEVC_SOURCE_CHANGE;
 	sess->crop_left = hevc->applied.left;
 	sess->crop_top = hevc->applied.top;
 	sess->reference_width = hevc->width;
@@ -1623,8 +1626,6 @@ static int codec_hevc_process_rpm(struct amvdec_session *sess)
 			return -EINVAL;
 	}
 
-	if (dst_width != hevc->dst_width || dst_height != hevc->dst_height)
-		src_changed |= HEVC_SOURCE_CHANGE;
 	if (lcu_size != hevc->lcu_size || is_10bit != hevc->is_10bit)
 		src_changed |= HEVC_REFERENCE_CHANGE;
 
@@ -1694,7 +1695,7 @@ static void codec_hevc_capture_queued(struct amvdec_session *sess)
 	if (!hevc)
 		return;
 	mutex_lock(&hevc->lock);
-	if (hevc->waiting_for_buffer) {
+	if (hevc->waiting_for_buffer && sess->status != STATUS_NEEDS_RESUME) {
 		ret = codec_hevc_process_segment(sess);
 		if (!ret)
 			hevc->waiting_for_buffer = false;
@@ -1751,18 +1752,19 @@ static int codec_hevc_setup_pool(struct amvdec_session *sess)
 static void codec_hevc_resume(struct amvdec_session *sess)
 {
 	struct codec_hevc *hevc = sess->priv;
+	int ret;
 
+	mutex_lock(&hevc->lock);
 	if (codec_hevc_setup_pool(sess)) {
 		amvdec_abort(sess);
-		return;
+		goto unlock;
 	}
-	{
-		int ret = codec_hevc_process_segment(sess);
-		if (ret == -EAGAIN)
-			hevc->waiting_for_buffer = true;
-		else if (ret)
-			amvdec_abort(sess);
-	}
+	ret = codec_hevc_process_segment(sess);
+	hevc->waiting_for_buffer = ret == -EAGAIN;
+	if (ret && ret != -EAGAIN)
+		amvdec_abort(sess);
+unlock:
+	mutex_unlock(&hevc->lock);
 }
 
 static void codec_hevc_handle_eos(struct amvdec_session *sess)
@@ -1849,7 +1851,6 @@ static irqreturn_t codec_hevc_threaded_isr(struct amvdec_session *sess)
 			 * Deliver them now; the last one ends that stream,
 			 * which the client drains before it renegotiates. */
 			struct hevc_frame *last;
-			enum amvdec_status status = sess->status;
 
 			/* The preceding picture completes before this IRAP is processed. */
 			codec_hevc_show_frames(sess);
@@ -1859,12 +1860,9 @@ static irqreturn_t codec_hevc_threaded_isr(struct amvdec_session *sess)
 			if (last) {
 				codec_hevc_deliver_frame(sess, last);
 				hevc->frames_num--;
-			} else if (sess->streamon_cap &&
-				   (sess->width != hevc->dst_width ||
-				    sess->height != hevc->dst_height)) {
+			} else if (sess->streamon_cap) {
 				amvdec_pool_end(sess, AMVDEC_POOL_RESTART);
 			}
-			sess->status = status;
 			if (ret & HEVC_REFERENCE_CHANGE)
 				codec_hevc_flush_output(sess);
 			amvdec_src_change(sess, hevc->dst_width, hevc->dst_height,

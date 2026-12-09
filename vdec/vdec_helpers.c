@@ -909,7 +909,7 @@ void amvdec_src_change(struct amvdec_session *sess, u32 width,
 	 * Check if the capture queue is already configured well for our
 	 * usecase. If so, keep decoding with it and do not send the event
 	 */
-	if (sess->streamon_cap &&
+	if (sess->streamon_cap && sess->status != STATUS_NEEDS_RESUME &&
 	    sess->width == width &&
 	    sess->height == height &&
 	    (amvdec_has_pool(sess) || dpb_size <= sess->num_dst_bufs)) {
@@ -920,6 +920,7 @@ void amvdec_src_change(struct amvdec_session *sess, u32 width,
 	sess->width = width;
 	sess->height = height;
 	sess->status = STATUS_NEEDS_RESUME;
+	sess->resume_requested = false;
 
 	dev_dbg(sess->core->dev, "Res. changed (%ux%u), DPB size %u\n",
 		width, height, dpb_size);

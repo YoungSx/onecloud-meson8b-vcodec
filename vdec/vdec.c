@@ -463,6 +463,29 @@ static bool vdec_capture_queue_fits(struct amvdec_session *sess,
 
 static void vdec_free_canvas(struct amvdec_session *sess);
 
+/* Queue ioctls and DECODER_CMD hold sess->lock while changing this state. */
+static int vdec_resume_capture(struct amvdec_session *sess)
+{
+	struct vb2_queue *queue = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
+
+	if (!vdec_capture_queue_fits(sess, queue))
+		return -EINVAL;
+	if (sess->capture.source_width != sess->width ||
+	    sess->capture.source_height != sess->height)
+		sess->capture = (struct meson_capture_geometry) {
+			.preferred_size = sess->capture.preferred_size,
+		};
+	v4l2_m2m_clear_state(sess->m2m_ctx);
+	vb2_clear_last_buffer_dequeued(queue);
+	sess->resume_requested = false;
+	sess->should_stop = 0;
+	WRITE_ONCE(sess->stop_requested, false);
+	sess->streamon_cap = 1;
+	sess->status = STATUS_RUNNING;
+	sess->fmt_out->codec_ops->resume(sess);
+	return 0;
+}
+
 static int vdec_start_streaming_locked(struct vb2_queue *q,
 				       unsigned int count)
 {
@@ -480,19 +503,9 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 
 	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
 	    sess->streamon_out && sess->status == STATUS_NEEDS_RESUME) {
-		if (!vdec_capture_queue_fits(sess, q)) {
-			ret = -EINVAL;
+		ret = vdec_resume_capture(sess);
+		if (ret)
 			goto bufs_done;
-		}
-		/* The previous source's buffers have now been drained. */
-		if (sess->capture.source_width != sess->width ||
-		    sess->capture.source_height != sess->height)
-			sess->capture = (struct meson_capture_geometry) {
-				.preferred_size = sess->capture.preferred_size,
-			};
-		sess->streamon_cap = 1;
-		codec_ops->resume(sess);
-		sess->status = STATUS_RUNNING;
 		return 0;
 	}
 
@@ -544,6 +557,7 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 
 	sess->should_stop = 0;
 	WRITE_ONCE(sess->stop_requested, false);
+	sess->resume_requested = false;
 	sess->keyframe_found = 0;
 	sess->last_offset = 0;
 	sess->wrap_count = 0;
@@ -1262,6 +1276,18 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 			       READ_ONCE(sess->stop_requested) ||
 			       sess->should_stop;
 
+		if (sess->status == STATUS_NEEDS_RESUME) {
+			if (!vdec_capture_queue_fits(sess, dst_vq)) {
+				ret = -EINVAL;
+				goto unlock;
+			}
+			/* A client may START as soon as it receives SOURCE_CHANGE. */
+			sess->resume_requested = true;
+			if (dst_vq->last_buffer_dequeued)
+				ret = vdec_resume_capture(sess);
+			goto unlock;
+		}
+
 		v4l2_m2m_clear_state(sess->m2m_ctx);
 		vb2_clear_last_buffer_dequeued(dst_vq);
 		sess->should_stop = 0;
@@ -1489,6 +1515,22 @@ static int vdec_create_bufs(struct file *file, void *fh,
 	return v4l2_m2m_ioctl_create_bufs(file, fh, create);
 }
 
+static int vdec_dqbuf(struct file *file, void *fh, struct v4l2_buffer *buffer)
+{
+	struct amvdec_session *sess =
+		container_of(file->private_data, struct amvdec_session, fh);
+	int ret = v4l2_m2m_ioctl_dqbuf(file, fh, buffer);
+
+	if (!ret && V4L2_TYPE_IS_CAPTURE(buffer->type) &&
+	    (buffer->flags & V4L2_BUF_FLAG_LAST) &&
+	    sess->status == STATUS_NEEDS_RESUME && sess->resume_requested) {
+		/* LAST has been dequeued; report restart failure on the queues. */
+		if (vdec_resume_capture(sess))
+			amvdec_abort(sess);
+	}
+	return ret;
+}
+
 static const struct v4l2_ioctl_ops vdec_ioctl_ops = {
 	.vidioc_querycap = vdec_querycap,
 	.vidioc_enum_fmt_vid_cap = vdec_enum_fmt,
@@ -1504,7 +1546,7 @@ static const struct v4l2_ioctl_ops vdec_ioctl_ops = {
 	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
 	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
 	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
-	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
+	.vidioc_dqbuf = vdec_dqbuf,
 	.vidioc_create_bufs = vdec_create_bufs,
 	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
 	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,

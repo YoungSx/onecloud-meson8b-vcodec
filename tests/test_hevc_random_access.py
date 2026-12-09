@@ -99,7 +99,7 @@ static bool codec_hevc_is_output_boundary(struct codec_hevc *h){(void)h;return f
 static void codec_hevc_discard_prior_output(struct amvdec_session *s){(void)s;}
 static void codec_hevc_flush_output(struct amvdec_session *s);
 #define AMVDEC_POOL_RESTART 3
-static void amvdec_pool_end(struct amvdec_session *s,int end){(void)s;(void)end;assert(0);}
+static void amvdec_pool_end(struct amvdec_session *s,int end){assert(s->status==STATUS_NEEDS_RESUME&&end==AMVDEC_POOL_RESTART);}
 static void codec_hevc_update_referenced(struct codec_hevc *h){(void)h;referenced++;}
 static void codec_hevc_show_frames(struct amvdec_session *s){(void)s;shown++;}
 static struct hevc_frame *codec_hevc_prepare_new_frame(struct amvdec_session *s){
@@ -120,7 +120,7 @@ static void codec_hevc_fetch_rpm(struct amvdec_session *s){(void)s;}
 static struct hevc_frame *codec_hevc_show_pending(struct amvdec_session *s,bool hold){(void)s;assert(hold);return 0;}
 static void codec_hevc_deliver_frame(struct amvdec_session *s,struct hevc_frame *f){(void)s;(void)f;assert(0);}
 static void codec_hevc_forget_frames(struct codec_hevc *h){h->cur_frame=h->col_frame=0;}
-static void amvdec_src_change(struct amvdec_session *s,u32 w,u32 h,u32 n){changes++;s->width=w;s->height=h;s->dpb_size=n;}
+static void amvdec_src_change(struct amvdec_session *s,u32 w,u32 h,u32 n){changes++;s->width=w;s->height=h;s->dpb_size=n;s->status=STATUS_NEEDS_RESUME;}
 static void codec_hevc_flush_output(struct amvdec_session *s){struct codec_hevc *h=s->priv;assert(!h->frames_num);h->cur_frame=h->col_frame=0;}
 static void codec_hevc_handle_eos(struct amvdec_session *s){(void)s;assert(0);}
 static void codec_hevc_finish_eos(struct amvdec_session *s){(void)s;assert(0);}
@@ -178,7 +178,10 @@ int main(void){
  skipped(&s,9,5,0,200);
  /* Resolution negotiation also resumes the already-parsed CRA header. */
  init(&h);h.width=h.height=h.dst_width=h.dst_height=0;picture(&s,21,6,0,100);
- assert(changes==1&&!prepared&&h.skip_rasl);codec_hevc_resume(&s);assert(prepared==1&&h.skip_rasl);
+ assert(changes==1&&!prepared&&h.skip_rasl);
+ h.waiting_for_buffer=true;codec_hevc_capture_queued(&s);assert(!prepared);
+ s.status=STATUS_RUNNING;codec_hevc_resume(&s);
+ assert(prepared==1&&h.skip_rasl&&!h.waiting_for_buffer);
  changes=0;skipped(&s,8,5,0,200);
  /* Field validation still precedes state updates and firmware skip requests. */
  h.rpm_param.p.log2_max_pic_order_cnt_lsb_minus4=32;int q=requests,d=drops;u32 poc=h.curr_poc;

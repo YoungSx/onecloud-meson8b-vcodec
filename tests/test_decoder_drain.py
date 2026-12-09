@@ -237,6 +237,10 @@ int main(void){struct format f={0};struct amvdec_session s={.fmt_out=&f};struct 
 typedef uint8_t u8;typedef uint32_t u32;
 #define V4L2_DEC_CMD_STOP 1
 #define V4L2_DEC_CMD_START 2
+#define V4L2_BUF_FLAG_LAST 0x100000
+#define V4L2_TYPE_IS_CAPTURE(t) ((t)==9)
+#define STATUS_RUNNING 2
+#define STATUS_NEEDS_RESUME 3
 #define READ_ONCE(x) (x)
 #define WRITE_ONCE(x,v) ((x)=(v))
 #define container_of(p,t,m) (&session)
@@ -244,6 +248,8 @@ typedef uint8_t u8;typedef uint32_t u32;
 struct device {int unused;};
 struct file {void *private_data;};
 struct v4l2_decoder_cmd {unsigned int cmd;};
+struct v4l2_buffer {unsigned int type,flags;};
+struct vb2_queue {bool last_buffer_dequeued;};
 struct amvdec_session;
 struct amvdec_codec_ops {
     bool firmware_eos;
@@ -255,11 +261,14 @@ struct core {struct device *dev;};
 struct amvdec_session {
     struct format *fmt_out;struct core *core;void *m2m_ctx,*priv;
     int streamon_out,streamon_cap,should_stop,esparser_queue_work;u32 session_generation;bool stop_requested;
+    int status;bool resume_requested;
     pthread_mutex_t lock;
 };
 static struct amvdec_session session;
 static struct format *format_after_lock;
-static int dst_vq;
+static struct vb2_queue dst_vq;
+static bool capture_fits=true;
+static int source_resumes,dq_result;
 static int aborted,waited,result,queued,blocked,custom_calls,resumed,cleared_last,restarted;
 static pthread_barrier_t submitting;
 static bool last_input_submitted=true;static int race;
@@ -271,8 +280,23 @@ static int v4l2_m2m_ioctl_try_decoder_cmd(struct file *f,void *h,struct v4l2_dec
 static void v4l2_m2m_clear_state(void *c) {(void)c;}
 static bool v4l2_m2m_has_stopped(void *c) {(void)c;return session.should_stop || session.stop_requested;}
 static void vdec_restart_legacy_decoder(struct amvdec_session *s) {assert(pthread_mutex_trylock(&s->lock)==EBUSY);restarted++;}
-static void *v4l2_m2m_get_dst_vq(void *c) {(void)c;return &dst_vq;}
-static void vb2_clear_last_buffer_dequeued(void *q) {assert(q==&dst_vq);cleared_last++;}
+static struct vb2_queue *v4l2_m2m_get_dst_vq(void *c) {(void)c;return &dst_vq;}
+static void vb2_clear_last_buffer_dequeued(void *q) {assert(q==&dst_vq);dst_vq.last_buffer_dequeued=false;cleared_last++;}
+static bool vdec_capture_queue_fits(struct amvdec_session *s,struct vb2_queue *q){
+ assert(s==&session&&q==&dst_vq);return capture_fits;
+}
+static int vdec_resume_capture(struct amvdec_session *s){
+ assert(s==&session&&dst_vq.last_buffer_dequeued);
+ if(!capture_fits)return -EINVAL;
+ source_resumes++;s->status=STATUS_RUNNING;s->resume_requested=false;
+ dst_vq.last_buffer_dequeued=false;return 0;
+}
+static int v4l2_m2m_ioctl_dqbuf(struct file *f,void *fh,struct v4l2_buffer *b){
+ (void)f;(void)fh;
+ if(!dq_result&&V4L2_TYPE_IS_CAPTURE(b->type)&&(b->flags&V4L2_BUF_FLAG_LAST))
+  dst_vq.last_buffer_dequeued=true;
+ return dq_result;
+}
 static void v4l2_m2m_mark_stopped(void *c) {(void)c;}
 static int v4l2_m2m_num_src_bufs_ready(void *c) {(void)c;return queued;}
 static void esparser_queue_all(struct amvdec_session *s) {assert(!s->should_stop);assert(!s->stop_requested);if(!blocked)queued=0;if(race>=2){mutex_lock(&s->lock);s->priv=0;s->streamon_out=s->streamon_cap=0;if(race==3){s->session_generation++;s->streamon_out=s->streamon_cap=1;s->priv=(void*)2;}mutex_unlock(&s->lock);}}
@@ -290,6 +314,8 @@ static const u8 *sequence(struct amvdec_session *s,u32 *len) {(void)s;static con
 static int esparser_queue_eos(struct core *c,const u8 *data,u32 len) {(void)c;(void)data;assert(len==4&&last_input_submitted);return result;}
 """
         body += source[start:end]
+        body += source[source.index("static int vdec_dqbuf("):
+                       source.index("static const struct v4l2_ioctl_ops vdec_ioctl_ops")]
         body += r"""
 int main(void) {
     struct core core={0};struct amvdec_codec_ops ops={.eos_sequence=sequence};
@@ -336,6 +362,30 @@ int main(void) {
     assert(!vdec_decoder_cmd(&f,0,&cmd));
     assert(session.fmt_out==&next_format&&custom_calls==2&&waited==prior_waited+1);
     assert(session.stop_requested&&!session.should_stop);
+    /* START may arrive before the client drains the source-change LAST. */
+    cmd.cmd=V4L2_DEC_CMD_START;session.status=STATUS_NEEDS_RESUME;
+    session.stop_requested=false;capture_fits=false;
+    assert(vdec_decoder_cmd(&f,0,&cmd)==-EINVAL&&!session.resume_requested&&!source_resumes);
+    capture_fits=true;
+    assert(!vdec_decoder_cmd(&f,0,&cmd)&&session.resume_requested&&!source_resumes);
+    struct v4l2_buffer buffer={.type=9};
+    dq_result=-EAGAIN;assert(vdec_dqbuf(&f,0,&buffer)==-EAGAIN&&!source_resumes);
+    dq_result=0;assert(!vdec_dqbuf(&f,0,&buffer)&&!source_resumes&&session.resume_requested);
+    buffer.type=10;buffer.flags=V4L2_BUF_FLAG_LAST;
+    assert(!vdec_dqbuf(&f,0,&buffer)&&!source_resumes);
+    buffer.type=9;
+    assert(!vdec_dqbuf(&f,0,&buffer)&&source_resumes==1&&!dst_vq.last_buffer_dequeued);
+    assert(!session.resume_requested&&session.status==STATUS_RUNNING);
+    /* A client can instead drain LAST first and issue START afterwards. */
+    session.status=STATUS_NEEDS_RESUME;
+    assert(!vdec_dqbuf(&f,0,&buffer)&&source_resumes==1&&dst_vq.last_buffer_dequeued);
+    assert(!vdec_decoder_cmd(&f,0,&cmd)&&source_resumes==2&&!session.resume_requested);
+    /* A failed restart cannot turn an already dequeued LAST into an ioctl error. */
+    session.status=STATUS_NEEDS_RESUME;
+    assert(!vdec_decoder_cmd(&f,0,&cmd)&&session.resume_requested);
+    capture_fits=false;int prior_aborted=aborted;
+    assert(!vdec_dqbuf(&f,0,&buffer)&&source_resumes==2&&aborted==prior_aborted+1);
+    assert(dst_vq.last_buffer_dequeued&&session.status==STATUS_NEEDS_RESUME);
     assert(!pthread_mutex_destroy(&session.lock));assert(!pthread_barrier_destroy(&submitting));
     return 0;
 }

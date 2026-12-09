@@ -386,6 +386,7 @@ struct amvdec_session {
 	u32 session_generation;
 	unsigned int should_stop;
 	bool stop_requested;
+	bool resume_requested;
 	unsigned int keyframe_found;
 	unsigned int num_dst_bufs;
 

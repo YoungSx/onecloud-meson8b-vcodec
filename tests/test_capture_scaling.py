@@ -151,7 +151,7 @@ int main(void){
 
     def test_same_fd_reopen_clears_stale_capture_scaling(self):
         source = (ROOT / 'vdec/vdec.c').read_text()
-        start = source.index('static int vdec_start_streaming_locked(')
+        start = source.index('static int vdec_resume_capture(')
         end = source.index('\nstatic int vdec_start_streaming(', start)
         code = r'''
 #include <assert.h>
@@ -188,10 +188,12 @@ struct amvdec_session {struct amvdec_core *core;const struct amvdec_format *fmt_
  u32 width,height;
  u32 reference_width,reference_height,crop_left,crop_top,dpb_size,sequence_cap,sequence_out,session_generation;
  struct {u32 numerator,denominator;} pixelaspect;struct meson_capture_geometry capture;
- int esparser_queued_bufs,ctrl_min_buf_capture,ctrl_capture_size,esparser_queue_work;bool stop_requested;u32 canvas_num;};
+ int esparser_queued_bufs,ctrl_min_buf_capture,ctrl_capture_size,esparser_queue_work;bool stop_requested,resume_requested;u32 canvas_num;};
 static struct amvdec_session *vb2_get_drv_priv(struct vb2_queue *q){(void)q;extern struct amvdec_session session;return &session;}
 static struct vb2_queue *v4l2_m2m_get_dst_vq(void *ctx){return ctx;}
 static bool vb2_is_busy(struct vb2_queue *q){return q->busy;}
+static void v4l2_m2m_clear_state(void *ctx){(void)ctx;}
+static void vb2_clear_last_buffer_dequeued(struct vb2_queue *q){(void)q;}
 static bool fail_vififo, capture_fits;
 static unsigned src_ready, dst_ready, returned, resumes;
 static int power_error;
@@ -216,7 +218,7 @@ static struct vb2_v4l2_buffer *v4l2_m2m_src_buf_remove(void *m){(void)m;if(!src_
 static struct vb2_v4l2_buffer *v4l2_m2m_dst_buf_remove(void *m){(void)m;if(!dst_ready)return NULL;dst_ready--;return &buf;}
 static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,int st){assert(b==&buf&&st==VB2_BUF_STATE_QUEUED);returned++;}
 static struct platform plat={.revision=VDEC_REVISION_MESON8B};
-static void resume(void *p){struct amvdec_session *s=p;assert(s->streamon_cap&&s->streamon_out);resumes++;}
+static void resume(void *p){struct amvdec_session *s=p;assert(s->streamon_cap&&s->streamon_out&&s->status==STATUS_RUNNING);resumes++;}
 static struct amvdec_codec_ops ops={.resume=resume};
 static struct amvdec_format fmt={.flags=V4L2_FMT_FLAG_DYN_RESOLUTION,.pixfmt=V4L2_PIX_FMT_H264,.codec_ops=&ops};
 static struct amvdec_core core={.platform=&plat};

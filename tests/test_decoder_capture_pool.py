@@ -14,7 +14,7 @@ class DecoderCapturePoolTests(unittest.TestCase):
         end = source.index('\tif (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE', start)
         limit = source[start:end]
         create = source[source.index('static int vdec_create_bufs('):
-                        source.index('static const struct v4l2_ioctl_ops vdec_ioctl_ops')]
+                        source.index('static int vdec_dqbuf(')]
         code = r'''
 #include <assert.h>
 #include <errno.h>

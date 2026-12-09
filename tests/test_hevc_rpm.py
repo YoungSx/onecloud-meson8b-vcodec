@@ -113,6 +113,10 @@ int main(void){
  h.applied=(struct hevc_sps_geometry){.coded_width=384,.coded_height=192,.left=4,.width=316,.height=192,.dpb=5};
  queued_geometry=h.applied;
  assert(codec_hevc_process_rpm(&s)==HEVC_SOURCE_CHANGE&&s.crop_left==4&&h.dst_width==316);
+ /* Moving the crop origin changes selection metadata even at the same size. */
+ queued_geometry.left=8;
+ assert(codec_hevc_process_rpm(&s)==HEVC_SOURCE_CHANGE&&s.crop_left==8&&h.dst_width==316);
+ assert(!codec_hevc_process_rpm(&s));
  return 0;}
 '''
         with tempfile.TemporaryDirectory() as directory:
