@@ -7,6 +7,12 @@ changed.
 
 ## Unreleased
 
+## v0.6.36 — 2026-12-09
+
+- Scale directly into the decoder's fixed DMA-BUF CAPTURE pool in shared HLS
+  sessions. Keep the original source geometry for decoder reference pictures
+  and reuse the scaled CAPTURE planes as encoder inputs.
+
 ## v0.6.35 — 2026-12-08
 
 - Add opt-in GStreamer V4L2 downscaling to the shared HLS tool and preserve

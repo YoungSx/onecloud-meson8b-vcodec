@@ -154,8 +154,9 @@ GE2D 直接写入 CAPTURE，编码器归还导入输入后缓冲才能复用。1
 `All capture buffers returned to userspace`。按当前 NV12M 布局，20 个连续
 1080p CAPTURE 缓冲需要 60 MiB，加上解码参考、编码和工作区后超过 64 MiB。
 20 个 720p 缓冲需要 28.125 MiB。按下方 H.264 示例的参考槽和 MV 数，1080p→720p
-链路在五缓冲时共请求 45.14 MiB，增至二十缓冲时请求 66.24 MiB。原版 FFmpeg 缺少设置 decoder
-CAPTURE 缩放的入口。直接 V4L2 客户端调用该接口，GStreamer 通过独立 `v4l2convert` 缩放。
+链路在五缓冲时共请求 45.14 MiB，增至二十缓冲时请求 66.24 MiB。原版
+FFmpeg 缺少设置 decoder CAPTURE 缩放的入口。直接 V4L2 客户端可通过
+`S_FMT` 协商 CAPTURE 大小，共享 HLS 使用下述控制提前指定大小。
 
 另一条四参考帧、重排深度 1 的 36 帧 1080p 流在五缓冲配置下，7.0.2 的硬解和
 硬转码分别交付 6 和 5 帧，8.1.3 均交付 5 帧。两版都报告 CAPTURE 缓冲
@@ -185,8 +186,20 @@ python3 scripts/cma-budget.py hevc 1920x1080 --coded 1920x1088 \
 
 运行包的 `scripts/shared-transcode.py` 将共享链编码后的视频和原 AAC 音轨
 封装为 MPEG-TS 管道，再交给官方原版 FFmpeg 编码音频和生成 HLS。入口
-接受本地 MP4 的单路 H.264/HEVC 及可选单路 AAC。设置 `--size` 时通过
-标准 `v4l2convert` 缩小视频，原尺寸的解码面与缩小后的转换面分别占用 CMA。
+接受本地 MP4 的单路 H.264/HEVC 及可选单路 AAC。设置 `--size` 时，
+GE2D 将解码参考面的可见图像写入缩小后的 NV12M CAPTURE 池，编码器直接
+导入同一组缓冲。1080p→720p 的单个 CAPTURE 缓冲从 3 MiB 降到 1.41 MiB，
+并省去独立转换器的缓冲池。容量与回收实测见
+[共享 HLS 的 CMA 余量与回收](validation-records.md#12-09-共享-hls-的-cma-余量与回收)。
+
+共享工具用 GStreamer `extra-controls` 设置解码器的 `Meson8b Capture Size`。
+整数的高、低 16 位分别为偶数宽、高，零代表随源尺寸。仅 GE2D 解码器提供
+该控制，H.264/HEVC 的新会话在 OUTPUT 启动时读取它。先启动 OUTPUT，再按
+源变更后的 `G_FMT` 分配 CAPTURE。每个源尺寸按当前硬件比例限制解析，
+显式 `S_FMT(CAPTURE)` 可覆盖当前源的尺寸。停流重开时，同一 fd 会重新读取
+该控制。仍有用户映射、导出 fd 或下游导入引用的旧面继续占用 CMA，
+最后一个引用释放后归还。
+
 输入文件名按 GStreamer 属性语法转义，保留空格、引号、反斜杠、换行和中文。
 输入或输出探测记录解复用/解析错误时，即使 ffprobe 返回 0 也拒绝本次转码。
 输出先写到独立临时目录，两个进程成功并核对视频包数、H.264 格式、请求尺寸
@@ -197,7 +210,7 @@ python3 scripts/cma-budget.py hevc 1920x1080 --coded 1920x1088 \
 
 运行包的 `runtime-device.py load --shared-capture` 加载上述共享配置。默认
 服务加载 NEON，原版 FFmpeg 的普通 V4L2 命令使用既有缓存 MMAP 入口。
-硬件 CAPTURE 缩放通过标准 V4L2 selection/格式协商调用。用法见
+直接 V4L2 客户端可继续通过 selection 和格式协商调用硬件 CAPTURE 缩放。用法见
 [共享 HLS 入口](usage.md#共享缓冲与官方-ffmpeg-hls)。
 
 ## 编码结果的 DMA-BUF 同步

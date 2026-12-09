@@ -319,12 +319,11 @@ python3 "$package/scripts/shared-transcode.py" input.mp4 output-hls \
 python3 "$package/scripts/runtime-device.py" restore-autoload
 ```
 
-使用 `--size 1280x720` 可在编码前通过 `v4l2convert` 硬件缩小视频。
-尺寸需为偶数，每个方向可以缩至原尺寸的四分之一。缩放使用有限量程
-BT.601 或 BT.709，在转换器两端保持相同的色彩属性。未标注矩阵时，
-按输入高度选择常用的标清或高清色彩属性。解码 CAPTURE 保持源尺寸，
-独立转换器另有一组输出缓冲，两组都计入 CMA 预算。
-标注 SMPTE 170M 传递特性的输入使用 GStreamer 标准 `capssetter` 统一解码协商。
+使用 `--size 1280x720` 时，解码器通过 GE2D 直接写入缩小后的 CAPTURE
+缓冲，编码器导入同一组 DMA-BUF。解码参考帧保持源尺寸。输出尺寸需为偶数，
+每个方向可以缩至原尺寸的四分之一。缩放保留有限量程 BT.601 或 BT.709。
+未标注矩阵时，按输入高度选择常用的标清或高清色彩属性。标注 SMPTE 170M
+传递特性的输入使用 GStreamer `capssetter` 统一解码协商。
 
 输出目录须为新目录。两个媒体进程退出成功并核对视频包数后发布 HLS 目录。
 失败媒体保留在独立的 `-failed` 目录，取消会清理本次临时输出。

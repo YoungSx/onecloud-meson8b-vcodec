@@ -5957,3 +5957,30 @@ CMA 分配全部释放。独立转换面的开销包含在峰值中，持续余�
 帧池和 ext4 错误计数均为零，四项核心服务和三项 HTTP 通过。
 保留完整 v0.6.34 回退包及外部校验备份，验收后撤销独立计时器。
 [发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.35) · [主线 CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/48100294674)
+
+## 12-09 共享 HLS 的 CMA 余量与回收
+
+共享工具通过解码器 CAPTURE 缩放交付 DMA-BUF，复用固定五缓冲池。使用原版
+GStreamer 1.16.3 和 FFmpeg 7.0.2，在同一 WanOS 上以同一四参考帧 H.264
+1080p→720p 样片对照 v0.6.35 与候选，36 幅均通过独立软解、逐帧 Y/U/V、
+PTS 和音轨检查。逐笔 CMA 峰值由 60.39 MiB 降至 47.14 MiB。
+
+20 秒四参考帧 H.264 输入连续交付 600/600 幅。CMA 峰值为 47.15 MiB，
+以 64 MiB 池容量计，峰值以上余量为 16.85 MiB。34 笔成功分配全部释放，
+分配失败为零。解码 GE2D 直写和编码导入直读各 600 次，驱动 CPU 帧复制为零。
+最低逐帧 Y/U/V PSNR 为 40.10/37.64/38.13 dB，相对视频 PTS 一致，
+997 Hz 立体声音轨通过。HEVC 640×480→320×240 的 36/36 幅独立检查通过，
+CMA 峰值为 20.18 MiB。GStreamer 1.16.3 的多平面缓冲在空 LAST 后回收到池时
+触发一次尺寸断言，同一 HEVC 输入在 v0.6.35 也可复现。两版完成交付和回收。
+
+直接 V4L2 客户端使用同一尺寸控制。H.264 和 HEVC 各完成 24 幅源尺寸切换，
+两种 STREAMOFF 顺序各交付取消前三幅和同 fd 重开后 12 幅，共 108 幅。
+逐帧画质、PTS、LAST/EOS 和旧导出全平面快照通过。逐笔核对 CMA 后，
+关闭新队列和设备 fd 时只剩被保留的旧面。切换试验保留 96 KiB，重开试验
+保留 1.406 MiB，两组旧面的最后映射与 fd 关闭后均归零。每轮结束时
+驱动帧池和 DMA-BUF 对象均归零，恢复默认 NEON 和业务入口。
+
+上述余量为试验中跟踪的 CMA 请求量与池容量之差。更高参考槽数量、
+同时运行的 CMA 用户、真实缓存导出方和完整 OpenList 吞吐继续单独验收。
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
