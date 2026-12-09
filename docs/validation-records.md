@@ -6014,3 +6014,21 @@ DMA-BUF 对象均为零。
 v0.6.36 保留为草稿，生产仍运行 v0.6.35。
 [标签 CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/48274853325) ·
 [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34)
+
+## 12-09 参考帧池扩容失败的回收修复
+
+同几何参考池扩容时，旧实现遇到任意新槽分配失败就释放整个帧池。
+HEVC 在图像头处增大 DPB 时，旧槽仍由固件引用，失败后只设置队列错误
+尚未关闭硬件。修复保留原有参考槽和待交付队列，只回收本次扩容取得的
+新槽，旧分配继续由既有停流关闭路径释放。
+
+真实分配函数的主机回归在旧代码上复现旧池被释放。默认与 GE2D 两种模式
+逐一注入三个扩容失败点，核对旧帧和中转面内容、引用与待交付状态、
+结束标记及 CMA 记账均保持，重试扩容和最终释放通过。HEVC 中断路径在
+失败时保留已发布的参考地址表，并终止当前图像处理。
+
+该修复的实机失败路径尚待验收。v0.6.36 试验中的分配失败为零，
+系统文件读取异常仍由 #34 独立跟踪。主机审查还发现 HEVC 编码尺寸改变、
+可见尺寸相同时可能产生没有对应事件的 LAST，后续继续验证该切换边界。
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)

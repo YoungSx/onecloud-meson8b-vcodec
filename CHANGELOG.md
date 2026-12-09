@@ -7,6 +7,9 @@ changed.
 
 ## Unreleased
 
+- Retain existing decoder frame-pool slots when same-geometry growth fails,
+  and release only the new allocations from the failed attempt.
+
 ## v0.6.36 — 2026-12-09
 
 - Scale directly into the decoder's fixed DMA-BUF CAPTURE pool in shared HLS
