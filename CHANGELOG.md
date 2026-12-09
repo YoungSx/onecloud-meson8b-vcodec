@@ -7,8 +7,12 @@ changed.
 
 ## Unreleased
 
+## v0.6.37 — 2026-12-09
+
 - Retain existing decoder frame-pool slots when same-geometry growth fails,
   and release only the new allocations from the failed attempt.
+- Include shared HLS scaling in the decoder CAPTURE pool, verified with
+  upstream GStreamer and FFmpeg on the S805.
 
 ## v0.6.36 — 2026-12-09
 

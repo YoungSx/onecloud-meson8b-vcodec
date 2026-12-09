@@ -6032,3 +6032,34 @@ HEVC 在图像头处增大 DPB 时，旧槽仍由固件引用，失败后只设�
 可见尺寸相同时可能产生没有对应事件的 LAST，后续继续验证该切换边界。
 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
+
+## v0.6.37 正式发行包与热部署
+
+发行源为 `53f71e5619078da558f964a1f7c4bc43ba8217c9`，包含 decoder
+共享 CAPTURE 缩放与参考池扩容失败回滚修复。314 项主机检查、ARMv7/QEMU
+分配失败回归、完整 5.15.79-meson 内核与模块双构建通过。主线与标签 CI
+通过，两份运行归档、源码归档分别逐字节一致。正式运行包 SHA-256 为
+`2a8d63107e90ae80052a4ce62c272317164e873696ab1748b8ad9a58b1921658`。
+
+S805 正式模块的三组共享 HLS 交付 36/36、36/36 和 600/600 幅。
+独立软解逐帧 Y/U/V、相对 PTS 与 997 Hz 立体声音轨通过，长片 CMA 峰值
+47.15 MiB，最低逐帧 Y/U/V PSNR 为 40.03/37.54/38.03 dB。
+六组源尺寸切换、两种 STREAMOFF 顺序和同 fd 重开交付 108/108 幅，
+PTS、LAST/EOS、旧导出平面内容通过，最后引用关闭后分配归零。
+额外生成 320×192 的连续 I/P 流，SPS DPB 要求由 3 增至 7，同尺寸
+增长交付 24/24 幅，原始缩放与编码质量、PTS 和 EOS 通过。
+十组共 804 幅，411 笔 CMA 成功分配全部释放，分配失败为零。
+GStreamer 1.16.3 空 LAST 的既有尺寸断言和 H.264 未识别中断各保留记录。
+
+本轮前后 `tailscaled` 的缓存/O_DIRECT 读取均匹配官方包。
+15:54 UTC 接受热部署。安装后原版 FFmpeg 硬解 50/50 幅的全平面散列与
+PTS 精确匹配参考，硬转码 50/50 幅的 PTS 及独立软解质量通过，最低逐帧
+Y/U/V PSNR 为 42.04/40.30/40.08 dB。模块 build ID、固件、安装状态、
+启动标识及系统文件读取核对通过。默认 NEON、开机加载 enabled，帧池与
+DMA-BUF 对象为零，ext4 错误为零，四项核心服务与三项 HTTP 通过。
+保留完整 v0.6.35 回退包与设备外校验备份，接受后撤销独立计时器。
+扩容失败的真实硬件注入、HEVC 同可见尺寸的参考几何切换与 #34 的历史
+瞬时读取差异继续跟踪。完整试验输出与生产备份已按 SHA-256 校验归档。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.37) ·
+[主线 CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/48330898276) ·
+[标签 CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/48335784544)
