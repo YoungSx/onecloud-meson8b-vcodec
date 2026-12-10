@@ -170,3 +170,23 @@ ARM 双构建和 CI 通过。1080p 共享短链 60/60 幅质量通过，完整�
 失败直接返回 CAPTURE 错误。229 项主机检查及两个旧行为故障注入检出，
 对应[主机修复记录](validation-records.md#12-06-恢复顺序与-ge2d-错误传播主机修复)。
 真实错误可见性与 DMA 稳定性继续由 #31/#34 验收。
+
+## 只读页面交叉取证
+
+先运行 [compare-file-reads.py](../scripts/compare-file-reads.py) 保存完整文件
+差异，再用 [read-page.c](../tests/read-page.c) 对已知范围交叉读取。
+不驱逐缓存，输入只读；分别保存 mmap 单字节、mmap memcpy、对齐与非对齐
+pread、O_DIRECT 及前后复读。每路原始文件权限 0600，范围最多 16 页，
+差异/短读/文件身份变化返回失败。FNV 仅为现场标识，取回后须核对 SHA-256
+及原始字节。pagemap 记录前后 PFN；非特权环境可能屏蔽 PFN 为零。
+
+```sh
+arm-linux-gnueabihf-gcc-11 -O2 -Wall -Wextra -Werror -static \
+  -mcpu=cortex-a5 tests/read-page.c -o build/read-page
+# 目标机：偏移/长度按 4096 对齐，CPU 必须存在，输出目录尚不存在。
+./read-page /usr/bin/example 0x10000 8192 0 /run/new-page-report
+```
+
+保存第一份完整差异后才进行这些交叉读取。页面可能因正常回收或迁移而
+变化，复读一致不解释原来的异常。输入权限与证据目录权限仍由操作者负责；
+这个客户端不连接设备、不加载模块或触发编解码负载。

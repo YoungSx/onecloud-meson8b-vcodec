@@ -6161,3 +6161,52 @@ CMA 物理范围证据，不能排除所有 DMA/cache/MMC 机制。
 未修改 upstream；尚未证明可解决上述实机 DTS 失败。
 原始媒体、失败输出、差异页与模块已在工作区外 SHA-256 校验归档，无永久
 公开附件。#14/#32/#24 与格式接口项继续开放，不将此记录视为完整 1/2/6/7 验收。
+
+## 12-10 读取差异的跨文件重建与只读观测
+
+OneCloud S805、原 5.15.79-meson、Cortex-A5 r0p1，boot ID 与先前事件一致。
+本轮未下发编解码负载，在役仍为 v0.6.37/default NEON。原始差异页以
+独立官方 Tailscale 1.106.4 ARM 包核对：containerd 页 `0x14c2000` 严格等于
+`direct[:1832] + direct[1960:4096] + tailscaled[0x568f80:0x569000]`。
+重建 SHA-256 与原缓存页同为
+`2167dad45e53291d82712180cbca6f5ee520a26ebde63794f8a73ec2e9fc700c`。
+末尾 128 字节在该官方文件中唯一匹配，恰好是另一代码页末尾，符号为
+`RawValue.MarshalJSON`。FIEMAP 显示相关系统盘区段不相邻，不能解释为
+简单连续磁盘偏移。另一 tailscaled 全零页尾部的 `sha-1` 和类似指针的
+40 字节来源仍未确定，不因结构外观认定对象类型或相同根因。
+
+旧事件也包含固定前移与不同来源尾部，部分推进跨页持续，首次变化大多
+处于页内偏移模 32 等于 8 的位置。单凭此形态仍不能定位最初写入源。
+同一启动日志确认 CMA 为 `0x3c000000` 起 64 MiB，之前观察的 containerd
+PFN 对应物理 `0x21f39000`，在该范围之外；这不排除先前 CMA 页面迁移。
+
+- 独立静态 C 客户端的两文件、四 CPU、七路读取共 56 份原始范围一致，
+  含 mmap 逐字节、libc memcpy、对齐/非对齐 pread、O_DIRECT 及前后复读。
+  32 次 1 MiB fresh/prefault 用户缓冲对照也一致，无新差异。
+- 实际构建内核的 `copy_page.o` 和 `copy_to_user.o` 在 QEMU 通过页内容、
+  对齐和边界检查。额外用户态 harness 对真实 copy_to_user 对象模拟 SIGSEGV
+  的指令重试与 exception table fixup，QEMU 128 组及四个实物 CPU 各 128 组
+  均通过。此法不替代真实内核缺页/迁移/缓存/存储硬件验收。
+- 固定原厂 BSP 的 `aml_sdhc_m8.c` 在手动 RX FIFO flush 后等待 DMC
+  channel bit15 DDR 完成，再从 coherent bounce 拷到 SG；主线直接 unmap
+  streaming SG，缺该等待。仅作候选时序差异，不将 bounce 与等待混作一项修复。
+  临时只读诊断模块 SHA-256 为
+  `a9ce3c9cb1e20fd7b7a6671901c11208857468ceaa1f91b5258e5a0a85f5588c`，
+  在 ARM DMA unmap 前与 mmc_request_done 各采样 150 次，bit15 全部为已完成，
+  无请求错误。探针开销可能掩盖竞态；模块上限 512 条、无寄存器写入或延迟，
+  已卸载并撤销独立卸载计时器，不进入 runtime。
+- 系统日志无新增 MMC timeout/CRC/ext4 错误，VCC_CORE 配置 1140 mV，
+  PWM duty 为零。12:27 UTC 保持原 boot ID、v0.6.37、四服务与三 HTTP 正常，
+  帧池/DMA-BUF 为零；两文件缓存与直接读取再次匹配官方包。
+
+`read-page` 增加返回失败、私有原始字节和前后 PFN 的可复用入口；主机
+覆盖正常七路、差异注入、容量/对齐/CPU 和已有输出拒绝。324 项完整检查、
+ARM/QEMU 检查通过。最终客户端 13:23 UTC 的两文件七路再次一致，映射前后
+PFN 稳定；containerd 当前 PFN 为 `0x1faa`，与异常时 `0x21f39` 不同。
+恢复读取不能说明先前同一物理页已修好，正常回收/迁移参与恢复仍待定位。
+最终探针传输前曾有一次 SSH 连接超时，随后恢复、启动标识和四服务不变，
+未加载新驱动或执行最终探针；平滑分片重传后才完成上述读取。
+本轮已缩小机制范围，但读取差异根因尚未证实，没有存储驱动修复、发版或
+部署；用户要求先查清根因，编解码实机验收继续暂停。原件、诊断源码/模块
+及输出在工作区外 SHA-256 校验归档，无永久公开附件。
+[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34)

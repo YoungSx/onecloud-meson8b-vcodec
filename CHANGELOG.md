@@ -18,6 +18,8 @@ changed.
 - Add an opt-in FFmpeg 7.0.2 fix that discards empty source-change LAST
   buffers instead of converting them to pictures. Default tools stay upstream;
   the optional fix has host regression and ARM compilation coverage only.
+- Add a bounded read-only page client that preserves seven independent read
+  paths and records mapping PFNs, with explicit divergence and identity failures.
 
 ## v0.6.37 — 2026-12-09
 
