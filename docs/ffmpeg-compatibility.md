@@ -95,9 +95,16 @@ MPEG-TS 服务名使用上游的原始字节回退，避免静态工具调用目
   需要取倒数才能成为码流SAR的x/y。实际内核/驱动回调和FFmpeg 7.0.2函数
   主机链路复现：SAR 12/11对应CROPCAP 11/12，原函数错误得到SAR 11/12，
   修复后恢复12/11；另覆盖方形像素、NTSC比例、扩展比例和ioctl失败。
+- [空 LAST 修复](../patches/ffmpeg-7.0.2-v4l2-empty-last.patch)：非最终 drain 的
+  空源切换边界重新入队并返回 EAGAIN，不能转换成带旧内容/时间戳的图片。
+  真实上游 dequeue 函数可复现错误；单/多平面、非空 LAST、普通图片、入队
+  失败和最终 EOF 回归通过，完整可选补丁栈以零 fuzz 应用，ARM 对象编译通过。
+  尚未实机验证其能解决裁剪原点切换转码的重复 DTS 失败。
 
 Default builds re-extract the pinned official tarball. `--bugfixes` explicitly
-applies only the linked drain, input/error and CROPCAP-to-SAR fixes; it adds no private options.
+applies only the linked drain, input/error, empty-LAST and CROPCAP-to-SAR fixes;
+it adds no private options. The empty-LAST fix has host and ARM compile coverage;
+its effect on the observed source-change transcode failure is not hardware-verified.
 The shared NV12 upload is covered by ASan/UBSan against the actual patched
 function. Silicon error tests remain in the dated evidence. Each build records
 `BUILD_VARIANT`, copied into runtime packages as `FFMPEG_BUILD_VARIANT`.

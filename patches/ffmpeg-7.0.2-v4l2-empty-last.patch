@@ -1,0 +1,25 @@
+--- a/libavcodec/v4l2_context.c
++++ b/libavcodec/v4l2_context.c
+@@ -626,6 +626,7 @@
+ int ff_v4l2_context_dequeue_frame(V4L2Context* ctx, AVFrame* frame, int timeout)
+ {
+     V4L2Buffer *avbuf;
++    int bytesused, ret;
+ 
+     /*
+      * timeout=-1 blocks until:
+@@ -640,6 +641,14 @@
+         return AVERROR(EAGAIN);
+     }
+ 
++    bytesused = V4L2_TYPE_IS_MULTIPLANAR(avbuf->buf.type) ?
++                avbuf->planes[0].bytesused : avbuf->buf.bytesused;
++    /* A source-change boundary may carry an empty LAST buffer. */
++    if (!bytesused && (avbuf->buf.flags & V4L2_BUF_FLAG_LAST)) {
++        ret = ff_v4l2_buffer_enqueue(avbuf);
++        return ret < 0 ? ret : AVERROR(EAGAIN);
++    }
++
+     return ff_v4l2_buffer_buf_to_avframe(frame, avbuf);
+ }
+ 
