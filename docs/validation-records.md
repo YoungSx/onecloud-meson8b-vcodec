@@ -6206,6 +6206,22 @@ PFN 稳定；containerd 当前 PFN 为 `0x1faa`，与异常时 `0x21f39` 不同�
 恢复读取不能说明先前同一物理页已修好，正常回收/迁移参与恢复仍待定位。
 最终探针传输前曾有一次 SSH 连接超时，随后恢复、启动标识和四服务不变，
 未加载新驱动或执行最终探针；平滑分片重传后才完成上述读取。
+- 后续于同在役系统（`0c857fb4`、`v0.6.37`）完成受控对照并复核实际启动
+  `/boot/uImage`（SHA-256
+  `9bba56f8271913cc288132687bda03d8cbc166954e90ed6ff3e183361130dff0`、
+  config 与仓库基线逐字节一致）：实际内核 `copy_page`（112 字节）与
+  `copy_to_user`（852 字节）同主机测试对象一致，MMC IRQ 完成回调确在
+  PDMA `0x18` 手动 RX flush 后直接 DMA unmap、无显式 DMC bit15 等待，
+  `kernel_neon_begin` 保存 VFP owner 后清空状态。同盘与外置盘各 4 轮
+  cached/mapped/direct `1 MiB` 对照（24 项）一致；直接链接目标系统
+  libc 2.31 的 `memcpy` 四核各 128 组（512 项）一致；独立 `4 MiB` CMA
+  分配后 `containerd`/`tailscaled` 读回一致且 PFN 未变；真实 `copy_page`
+  `kprobe` 探针在 `8 MiB` CMA 分配期间捕获全部 16 次页复制（`nmissed=0`），
+  `page-copy.pages` 离线逐字节校验确认 16/16 完整记录
+  `different_bytes=0`、`before_sha256 == after_sha256`；受控探针均通过
+  计时器卸载，15:03 UTC 后验确认四服务、三 HTTP 200、七路两文件读取
+  （`different_bytes=0`）、帧池与 `ext4` 错误归零。
+
 本轮已缩小机制范围，但读取差异根因尚未证实，没有存储驱动修复、发版或
 部署；用户要求先查清根因，编解码实机验收继续暂停。原件、诊断源码/模块
 及输出在工作区外 SHA-256 校验归档，无永久公开附件。
