@@ -9,6 +9,84 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CaptureClientTests(unittest.TestCase):
+    def test_same_format_reuse_orders_start_around_last(self):
+        code = r'''
+#define ioctl mock_ioctl
+#define poll mock_poll
+#define main diagnostic_main
+#include "res-switch-test.c"
+#undef main
+#include <assert.h>
+#include <stdarg.h>
+static unsigned step, encoder_completions, returned;
+static bool early, hold_encoder_buffer;
+int mock_poll(struct pollfd *events,nfds_t count,int timeout){
+ assert(count==1&&timeout==5000);events->revents=POLLIN;return 1;
+}
+int mock_ioctl(int device,unsigned long request,...){
+ va_list ap;va_start(ap,request);void *arg=va_arg(ap,void *);va_end(ap);
+ if(device==encode_fd){
+  struct v4l2_buffer *b=arg;
+  assert(hold_encoder_buffer&&request==VIDIOC_DQBUF&&encoder_completions<2);
+  assert(b->type==(encoder_completions ? V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE :
+                                        V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE));
+  b->index=0;b->m.planes[0].bytesused=1;encoder_completions++;
+  return 0;
+ }
+ assert(device==fd);
+ if(request==VIDIOC_G_FMT){
+  assert(step++==0);struct v4l2_format *f=arg;
+  f->fmt.pix_mp.width=160;f->fmt.pix_mp.height=96;
+ }else if(request==VIDIOC_G_SELECTION){
+  assert(step++==1);struct v4l2_selection *s=arg;
+  assert(s->target==V4L2_SEL_TGT_CROP);s->r=(struct v4l2_rect){32,0,320,192};
+ }else if(request==VIDIOC_DECODER_CMD){
+  struct v4l2_decoder_cmd *c=arg;assert(c->cmd==V4L2_DEC_CMD_START);
+  assert(step++==(early?2:4));
+ }else if(request==VIDIOC_DQBUF){
+  struct v4l2_buffer *b=arg;assert(step++==(early?3:2));
+  b->flags=V4L2_BUF_FLAG_LAST;b->index=0;
+ }else if(request==VIDIOC_QBUF){
+  struct v4l2_buffer *b=arg;
+  if(hold_encoder_buffer&&!returned){
+   assert(encoder_completions==2&&b->index==1&&!enc_inflight);
+  }else{
+   assert(step++==(early?4:3));
+   assert(b->index==0&&(b->flags&V4L2_BUF_FLAG_LAST));
+   b->flags=0; /* The kernel clears LAST on QBUF. */
+  }
+  returned++;
+ }else assert(0);
+ return 0;
+}
+int main(void){
+ assert(!setenv("REUSE_CAPTURE","1",1));
+ ncap=1;capture_width=160;capture_height=96;
+ for(unsigned order=0;order<2;order++){
+  early=order;step=returned=0;
+  if(early)assert(!setenv("EARLY_START","1",1));else unsetenv("EARLY_START");
+  reinit_capture();assert(step==5&&ncap==1&&!pictures&&returned==1);
+ }
+ unsigned char bitstream=0x42;
+ encode_fd=5;hold_encoder_buffer=true;step=returned=0;ncap=2;
+ encode_stream=tmpfile();assert(encode_stream);
+ encode_caps[0]=&bitstream;encode_sizes[0]=1;enc_slot_busy[0]=true;
+ enc_ring[0]=(struct enc_pending){.vdec_idx=1,.slot=0};
+ enc_inflight=1;
+ reinit_capture();
+ assert(step==5&&returned==2&&encoder_completions==2&&!enc_inflight);
+ assert(!fclose(encode_stream));
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / 'test.c').write_text(code)
+            subprocess.run(['cc', '-O1', '-Wall', '-Wextra', '-Werror',
+                            '-I', str(ROOT / 'tests'), str(path / 'test.c'),
+                            '-o', str(path / 'test')], check=True)
+            subprocess.run([str(path / 'test')], check=True)
+
     def test_exported_capture_survives_queue_reallocation_and_detects_overwrite(self):
         code = r'''
 #include <stdlib.h>
@@ -187,13 +265,13 @@ int main(void)
 
         assert(child >= 0);
         if (!child) {
-            drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+            drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, false);
             _exit(0);
         }
         assert(waitpid(child, &status, 0) == child);
         assert(WIFEXITED(status) && WEXITSTATUS(status) == 1);
     }
-    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, false);
     assert(dequeues == 2 && pictures == 0);
     return 0;
 }
@@ -585,7 +663,7 @@ static int drain_in_child(void)
 
     assert(child >= 0);
     if (!child) {
-        drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+        drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, false);
         _exit(0);
     }
     assert(waitpid(child, &status, 0) == child);
@@ -645,15 +723,15 @@ int main(void)
     b.timestamp.tv_usec = 400000;
     assert(!accept_capture_error(&b));              /* unmatched input */
     reset(1, 0);
-    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, false);
     assert(capture_errors == 1 && pictures == 1 && !error_pending);
     assert(capture_errors_complete());
     reset(1, 1);                                    /* failed boundary keeps LAST */
-    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, false);
     assert(capture_errors == 1 && pictures == 0 && !error_pending);
     assert(capture_errors_complete());
     reset(1, 4);                                    /* empty LAST owes no picture */
-    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, false);
     assert(capture_errors == 1 && pictures == 0 && error_pending);
     assert(!capture_errors_complete());
     reset(1, 0);
@@ -670,7 +748,7 @@ int main(void)
     }
     expect_terminal_errors = true;
     reset(2, 4);
-    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    drain_capture(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, false);
     assert(!capture_errors_complete());            /* missing access unit */
     reset(1, 4);
     pictures = 1;

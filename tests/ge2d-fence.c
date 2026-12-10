@@ -5,6 +5,7 @@
 #undef main
 #include <time.h>
 #include "ge2d-fence-api.h"
+#include "cached-buffer-api.h"
 
 struct fence_case {
 	int destination, shared, timeout, streamoff;
@@ -233,10 +234,40 @@ static void format_matrix(const char *path, const char *controller, u32 fourcc)
 	output = fence_format(fd, cap, fourcc);
 	fence_format(exporter, out, fourcc);
 	fence_format(exporter, cap, fourcc);
-	src = allocate(exporter, out, input.num_planes);
-	dst = allocate(exporter, cap, output.num_planes);
-	import_mapping(fd, exporter, &src);
-	import_mapping(fd, exporter, &dst);
+	if (getenv("CACHED_EXPORTER")) {
+		struct mapped *maps[] = { &src, &dst };
+		struct v4l2_pix_format_mplane *formats[] = { &input, &output };
+		int allocator = open(getenv("CACHED_EXPORTER"), O_RDWR | O_CLOEXEC);
+
+		checked(allocator, "open cached exporter");
+		for (u32 queue_index = 0; queue_index < 2; queue_index++) {
+			struct mapped *map = maps[queue_index];
+			struct v4l2_pix_format_mplane *format = formats[queue_index];
+			struct v4l2_requestbuffers request = {
+				.count = 1, .type = queue_index ? cap : out,
+				.memory = V4L2_MEMORY_DMABUF,
+			};
+
+			*map = (struct mapped){ .type = request.type,
+				.memory = request.memory, .nplanes = format->num_planes };
+			for (u32 plane = 0; plane < map->nplanes; plane++) {
+				map->size[plane] = (format->plane_fmt[plane].sizeimage + 4095) & ~4095u;
+				map->dma_fd[plane] = ioctl(allocator, MESON8B_TEST_CACHED_ALLOC,
+							  map->size[plane]);
+				checked(map->dma_fd[plane], "allocate cached buffer");
+				map->data[plane] = mmap(NULL, map->size[plane], PROT_READ | PROT_WRITE,
+						       MAP_SHARED, map->dma_fd[plane], 0);
+				require(map->data[plane] != MAP_FAILED, "map cached buffer");
+			}
+			checked(ioctl(fd, VIDIOC_REQBUFS, &request), "allocate cached imports");
+		}
+		close(allocator);
+	} else {
+		src = allocate(exporter, out, input.num_planes);
+		dst = allocate(exporter, cap, output.num_planes);
+		import_mapping(fd, exporter, &src);
+		import_mapping(fd, exporter, &dst);
+	}
 	start_streams(fd);
 	for (u32 plane = 0; plane < input.num_planes; plane++) {
 		for (u32 test = 0; test < sizeof(cases) / sizeof(cases[0]); test++) {

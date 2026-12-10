@@ -11,12 +11,15 @@
  * the last input before DEC_CMD_STOP, as a stalled or paused source would.
  * OUTPUT_BUFFERS=1..4 sets the number of compressed-input buffers (default 4).
  * CAPTURE_DMABUF=/dev/dri/cardN imports DRM dumb buffers into CAPTURE.
+ * CAPTURE_CACHED=/dev/meson8b-test-cached imports diagnostic cached DMA-BUFs.
  * CAPTURE_EXPORT=1 exports the decoder's MMAP CAPTURE planes with EXPBUF.
  * CAPTURE_ORPHAN_CHECK=1 retains an exported buffer across CAPTURE reallocation
  * and checks that subsequent decoding preserves it; requires CAPTURE_EXPORT=1
  * and a resolution change or RESTART_AFTER_STREAMOFF.
  * COMPOSE_SIZE=WxH sets the visible rectangle via standard S_SELECTION.
  * CAPTURE_SIZE=WxH requests an exact scaled output after SOURCE_CHANGE.
+ * REUSE_CAPTURE=1 keeps same-format CAPTURE buffers after SOURCE_CHANGE.
+ * EARLY_START=1 sends START before draining the old LAST in that mode.
  * CAPTURE_DELAY_MS=0..1000 holds each dequeued picture before returning it.
  * FRAME_PTS=FILE records one returned presentation timestamp per picture.
  * INPUT_PTS=FILE supplies one nonnegative presentation timestamp in microseconds
@@ -50,6 +53,7 @@
 #include <linux/dma-buf.h>
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
+#include "cached-buffer-api.h"
 typedef uint8_t u8;
 typedef uint32_t u32;
 #ifndef V4L2_PIX_FMT_DIV3
@@ -75,6 +79,7 @@ struct buffer {
 
 static int fd;
 static int capture_drm = -1;
+static int capture_cached = -1;
 static bool capture_export;
 static bool capture_orphan_check;
 static struct buffer retired_capture;
@@ -460,7 +465,8 @@ static int parse_capture_errors(const char *text)
 
 static unsigned int capture_memory(void)
 {
-	return capture_drm >= 0 ? V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP;
+	return capture_drm >= 0 || capture_cached >= 0 ?
+		V4L2_MEMORY_DMABUF : V4L2_MEMORY_MMAP;
 }
 
 static void capture_sync(struct plane *plane, uint64_t flags)
@@ -613,7 +619,7 @@ static void capture_dumb(struct plane *plane)
 
 static void capture_import_planes(struct v4l2_buffer *b)
 {
-	if (capture_drm < 0)
+	if (capture_memory() != V4L2_MEMORY_DMABUF)
 		return;
 	for (unsigned int j = 0; j < b->length; j++) {
 		b->m.planes[j].m.fd = capbufs[b->index].planes[j].dma_fd;
@@ -1020,6 +1026,22 @@ static void setup_capture(void)
 			struct plane *plane = &capbufs[i].planes[j];
 
 			plane->length = planes[j].length;
+			if (capture_cached >= 0) {
+				plane->length = (plane->length + 4095) & ~(size_t)4095;
+				plane->dma_fd = ioctl(capture_cached, MESON8B_TEST_CACHED_ALLOC,
+						      plane->length);
+				if (plane->dma_fd < 0) {
+					perror("allocate cached CAPTURE");
+					exit(1);
+				}
+				plane->start = mmap(NULL, plane->length, PROT_READ | PROT_WRITE,
+						    MAP_SHARED, plane->dma_fd, 0);
+				if (plane->start == MAP_FAILED) {
+					perror("map cached CAPTURE");
+					exit(1);
+				}
+				continue;
+			}
 			if (capture_drm >= 0) {
 				capture_dumb(plane);
 				continue;
@@ -1059,10 +1081,11 @@ static void setup_capture(void)
 }
 
 /* Dequeue the pictures the old resolution still owes, up to the LAST one. */
-static void drain_capture(enum v4l2_buf_type type)
+static void drain_capture(enum v4l2_buf_type type, bool keep_capture)
 {
 	for (;;) {
 		bool requeue = true;
+		bool last;
 		struct pollfd pfd = { .fd = fd, .events = POLLIN };
 		struct v4l2_buffer b = {0};
 		struct v4l2_plane planes[VIDEO_MAX_PLANES] = {0};
@@ -1083,6 +1106,7 @@ static void drain_capture(enum v4l2_buf_type type)
 			exit(1);
 		}
 		trace_ioctl(VIDIOC_DQBUF, &b);
+		last = b.flags & V4L2_BUF_FLAG_LAST;
 		if (b.flags & V4L2_BUF_FLAG_ERROR) {
 			if (!accept_capture_error(&b))
 				exit(1);
@@ -1090,12 +1114,19 @@ static void drain_capture(enum v4l2_buf_type type)
 		} else {
 			dump_frame(&b, &requeue);
 		}
-		if (b.flags & V4L2_BUF_FLAG_LAST)
-			return;
+		if (last) {
+			if (!keep_capture)
+				return;
+			/* Wait for the consumer before returning any in-flight input. */
+			while (enc_inflight)
+				encode_finish_one(true);
+		}
 		if (requeue) {
 			capture_import_planes(&b);
 			xioctl(VIDIOC_QBUF, &b, "QBUF(CAPTURE)");
 		}
+		if (last)
+			return;
 	}
 }
 
@@ -1103,9 +1134,30 @@ static void reinit_capture(void)
 {
 	enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
 
+	if (ncap && getenv("REUSE_CAPTURE")) {
+		struct v4l2_decoder_cmd cmd = { .cmd = V4L2_DEC_CMD_START };
+		struct v4l2_format fmt = { .type = type };
+		struct v4l2_selection crop = { .type = type, .target = V4L2_SEL_TGT_CROP };
+		bool early = getenv("EARLY_START") != NULL;
+
+		xioctl(VIDIOC_G_FMT, &fmt, "G_FMT(reuse)");
+		if (fmt.fmt.pix_mp.width != capture_width || fmt.fmt.pix_mp.height != capture_height) {
+			fprintf(stderr, "CAPTURE size changed during reuse\n");
+			exit(1);
+		}
+		xioctl(VIDIOC_G_SELECTION, &crop, "G_SELECTION(reuse)");
+		printf("CROP %d %d %dx%d\n", crop.r.left, crop.r.top, crop.r.width, crop.r.height);
+		if (early)
+			xioctl(VIDIOC_DECODER_CMD, &cmd, "early DEC_CMD_START");
+		drain_capture(type, true);
+		if (!early)
+			xioctl(VIDIOC_DECODER_CMD, &cmd, "late DEC_CMD_START");
+		printf("REUSED_CAPTURE start=%s\n", early ? "early" : "late");
+		return;
+	}
 	/* Initial source change has no running CAPTURE queue to drain. */
 	if (ncap) {
-		drain_capture(type);
+		drain_capture(type, false);
 		encode_stop(true);
 		xioctl(VIDIOC_STREAMOFF, &type, "STREAMOFF(CAPTURE)");
 	}
@@ -1198,6 +1250,17 @@ int main(int argc, char **argv)
 	size_t nchunks = 0, chunk_idx = 0, espos = 0;
 
 	trace_v4l2 = getenv("TRACE_V4L2") != NULL;
+	if (getenv("CAPTURE_CACHED")) {
+		if (getenv("CAPTURE_DMABUF") || getenv("CAPTURE_EXPORT")) {
+			fprintf(stderr, "CAPTURE_CACHED requires its own CAPTURE allocation\n");
+			return 2;
+		}
+		capture_cached = open(getenv("CAPTURE_CACHED"), O_RDWR | O_CLOEXEC);
+		if (capture_cached < 0) {
+			perror("open cached CAPTURE allocator");
+			return 1;
+		}
+	}
 	if (getenv("CAPTURE_EXPORT")) {
 		if (strcmp(getenv("CAPTURE_EXPORT"), "1") || getenv("CAPTURE_DMABUF")) {
 			fprintf(stderr, "CAPTURE_EXPORT must be 1 and cannot be combined with CAPTURE_DMABUF\n");
@@ -1247,7 +1310,7 @@ int main(int argc, char **argv)
 	if (encode_device) {
 		const char *path = getenv("ENCODE_STREAM");
 
-		if ((!capture_export && capture_drm < 0) || !path) {
+		if ((!capture_export && capture_memory() != V4L2_MEMORY_DMABUF) || !path) {
 			fprintf(stderr, "ENCODE_DEVICE requires shared CAPTURE and ENCODE_STREAM\n");
 			return 2;
 		}
