@@ -14,10 +14,14 @@ FFmpeg 硬解与转码各 50/50、模块和文件读取、默认 NEON 及业务�
 扩容失败修复的故障注入由主机和 ARMv7/QEMU 覆盖。
 [v0.6.37 验收](validation-records.md#v0637-正式发行包与热部署)
 
-后续 HEVC 候选修复同可见尺寸的编码几何和裁剪原点变更，保留源变更事件，
-在旧 LAST 出队后响应提前或延后的 START。临时模块四组共 96 幅通过
-完整内容、PTS 和回收检查，随后恢复在役 v0.6.37。最终错误路径补充的
-模块尚待发行二进制验收，见[同尺寸源变更](validation-records.md#12-09-hevc-同可见尺寸的源变更候选)。
+12-10 HEVC 候选将 SOURCE_CHANGE 提前到旧 LAST 可见之前，保留最终 drain，
+并修复初始协商的假 POLLERR。原版 GStreamer 1.24.2 的两类源切换各以
+原始和共享编码输出通过 24/24 幅，共 96 幅；原版 FFmpeg 7.0.2 两类
+硬解各 24/24，裁剪原点切换转码却因重复 DTS 只输出 1 幅，未通过。
+真实扩容故障四点和缓存导出方 56 组 fence 已补有界实测，但高参考 HEVC
+600 帧共享链的全局 CmaFree 最低仅 12 KiB，持续余量仍未验收。
+试验后再次保存系统文件缓存/O_DIRECT 差异，暂停新硬件任务和发版部署；
+在役保持 v0.6.37、默认 NEON。见[本轮结论](validation-records.md#12-10-hevc-标准客户端与共享缓冲复验)。
 
 12-08 正式安装 v0.6.35。包内原版 FFmpeg 硬解和硬转码各 50/50，
 硬解全平面散列与两路 PTS 均匹配参考，编码质量逐帧通过。
@@ -62,7 +66,7 @@ GE2D 导入缓冲在硬件访问后调用 finish，真实预留 fence 56 组通�
 | HEVC 解码 | Main 8-bit；11-25 NEON 正式包14组250/250全像素精确与2-slice 640×384 20/20精确一致，含small/crop/1080p、DPB16、CRA、开放GOP、裁剪切换、tiles、自然EOS、慢消费和两槽DPB1；典型1080p池节省6 MiB CMA；另增 #15 tiles 独立 slice 组合 6 组 56/56 零误差及 **HM 多 dependent slice + tiles 混合**全平面逐帧 SHA256 精确一致（非均匀 `2×2` B帧 `640×384` `12/12`、非 CTU 裁剪 `854×480` `12/12`、非均匀 `3×2` `720p` `12/12`、`CAPTURE_BUFFERS=4` 回压 `12/12`、双顺序 `STREAMOFF`+重开 `12/12` 及 `720p→854×480` 动态切换 `24/24`） | 原60/60尺寸切换与三段EOS30/30按其二进制记录；首slice `dependent_slice_segment_flag=1` 拒绝仅主机回归，Main10及长期参考未支持，满预算1080p并发未保证；#15 已满足关闭条件。v0.6.30 起 workspace 在硬件隔离、掉电和关钟后才释放。 |
 | H.263 解码 | baseline/PLUS、UFEP续帧与自定义尺寸已部署；首次小尺寸协商缺陷及首行 `GN=0` 异常拒绝已验证，4CIF 12帧平均PSNR 66.50 dB、PLUS 164×100 3帧平均PSNR 65.16 dB | VOP收尾修正已正式部署；720p no-slice 15/15、`1280×720`（`min_Y_PSNR 74.79 dB`、`CAPTURE_BUFFERS=4` 回压 12/12 与 `STREAMOFF` 重开 12/12）、`1920×1080`（10/10、`min_Y_PSNR 79.34 dB`）、固件缺失（`ENOENT`）/损坏（`EINVAL`）/恢复与官方 FFmpeg 7.0.2 `h263_v4l2m2m` 实测通过；Slice Structured（含默认 `ffmpeg h263p` 多线程输出）仍明确拒绝，可选工具拒绝及容量限制见[追平记录](codec-parity.md)。 |
 | 显示元数据 | 只读selection/CROPCAP与MPEG-4/VC-1/H.263像素比例已随包部署 | 主机真实函数通过，H.263 baseline的CROPCAP为11/12、PLUS为1/1，HEVC854×480的coded864×480与可见selection已实测；原版FFmpeg非方形像素查询有[方向边界](codec-parity.md#显示区域与像素比例)。 |
-| WMV3 解码 | Annex L/RCV 在 v0.6.22 实测 `320×240` `5/5`，含 PTS、LAST/EOS 及双顺序停流重开；已按 B/参考尾帧类型匹配独立时间戳。v0.6.27 起以 I 画面结尾时按序交付两个参考槽，离线改写后的 `niceday` 480 包输入交付 480/480，散列与 PTS 逐帧一致。离线改写早期 TTBLK 语法后，`640×384` Halo 2 Main `70/70` 逐字节一致 | 早期语法原流的历史像素误差已有原生转换候选，1,960 幅主机内容对照与 ARM 检查通过，实机仍待验收；Complex 档次拒绝；官方 FFmpeg 7.0.2 无 WMV3 M2M 映射。 |
+| WMV3 解码 | Annex L/RCV 在 v0.6.22 实测 `320×240` `5/5`，含 PTS、LAST/EOS 及双顺序停流重开；已按 B/参考尾帧类型匹配独立时间戳。v0.6.27 起以 I 画面结尾时按序交付两个参考槽，离线改写后的 `niceday` 480 包输入交付 480/480，散列与 PTS 逐帧一致。离线改写早期 TTBLK 语法后，`640×384` Halo 2 Main `70/70` 逐字节一致 | 早期语法原流已通过原生转换的四条长流共 1,960 幅签名/PTS 与短片全平面检查，另有 480 幅原始流及停流重开验收；Complex 档次拒绝；官方 FFmpeg 7.0.2 无 WMV3 M2M 映射。 |
 | MPEG-1/2 解码 | 320×240 progressive 的 B、I/P、单 I、慢消费及双顺序取消重播共 783/783，全部 Y/U/V、顺序、PTS、LAST/EOS 通过，最大局部亮度 MAD 0.473。修复完整尾帧偏移与邮箱确认，人工 B 排空头不交付为图像 | v0.6.27 正式包直接复验 MPEG-1 30/30、MPEG-2 150/150，官方 FFmpeg 使用 MPEG-TS 输入的逐帧 PTS 和内容通过；交错场、其他尺寸与长期压力仍待覆盖。见[发行包验收](validation-records.md#v0627-正式发行包与热部署)。 |
 | MPEG-4、VC-1 advanced | 固件协议、帧池和 drain 已随 v0.5.0 起的正式包部署。`amvdec_flush_lmem_tail()` 在 `MC_STATUS0`/`MCW_DBLK_WRRSP_CNT` 写回空闲后读取 LMEM 交付尾帧，`DEC_CMD_START` 清理 `last_buffer_dequeued` 并重启传统解码器，drain 耗时降至 `0.18–0.21 s`。v0.6.9 修正 MPEG-4 B-VOP 视频包标记，13 组前后向码长各 30/30；v0.6.10 起全 I 流 EOS 交付两个待交付参考槽，历史 90 VOP 原件与 50 VOP I/P 流全数交付。VC-1 Advanced 按输入交付 skipped P-picture 显示事件，`SA00040`/`SA00050` 完整 `15/15`、`30/30`，176×144 精确协商，720×480 隔行 30/30 与 1080i 13/13 通过；单缓冲回压、双顺序取消+重开和并发 STOP/STREAMOFF 通过 | 均为短样片有界检查；pan-scan、长期压力与 MPEG-4 旧变体（[#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29)）未验收。见 [B-VOP 修正](validation-records.md#11-30-mpeg-4-b-vop-视频包标记修正)、[全 I 尾帧](validation-records.md#11-30-mpeg-4-全-i-帧的待交付参考槽)、[VC-1 隔行](validation-records.md#11-29-vc-1-advanced-隔行与场序)和[完整显示事件](validation-records.md#11-28-完整显示事件与命令停机验收)。 |
 | DivX 3.11 解码 | `DIV3` 原始 I/P 包经有界 intra escape-2 规范化及驱动前缀封装，使用固定 `_311` 固件；536 幅内容、顺序、PTS、LAST/EOS 通过，两条合成流各 14/14，最大局部亮度 MAD 0.27。截断流后新会话连续三轮各 50/50 | 修复已随 v0.6.27 部署，正式包直接复验 14/14；官方 FFmpeg 无 MSMPEG4 M2M 映射，所有旧变体及损坏模式未穷尽。见[修复验收](validation-records.md#12-03-divx-系数与断流恢复修复)。 |
@@ -140,7 +144,7 @@ AVS 的主线 UAPI/官方 FFmpeg 格式映射缺口已按固定提交重新核�
 11-23[能力复核](capability-recheck.md)纠正了若干历史否定结论：H.263/AVS
 微码、WMV3、HEVC tiles、多编码实例和 GE2D 均有厂商源码依据，属于继续
 移植/集成的候选。HEVC tiles、WMV3、baseline/PLUS H.263已有当前源码实现，GE2D有独立验证
-入口；tiles与H.263短样片已通过，WMV3完整 profile 与生产整包验收仍缺；GE2D只做临时验收，不能宣称已追平原厂能力。
+入口；tiles、H.263 与 WMV3 已完成当前声明范围的实机验收；GE2D 默认关闭，完整性能与持续余量仍缺，不能宣称已追平原厂能力。
 
 此前用户选择 P0，扩展实现暂停并登记独立 TODO issues。当前按新选择恢复
 性能/GE2D、HEVC tiles 与格式能力开发；独立GE2D及decoder显式接入已有
@@ -152,13 +156,12 @@ AVS 的主线 UAPI/官方 FFmpeg 格式映射缺口已按固定提交重新核�
 未验收，历史失联和少帧的因果关系未闭环。
 
 
-## 固定共享池候选与当前阻塞
+## 固定共享池历史候选与当前阻塞
 
 main `19a1aa1` 提供固定连续 CAPTURE 池和共享 HLS 入口，228 项主机检查、
 ARM 双构建和 CI 通过。1080p 共享短链 60/60 幅质量通过，完整链交付
 1800 幅且复制为零，但 ffprobe SIGABRT、系统缓存读取差异及重启后根
-分区只读使整体验收未通过。当前正式包为 v0.6.33，候选发行与部署条件
-尚未满足，详见[候选与恢复记录](validation-records.md#12-06-固定连续-capture-共享池候选)。
+分区只读使整体验收未通过。当时正式包为 v0.6.33，后续已推进至 v0.6.37，详见[候选与恢复记录](validation-records.md#12-06-固定连续-capture-共享池候选)。
 
 
 ## 主机错误处理增量

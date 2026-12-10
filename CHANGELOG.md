@@ -10,6 +10,14 @@ changed.
 - Report HEVC coded-geometry and crop-origin changes even when visible
   dimensions stay the same. Allow CAPTURE reuse with early or late decoder
   START, resuming only after the previous source's LAST buffer is dequeued.
+- Publish HEVC SOURCE_CHANGE before the old LAST, preserve an outstanding
+  final drain across CAPTURE negotiation, and avoid false poll errors while
+  a dynamic decoder waits for its initial CAPTURE configuration.
+- Add separate diagnostic modules for one-shot frame-pool allocation failures
+  and cached DMA-BUF imports, with source-reuse and fence clients.
+- Add an opt-in FFmpeg 7.0.2 fix that discards empty source-change LAST
+  buffers instead of converting them to pictures. Default tools stay upstream;
+  the optional fix has host regression and ARM compilation coverage only.
 
 ## v0.6.37 — 2026-12-09
 

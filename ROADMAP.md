@@ -7,19 +7,20 @@
 能力、精确部署来源和版本结论分别见[能力与限制](docs/validation.md)、
 [部署快照](docs/rollout-status.md)及[验证记录](docs/validation-records.md)。
 
-12-08 接受 v0.6.35 热部署，默认 NEON、开机加载 enabled。
-原生 WMV3 长流、CPB 码控、GE2D 共享编码与重配取消已在同字节的 `09fb5f2`
-模块上验收。
-标准共享 HLS 已可用 `--size` 调用硬件缩放，正式包的 H.264 与 HEVC 短测通过。
-共享链 CMA 仍曾采样到零，完整应用吞吐、持续余量和冷启动仍需继续验收。
-格式软件工具与真实硬件入口的范围见[当前记录](docs/validation-records.md#v0635-正式发行包与热部署)。
+12-09 接受 v0.6.37 热部署，默认 NEON、开机加载 enabled。
+12-10 后续候选补齐原版 GStreamer 源切换 96 幅、四点真实扩容失败恢复和
+缓存 DMA-BUF 的 56 组 fence 及 96 幅共享链检查。高参考 HEVC 600 幅
+内容通过，但全局 CmaFree 最低仅 12 KiB、速度 0.646×，原版 FFmpeg
+裁剪原点切换转码和系统文件读取一致性门槛未通过。暂停新硬件试验与
+发版部署，继续主机开发和 #34 取证；后续空闲复读一致不解释已保存的差异。
+见[最新复验](docs/validation-records.md#12-10-hevc-标准客户端与共享缓冲复验)。
 其余开放项的下一条件如下：
 
 | 范围 | 主机进展与下一条件 | Issue |
 | --- | --- | --- |
 | 可靠性与恢复 | 资源释放和恢复入口已有故障回归；整机失联、根文件系统错误、红灯启动阶段及冷启动仍需现场证据。 | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4)、[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)、[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
 | 共享链与性能 | GE2D 格式、矩阵、翻转混合、预留 fence 和超时后重载已通过有界实机验收。持续 CMA 余量、标准应用完整音画链和 1.3× 吞吐仍待验收。 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)、[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)、[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) |
-| 现有格式与码控 | 早期 WMV3 已接入原生 TTBLK/4MV 转换，1,960 幅主机内容、错误回滚与 ARM 构建通过，实机仍待验收；低目标码率/严格 CBR 仍需同芯片可执行协议。保持 P 帧 QP32 上限，质量报告拒绝无效数值。 | [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)、[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
+| 现有格式与码控 | 早期 WMV3 已通过原生长流和短片像素验收，#17 已关闭。低码率八组 480 幅测量仍有目标饱和和 noise 质量失败；严格 CBR 尚未实现，保持 P 帧 QP32 上限。 | [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
 | RealVideo | 全 slice RPR、混合端序偏移、截断及图内尺寸一致性已有回归；S805 FIFO/LMEM 与参考回收、官方 M2M 映射仍待接入。 | [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27) |
 | AVS、MVC 与 DivX | AVS AU、MVC 双视图软件参考与 DivX 原生路径已有依据；AVS/DIV3 标准接口、MVC 双视图 CAPTURE 契约及实际内容仍待完成。 | [#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18)、[#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28)、[#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) |
 | 原厂对照 | 固定 OEM 来源与基线工具已准备；同机同输入的内容/性能对照需要可独立恢复的 S805。 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33) |

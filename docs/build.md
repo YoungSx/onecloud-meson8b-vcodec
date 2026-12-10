@@ -65,9 +65,25 @@ FFmpeg。v4l2-ctl 为静态 ioctl 工具。所有构建日志与产物位于忽�
 `build/`，CI 将上传交付归档。
 
 只有复现明确 bug 时才使用 `bash scripts/build-ffmpeg-test.sh --bugfixes`：
-它只应用drain、缓冲/错误和CROPCAP/SAR方向修复，没有私有选项或峰值映射。产物记录
+它只应用 drain、缓冲/错误、空 LAST 和 CROPCAP/SAR 方向修复，没有私有选项或峰值映射。产物记录
 `BUILD_VARIANT`，运行包附 `FFMPEG_BUILD_VARIANT`；旧的私有码控实验
 不再作为兼容或发布基线。详见 [官方 FFmpeg 适配](ffmpeg-compatibility.md)。
+
+## 独立诊断模块
+
+匹配内核已完整构建后，单独构建测试模块，不将其加入运行包或开机加载：
+
+```sh
+make -C build/kernel/linux-5.15.79 M="$PWD/tests/kernel" ARCH=arm \
+  CROSS_COMPILE=arm-linux-gnueabihf- CC=arm-linux-gnueabihf-gcc-11 modules
+```
+
+`meson8b-test-pool` 仅在 ARM/KPROBES 配置下构建，`fail_at` 指定同几何
+扩容中的单次分配失败点，保留初始分配；统计旧槽提前释放，不修改生产分配器。
+`meson8b-test-cached` 提供 mode 0600、CAP_SYS_ADMIN 限制的缓存连续
+DMA-BUF 导出，每次不超过 1 MiB。客户端 `ge2d-fence` 的 `CACHED_EXPORTER`
+及 `res-switch-test` 的 `CAPTURE_CACHED` 可使用该设备路径；CPU 访问仍须
+遵循 DMA-BUF 同步。诊断只证明指定矩阵，不代替完整链可靠性验收。
 
 ## Overlay
 

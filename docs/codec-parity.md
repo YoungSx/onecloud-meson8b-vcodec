@@ -39,6 +39,14 @@ AVS 标准 UAPI/应用落点仍需明确。WMV3 Annex L/RCV 已通过五帧样�
 
 ## 新增实现与验收
 
+12-09 固定上游接口复核：Linux
+[`b83b037`](https://github.com/torvalds/linux/tree/b83b037f934ea2bca81cc159e11e6814bb435ac7)
+已有 RV30/RV40/H264_MVC FOURCC，缺 AVS/DIV3；FFmpeg
+[`e482e5b`](https://github.com/FFmpeg/FFmpeg/tree/e482e5b42091e2390b3756291217e6465c3895bf)
+没有 CAVS/RV30/RV40/MSMPEG4V3/MVC 的 V4L2 M2M 映射。AVS、RealVideo、
+MVC 硬件 handler 尚未实现；DivX 原生硬件路径已验收，官方接口集成仍开放。
+不借用其他格式的 FOURCC，不将解析器或邮箱重放视为硬件支持。
+
 | 项目 | 实现 | 验证与边界 |
 | --- | --- | --- |
 | 阶段测量 | 原 argv、有界超时、CPU/CMA、计数差值、独立完整软解 | 主机错误注入及实际软件命令通过；视频帧数/可选哈希，音频与有损质量另外验收。 |

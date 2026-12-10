@@ -13,6 +13,17 @@
 [正式发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.37) ·
 [部署验收](validation-records.md#v0637-正式发行包与热部署)
 
+12-10 后续候选的短源切换、真实分配失败与缓存 DMA-BUF 检查已有有界结果，
+但高参考 HEVC 600 帧共享 HLS 后再次保存系统文件缓存/O_DIRECT 读取差异。
+其中 containerd 的一页差异在空闲复读时仍存在，直接读取与独立原包一致。
+源切换的原版 FFmpeg 转码和持续 CMA 余量也未通过，候选未发版部署。
+09:09 UTC 只读复核在役来源仍为上述 v0.6.37，默认 NEON、四项服务 active、
+两个业务容器运行、三项 HTTP 200、帧池和 DMA-BUF 对象为零、ext4 错误为零。
+09:12 UTC 无驱逐缓存的只读复核中，tailscaled/containerd 两种读取均恢复
+与独立原包一致；这不反证已保存的差异，也未解释其出现和消失的机制。
+服务可用不等于读取异常已解释；暂停新的硬件试验，继续主机开发和 #34 取证。
+[复验与故障边界](validation-records.md#12-10-hevc-标准客户端与共享缓冲复验)
+
 **此前在役 v0.6.35**（源 `6644f3571b3c22cea265741f7751c05d0351baf2`）。
 12-08 17:35 UTC 接受热部署，运行包 SHA-256 为
 `bf0826413c98ad5efa7567b7b9828d98ed4240e214551ed1da4ce061e1265fa9`。

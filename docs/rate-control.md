@@ -203,6 +203,27 @@ The 640×360 all-IDR steady rate at a 2.5 Mbps target improves from 2.900 to
 1080p motion still saturates near 10.35 Mbps for targets of 1/2/4/8 Mbps.
 These samples do not establish a minimum rate for every video.
 
+12-10 同一 S805 的 NV12 输入矩阵：640×360、30000/1001 fps、GOP30，
+每组 60 幅。下表是完整裸 H.264 字节数除以媒体时长的平均值，不是驱动
+最后一秒的窗口值，也不包含音频、TS 或网络开销。
+
+| 输入 | 目标 500 kbps 的实测 kbps | 目标 1600 kbps 的实测 kbps |
+| --- | ---: | ---: |
+| static | 560 | 1309 |
+| motion | 1322 | 1562 |
+| scene | 1780 | 1844 |
+| noise | 44612 | 44910 |
+
+八组共 480 幅均交付并独立软解；前三类逐帧各平面通过 30 dB，noise
+两组最低 Y 仅 14.88/24.80 dB，不能计作质量通过。CBR 控件拒绝和随后
+两幅普通编码恢复通过。这是可达性测量，没有新增严格 CBR 或改善低目标
+饱和的实现；[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) 保持开放。
+
+The table measures complete H.264 streams over media time, excluding audio,
+container and network overhead. Each run contains 60 pictures. Non-noise
+inputs pass 30 dB per plane; noise fails that quality gate. Rejecting CBR and
+recovering normal encoding do not implement strict CBR.
+
 OpenList 默认 `warn` 跟踪目标并报告实测 HLS 偏差。官方 V4L2 路径的
 `downscale` 在峰值/缓冲留空时按试编码平均码率选择尺寸，不宣称 CPB
 保证。显式强制预算须使用原生支持相应选项的编码器；不为此 fork FFmpeg。
