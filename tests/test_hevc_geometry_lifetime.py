@@ -81,9 +81,9 @@ static struct hevc_frame *codec_hevc_show_pending(struct amvdec_session *s,bool 
  assert(hold);((struct codec_hevc *)s->priv)->frames_num=!no_tail;return no_tail?NULL:&tail;
 }
 static void codec_hevc_deliver_frame(struct amvdec_session *s,struct hevc_frame *f){
- assert(s->status==STATUS_NEEDS_RESUME&&f==&tail);last_buffers++;
+ assert(s->status==STATUS_NEEDS_RESUME&&f==&tail&&events==last_buffers+1);last_buffers++;
 }
-static void amvdec_pool_end(struct amvdec_session *s,int end){assert(s->status==STATUS_NEEDS_RESUME&&end==AMVDEC_POOL_RESTART);last_buffers++;}
+static void amvdec_pool_end(struct amvdec_session *s,int end){assert(s->status==STATUS_NEEDS_RESUME&&end==AMVDEC_POOL_RESTART&&events==last_buffers+1);last_buffers++;}
 static void codec_hevc_flush_output(struct amvdec_session *s){assert(!((struct codec_hevc *)s->priv)->frames_num);flushed++;}
 static void codec_hevc_handle_eos(struct amvdec_session *s){(void)s;assert(false);}
 static u32 amvdec_pool_count(struct amvdec_session *s){(void)s;return 6;}
@@ -194,7 +194,7 @@ static void codec_hevc_handle_eos(struct amvdec_session *s){(void)s;assert(0);}
 static void amvdec_pool_end(struct amvdec_session *s,int end){assert(s->status==STATUS_NEEDS_RESUME&&end==AMVDEC_POOL_RESTART);restarts++;}
 static void codec_hevc_discard_prior_output(struct amvdec_session *s){(void)s;}
 static void codec_hevc_show_frames(struct amvdec_session *s){(void)s;}
-static void amvdec_src_change(struct amvdec_session *s,u32 w,u32 h,u32 n){assert(s->status==STATUS_NEEDS_RESUME&&w==320&&h==192&&n==16);events++;s->status=STATUS_RUNNING;}
+static void amvdec_src_change(struct amvdec_session *s,u32 w,u32 h,u32 n){assert(s->status==STATUS_NEEDS_RESUME&&w==320&&h==192&&n==16);events++;}
 static u32 amvdec_pool_count(struct amvdec_session *s){(void)s;return pool_count;}
 static int codec_hevc_setup_pool(struct amvdec_session *s){assert(s->dpb_size==16&&live_refs==8);setups++;return 0;}
 static int codec_hevc_process_segment(struct amvdec_session *s){(void)s;segments++;return 0;}

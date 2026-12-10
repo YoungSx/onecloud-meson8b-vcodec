@@ -258,8 +258,11 @@ int main(void){
  assert(session.status==STATUS_NEEDS_RESUME&&src_ready==1&&!dst_ready&&returned==4&&!resumes);
  dst_ready=2;
  capture_fits=true;
+ session.stop_requested=true;
  assert(!vdec_start_streaming_locked(&cap,2));
  assert(session.status==STATUS_RUNNING&&session.streamon_cap&&resumes==1&&dst_ready==2);
+ assert(session.stop_requested);
+ session.stop_requested=false;
 
  /* Keep the current source's explicit CAPTURE size and COMPOSE on resume. */
  session.width=1920;

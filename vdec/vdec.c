@@ -478,8 +478,7 @@ static int vdec_resume_capture(struct amvdec_session *sess)
 	v4l2_m2m_clear_state(sess->m2m_ctx);
 	vb2_clear_last_buffer_dequeued(queue);
 	sess->resume_requested = false;
-	sess->should_stop = 0;
-	WRITE_ONCE(sess->stop_requested, false);
+	/* Source negotiation may interrupt an already requested final drain. */
 	sess->streamon_cap = 1;
 	sess->status = STATUS_RUNNING;
 	sess->fmt_out->codec_ops->resume(sess);
@@ -1764,12 +1763,32 @@ static int vdec_close(struct file *file)
 	return 0;
 }
 
+static __poll_t vdec_poll(struct file *file, struct poll_table_struct *wait)
+{
+	struct amvdec_session *sess =
+		container_of(file->private_data, struct amvdec_session, fh);
+	struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
+	struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
+	__poll_t mask;
+
+	if (mutex_lock_interruptible(&sess->lock))
+		return EPOLLERR;
+	mask = v4l2_m2m_poll(file, sess->m2m_ctx, wait);
+	/* A stateful decoder can consume OUTPUT before announcing CAPTURE. */
+	if (src->streaming && !dst->streaming && !src->error && !dst->error &&
+	    (sess->fmt_out->flags & V4L2_FMT_FLAG_DYN_RESOLUTION) &&
+	    (sess->status == STATUS_INIT || sess->status == STATUS_NEEDS_RESUME))
+		mask &= ~EPOLLERR;
+	mutex_unlock(&sess->lock);
+	return mask;
+}
+
 static const struct v4l2_file_operations vdec_fops = {
 	.owner = THIS_MODULE,
 	.open = vdec_open,
 	.release = vdec_close,
 	.unlocked_ioctl = video_ioctl2,
-	.poll = v4l2_m2m_fop_poll,
+	.poll = vdec_poll,
 	.mmap = v4l2_m2m_fop_mmap,
 };
 

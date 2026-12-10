@@ -1857,6 +1857,9 @@ static irqreturn_t codec_hevc_threaded_isr(struct amvdec_session *sess)
 			codec_hevc_discard_prior_output(sess);
 			last = codec_hevc_show_pending(sess, true);
 			sess->status = STATUS_NEEDS_RESUME;
+			/* Clients must see SOURCE_CHANGE before consuming the old LAST. */
+			amvdec_src_change(sess, hevc->dst_width, hevc->dst_height,
+					  hevc->dpb_size);
 			if (last) {
 				codec_hevc_deliver_frame(sess, last);
 				hevc->frames_num--;
@@ -1865,8 +1868,6 @@ static irqreturn_t codec_hevc_threaded_isr(struct amvdec_session *sess)
 			}
 			if (ret & HEVC_REFERENCE_CHANGE)
 				codec_hevc_flush_output(sess);
-			amvdec_src_change(sess, hevc->dst_width, hevc->dst_height,
-					 hevc->dpb_size);
 			goto unlock;
 		}
 	}

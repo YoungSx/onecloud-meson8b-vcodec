@@ -11,7 +11,7 @@ class DecoderResourceTests(unittest.TestCase):
     def test_open_failures_and_repeated_close_release_every_resource(self):
         source = (ROOT / 'vdec/vdec.c').read_text()
         body = source[source.index('static int vdec_init_ctrls('):
-                      source.index('static const struct v4l2_file_operations')]
+                      source.index('static __poll_t vdec_poll(')]
         code = r'''
 #include <assert.h>
 #include <errno.h>
