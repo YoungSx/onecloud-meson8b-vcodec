@@ -1,8 +1,9 @@
 import importlib.util
+import json
 import pathlib
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('runtime_device', ROOT / 'scripts/runtime-device.py')
@@ -197,11 +198,12 @@ class RuntimeDeviceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
                 runtime.checked_package(root)
 
-    def test_restore_replaced_and_new_firmware_after_interrupted_apply(self):
+    def test_stage_persists_firmware_directories_and_journal_before_rollback(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
-            package, state, firmware = [root / name for name in ('package', 'state', 'firmware')]
-            state.mkdir()
+            package, firmware = root / 'package', root / 'firmware'
+            state = root / 'backups/state'
+            state.mkdir(parents=True)
             firmware.mkdir()
             entries = {}
             for name in ('meson/vdec/old.bin', 'meson/venc/new.bin'):
@@ -212,13 +214,87 @@ class RuntimeDeviceTests(unittest.TestCase):
             original = firmware / 'meson/vdec/old.bin'
             original.parent.mkdir(parents=True)
             original.write_bytes(b'original firmware')
-            runtime.stage_firmware(package, state, entries, firmware)
+            backup = state / 'original/meson/vdec/old.bin'
+            added = firmware / 'meson/venc/new.bin'
+            events = []
+            sync = runtime.sync_directory
+            replace = pathlib.Path.replace
+
+            def sync_directory(path):
+                sync(path)
+                events.append(('sync', path))
+
+            def replace_path(source, target):
+                if target == state / 'state.json':
+                    journal = json.loads(source.read_text())
+                    events.append(('journal', journal['status'], len(journal['files'])))
+                else:
+                    events.append(('replace', target))
+                return replace(source, target)
+
+            with patch.object(runtime, 'sync_directory', side_effect=sync_directory), \
+                    patch.object(pathlib.Path, 'replace', replace_path):
+                runtime.stage_firmware(package, state, entries, firmware)
+
+            initial_journal = events.index(('journal', 'staging', 0))
+            backup_written = events.index(('replace', backup))
+            original_logged = events.index(('journal', 'staging', 1))
+            original_replaced = events.index(('replace', original))
+            added_written = events.index(('replace', added))
+            final_journal = events.index(('journal', 'staged', 2))
+            for parent in (state.parent, root):
+                self.assertIn(('sync', parent), events[:initial_journal])
+            for parent in (backup.parent, state / 'original/meson', state / 'original', state):
+                self.assertIn(('sync', parent), events[backup_written:original_logged])
+            self.assertIn(('sync', state), events[original_logged:original_replaced])
+            for parent in (added.parent, added.parent.parent, firmware):
+                self.assertIn(('sync', parent), events[added_written:final_journal])
+
             self.assertEqual(original.read_bytes(), b'new firmware')
             runtime.restore_firmware(state, firmware)
             self.assertEqual(original.read_bytes(), b'original firmware')
-            self.assertFalse((firmware / 'meson/venc/new.bin').exists())
+            self.assertFalse(added.exists())
             runtime.restore_firmware(state, firmware)  # rollback is repeatable
             self.assertEqual(original.read_bytes(), b'original firmware')
+
+    def test_rollback_retries_sync_when_added_firmware_was_already_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            package, state, firmware = [root / name for name in ('package', 'state', 'firmware')]
+            state.mkdir()
+            relative = 'meson/venc/meson8b_avc_sw_mix.bin'
+            payload = package / 'firmware' / relative
+            payload.parent.mkdir(parents=True)
+            payload.write_bytes(b'candidate firmware')
+            target = firmware / relative
+            runtime.stage_firmware(package, state, {'firmware/' + relative: runtime.sha(payload)}, firmware)
+
+            with patch.object(runtime, 'sync_directory', side_effect=OSError('sync interrupted')):
+                with self.assertRaisesRegex(OSError, 'sync interrupted'):
+                    runtime.restore_firmware(state, firmware)
+            journal = state / 'state.json'
+            self.assertFalse(target.exists())
+            self.assertEqual(json.loads(journal.read_text())['status'], 'staged')
+
+            with patch.object(runtime, 'sync_directory', wraps=runtime.sync_directory) as synced:
+                runtime.restore_firmware(state, firmware)
+            self.assertEqual(synced.call_args_list, [call(target.parent), call(state)])
+            self.assertEqual(json.loads(journal.read_text())['status'], 'rolled_back')
+
+    def test_rollback_after_new_firmware_directory_creation_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            package, state, firmware = [root / name for name in ('package', 'state', 'firmware')]
+            state.mkdir()
+            relative = 'meson/venc/meson8b_avc_sw_mix.bin'
+            with patch.object(pathlib.Path, 'mkdir', side_effect=OSError('mkdir interrupted')):
+                with self.assertRaisesRegex(OSError, 'mkdir interrupted'):
+                    runtime.stage_firmware(package, state, {'firmware/' + relative: 'candidate'}, firmware)
+            journal = state / 'state.json'
+            self.assertEqual(json.loads(journal.read_text())['files'][0]['path'], relative)
+            self.assertFalse((firmware / relative).parent.exists())
+            runtime.restore_firmware(state, firmware)
+            self.assertEqual(json.loads(journal.read_text())['status'], 'rolled_back')
 
     def test_refuse_later_change_or_symlink_without_overwriting_original(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -99,6 +99,21 @@ def loaded():
     return {line.split()[0] for line in Path('/proc/modules').read_text().splitlines()}
 
 
+def sync_directory(path):
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def sync_parent_directories(path):
+    for parent in path.parents:
+        sync_directory(parent)
+        if parent.is_mount():
+            break
+
+
 def save_state(state, data):
     temporary = state / 'state.json.tmp'
     with temporary.open('w') as output:
@@ -106,11 +121,7 @@ def save_state(state, data):
         output.flush()
         os.fsync(output.fileno())
     temporary.replace(state / 'state.json')
-    directory = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    sync_directory(state)
 
 
 def copy_firmware(source, target, expected):
@@ -125,11 +136,7 @@ def copy_firmware(source, target, expected):
         with temporary.open('rb') as copied:
             os.fsync(copied.fileno())
         temporary.replace(target)
-        directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        sync_parent_directories(target)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -137,6 +144,8 @@ def copy_firmware(source, target, expected):
 def stage_firmware(package, state, files, firmware_root=Path('/lib/firmware')):
     firmware_root = firmware_root.resolve()
     data = {'version': 1, 'firmware_root': str(firmware_root), 'files': [], 'status': 'staging'}
+    # The caller may have just created the state directory and its parents.
+    sync_parent_directories(state)
     save_state(state, data)
     for name, digest in files.items():
         if not name.startswith('firmware/'):
@@ -187,8 +196,10 @@ def restore_firmware(state, firmware_root=Path('/lib/firmware')):
         target = firmware_root / relative
         if entry['original'] is not None:
             copy_firmware(state / 'original' / relative, target, entry['original'])
-        elif target.exists():
-            target.unlink()
+        elif target.parent.is_dir():
+            # A retry may find the file already removed by a failed directory sync.
+            target.unlink(missing_ok=True)
+            sync_directory(target.parent)
     data['status'] = 'rolled_back'
     save_state(state, data)
 
