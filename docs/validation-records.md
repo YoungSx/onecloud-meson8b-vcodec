@@ -6255,3 +6255,27 @@ V4L2 客户端逐帧核对 PTS、IDR 与 LAST/EOS。平均码率按完整裸 H.2
 五项服务、三项 HTTP、帧池和 ext4 错误计数均复核通过。工作区外保留
 校验归档。330 项主机检查和 5.15.79 ARM 外部及 additive 构建通过。
 [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)
+
+## v0.6.38 正式发行包与热部署
+
+OneCloud S805 / 5.15.79-meson，运行包源 `f97942e`，SHA-256
+`6640d1b0e52c3603b2c6018835844abcfea8b1f3105e9e809b82eda0ec077f74`。
+标签的运行包与主线 CI 资产逐字节一致。实际编码、解码模块的 SHA-256
+分别为 `0ee67547ed499262982649a3783c7929d420e95771595e35674710f1a0d23ad6`
+和 `56afbcdb18cdb27520baead28debe62bb8466a2ef701eca24cb2ebed09a793fc`。
+
+- 默认 NEON 临时加载正式模块。320×240 静态 GOP 2 与自然片分别交付
+  12/12，码率为 510.5 及 589.5 kbps，与候选实测一致。原版 FFmpeg 7.0.2
+  硬解 H.264 的 12 幅像素散列匹配。HEVC 320×192 裁剪原点切换按协商的
+  CAPTURE 尺寸复用队列，24/24 的可见 NV12 与软件参考逐字节一致，PTS、
+  LAST/EOS 通过。结束后恢复 v0.6.37，并复核加载标识和业务。
+- 12-11 05:41 UTC 接受热部署。安装后原版 FFmpeg 硬解和硬转码各 12/12，
+  转码 PTS 一致，最低逐帧 Y/U/V PSNR 为 42.04/40.88/40.20 dB。
+  GOP 2、500 kbps 复测 12/12，510.5 kbps，最低为 39.70/45.55/40.46 dB。
+  安装前后启动标识一致，三处系统文件页缓冲读和直读一致，五项服务和
+  三项 HTTP 通过，帧池与 DMA-BUF 对象为零，ext4 错误为零。
+  保留已校验的 v0.6.37 整包与设备外备份，验收后撤销独立回退计时器。
+
+共享长片、复杂内容的低目标饱和以及严格 CBR 仍有独立验收条件。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.38) ·
+[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)

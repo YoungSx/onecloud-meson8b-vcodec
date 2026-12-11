@@ -1,6 +1,17 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役 v0.6.37**（源 `53f71e5619078da558f964a1f7c4bc43ba8217c9`）。
+**当前在役 v0.6.38**（源 `f97942e0211d9962791e2915012747325db6e68b`）。
+12-11 05:41 UTC 接受热部署，运行包 SHA-256 为
+`6640d1b0e52c3603b2c6018835844abcfea8b1f3105e9e809b82eda0ec077f74`。
+主线与标签 CI 通过，运行包逐字节一致。默认 NEON 下短 GOP 码控、HEVC
+换源及原版 FFmpeg 硬解通过。装机后原版 FFmpeg 硬解和硬转码各 12/12，
+500 kbps 静态 GOP 2 对照为 510.5 kbps，逐帧可见内容和 PTS 通过。
+启动标识、三处系统文件页、五项服务和三项 HTTP 正常，帧池及 DMA-BUF
+对象归零，ext4 错误为零。保留完整 v0.6.37 回退包和设备外校验备份。
+[正式发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.38) ·
+[部署验收](validation-records.md#v0638-正式发行包与热部署)
+
+**此前在役 v0.6.37**（源 `53f71e5619078da558f964a1f7c4bc43ba8217c9`）。
 12-09 15:54 UTC 接受热部署，运行包 SHA-256 为
 `2a8d63107e90ae80052a4ce62c272317164e873696ab1748b8ad9a58b1921658`。
 主线与标签 CI 全通过，运行和源码归档分别逐字节一致。
