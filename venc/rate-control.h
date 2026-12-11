@@ -40,6 +40,7 @@ struct venc_rc {
 
 	s64 fullness;			/* bits above budget, in [-capacity/2, capacity] */
 	u64 p_complexity, i_complexity;	/* 0 until the first such picture */
+	u64 idr_bits;		/* cost of the IDR starting the active GOP */
 	s32 qp;				/* QP of the next P picture */
 	u32 idr_run;			/* consecutive IDRs, including forced ones */
 };
@@ -108,6 +109,7 @@ static inline void venc_rc_reset(struct venc_rc *rc, s32 qp)
 	rc->fullness = 0;
 	rc->p_complexity = 0;
 	rc->i_complexity = 0;
+	rc->idr_bits = 0;
 	rc->idr_run = 0;
 	rc->qp = venc_rc_clamp_p(rc, qp);
 }
@@ -125,15 +127,33 @@ static inline u64 venc_rc_target(const struct venc_rc *rc)
 	return target > 0 ? target : 1;
 }
 
+static inline u64 venc_rc_p_target(const struct venc_rc *rc)
+{
+	u64 target = venc_rc_target(rc);
+	u64 debit, floor;
+
+	if (rc->gop_size < 2 || rc->idr_bits <= target)
+		return target;
+
+	/* Spread the actual IDR's excess over the remaining pictures in the GOP. */
+	debit = div64_u64(rc->idr_bits - target, rc->gop_size - 1);
+	floor = venc_rc_budget(rc) / 8;
+	if (debit < target - floor)
+		return target - debit;
+	return floor ? floor : 1;
+}
+
 static inline void venc_rc_pick_next(struct venc_rc *rc, bool cut)
 {
 	bool intra = rc->gop_size == 1 || rc->idr_run > 1;
 	u64 model = intra ? rc->i_complexity : rc->p_complexity;
+	u64 target;
 	s32 next;
 
 	if (!model)
 		return;
-	next = venc_rc_qp_for(rc, model, venc_rc_target(rc));
+	target = intra ? venc_rc_target(rc) : venc_rc_p_target(rc);
+	next = venc_rc_qp_for(rc, model, target);
 	if (intra)
 		next -= rc->i_offset;
 	if (next < rc->qp - VENC_RC_MAX_DOWN)
@@ -151,6 +171,7 @@ static inline void venc_rc_configure(struct venc_rc *rc,
 	bool period_changed = rc->numerator != config->numerator ||
 			      rc->denominator != config->denominator;
 	bool rate_changed = rc->bitrate != config->bitrate;
+	bool gop_changed = rc->gop_size != config->gop_size;
 
 	rc->bitrate = config->bitrate;
 	rc->numerator = config->numerator;
@@ -164,8 +185,10 @@ static inline void venc_rc_configure(struct venc_rc *rc,
 	} else {
 		rc->qp = rc->gop_size == 1 || rc->idr_run > 1 ? venc_rc_clamp(rc, rc->qp) :
 			 venc_rc_clamp_p(rc, rc->qp);
-		if (rate_changed) {
+		if (rate_changed)
 			rc->fullness = 0;
+		if (rate_changed || gop_changed) {
+			rc->idr_bits = 0;
 			if (rc->bitrate)
 				venc_rc_pick_next(rc, false);
 		}
@@ -179,11 +202,16 @@ static inline s32 venc_rc_picture_qp(const struct venc_rc *rc, bool idr)
 	if (!idr)
 		return venc_rc_clamp_p(rc, rc->qp);
 	qp = venc_rc_clamp(rc, rc->qp + rc->i_offset);
-	/* A prediction, not a peak guarantee. All-IDR uses a per-picture budget. */
 	if (rc->i_complexity) {
-		u64 target = rc->gop_size == 1 || rc->idr_run > 1 ?
-			venc_rc_target(rc) : (u64)venc_rc_capacity(rc) / 3;
+		bool intra = rc->gop_size == 1 || rc->idr_run > 1;
+		u64 target = intra ? venc_rc_target(rc) : (u64)venc_rc_capacity(rc) / 3;
 
+		if (!intra && rc->gop_size) {
+			u64 gop_bits = venc_rc_target(rc) * rc->gop_size;
+
+			if (target > gop_bits)
+				target = gop_bits;
+		}
 		floor = venc_rc_qp_for(rc, rc->i_complexity, target);
 		if (qp < floor)
 			qp = floor;
@@ -213,6 +241,7 @@ static inline void venc_rc_update(struct venc_rc *rc, u32 bytes, s32 qp, bool id
 	else if (rc->fullness < -capacity / 2)
 		rc->fullness = -capacity / 2;
 	if (idr) {
+		rc->idr_bits = bits;
 		if (rc->idr_run < 2)
 			rc->idr_run++;
 		/* a cut on an IDR scales the P estimate by the same factor */

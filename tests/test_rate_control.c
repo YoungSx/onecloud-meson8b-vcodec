@@ -125,12 +125,86 @@ static void configure(struct venc_rc *rc, u64 bitrate)
 	venc_rc_reset(rc, 26);
 }
 
+static void check_idr_budgets(void)
+{
+	struct venc_rc rc;
+	u64 limit;
+	s32 qp;
+
+	configure(&rc, 500000);
+	rc.numerator = 1001;
+	rc.denominator = 30000;
+	rc.i_complexity = 128000;
+	assert(venc_rc_picture_qp(&rc, true) == 26);
+
+	for (rc.gop_size = 2; rc.gop_size <= 5; rc.gop_size++) {
+		limit = venc_rc_target(&rc) * rc.gop_size;
+		qp = venc_rc_picture_qp(&rc, true);
+		assert(venc_rc_scale(rc.i_complexity, VENC_RC_REFERENCE_QP - qp) <= limit);
+		assert(venc_rc_scale(rc.i_complexity, VENC_RC_REFERENCE_QP - qp + 1) > limit);
+		assert(venc_rc_picture_qp(&rc, false) == 26);
+	}
+
+	rc.gop_size = 0;
+	assert(venc_rc_picture_qp(&rc, true) == 26);
+	rc.gop_size = 30;
+	venc_rc_update(&rc, 16000, 26, true);
+	assert(rc.idr_run == 1);
+	assert(venc_rc_picture_qp(&rc, true) == 26);
+	venc_rc_update(&rc, 16000, 26, true);
+	qp = venc_rc_picture_qp(&rc, true);
+	assert(venc_rc_scale(rc.i_complexity, VENC_RC_REFERENCE_QP - qp) <= venc_rc_target(&rc));
+	rc.qp_max = 35;
+	assert(venc_rc_picture_qp(&rc, true) == 35);
+}
+
+static void check_gop_debit(void)
+{
+	struct venc_rc rc;
+	struct venc_rc config;
+	u64 budget, target;
+	s32 previous_qp;
+
+	configure(&rc, 300000);
+	rc.numerator = 1001;
+	rc.denominator = 30000;
+	rc.gop_size = 2;
+	budget = venc_rc_budget(&rc);
+	venc_rc_update(&rc, 1000, 26, false);
+	previous_qp = rc.qp;
+	venc_rc_update(&rc, 4200, 26, true);
+	target = venc_rc_target(&rc);
+	assert(target < budget);
+	assert(venc_rc_p_target(&rc) == budget / 8);
+	assert(venc_rc_picture_qp(&rc, false) == previous_qp + VENC_RC_MAX_UP);
+	assert(venc_rc_picture_qp(&rc, true) >
+	       venc_rc_qp_for(&rc, rc.i_complexity, budget * rc.gop_size));
+
+	config = rc;
+	config.bitrate *= 2;
+	venc_rc_configure(&rc, &config, false, 26);
+	assert(!rc.idr_bits && !rc.fullness);
+	assert(venc_rc_p_target(&rc) == venc_rc_target(&rc));
+	venc_rc_update(&rc, 3000, 26, true);
+	target = venc_rc_target(&rc);
+	assert(venc_rc_p_target(&rc) == 2 * target - 24000);
+
+	config.gop_size = 0;
+	venc_rc_configure(&rc, &config, false, 26);
+	assert(!rc.idr_bits && venc_rc_p_target(&rc) == target);
+	venc_rc_update(&rc, 3000, 26, true);
+	venc_rc_configure(&rc, &config, true, 26);
+	assert(!rc.idr_bits && !rc.fullness);
+}
+
 int main(void)
 {
 	struct venc_rc rc;
 	struct run run;
 
 	check_control_boundaries();
+	check_idr_budgets();
+	check_gop_debit();
 	for (s32 delta = -51; delta <= 51; delta++) {
 		double exact = 1000000.0 * pow(2, delta / 6.0);
 
