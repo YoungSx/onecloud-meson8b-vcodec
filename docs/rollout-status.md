@@ -1,6 +1,22 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役 v0.6.38**（源 `f97942e0211d9962791e2915012747325db6e68b`）。
+**当前在役 v0.6.39**（源 `dea8171a319335138ace236b358de370fe0108ac`）。
+12-11 11:07 UTC 接受热部署。标签运行包 SHA-256 为
+`a22eb7ddacc4b420973de79e65d000abcc95b6dac59b6c4867a7e6c48754e2c1`，
+实际编码模块为
+`c1c3b0185b7e2a9a969e8e9495583e5259bcf9f1c576040fcf583322ca0f395a`。
+装机后按原 NV12 样片、30000/1001 fps 串行复验。320×240 静态 GOP 2
+交付 12/12，平均 296.9 kbps，最低逐帧 Y/U/V PSNR 为
+40.25/46.85/40.39 dB。640×360 运动 GOP 30 交付 60/60，平均
+470.6 kbps，最低为 40.57/50.06/44.05 dB。关键帧布局、PTS、
+LAST/EOS 和原版 FFmpeg 独立解码均通过，两次 CMA 计数保持一致。
+启动标识、模块标识、三处系统文件页、五项服务、三项 HTTP、帧池、
+DMA-BUF 和 ext4 状态均复核通过。保留完整 v0.6.38 运行包和原安装
+记录，验收后撤销回退计时器。
+[正式发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.39) ·
+[SW_MIX 验收](validation-records.md#12-11-sw_mix-低码率验收)
+
+**此前在役 v0.6.38**（源 `f97942e0211d9962791e2915012747325db6e68b`）。
 12-11 05:41 UTC 接受热部署，运行包 SHA-256 为
 `6640d1b0e52c3603b2c6018835844abcfea8b1f3105e9e809b82eda0ec077f74`。
 主线与标签 CI 通过，运行包逐字节一致。默认 NEON 下短 GOP 码控、HEVC
