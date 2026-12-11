@@ -3,10 +3,15 @@ import importlib.util
 import copy
 import ctypes
 from ctypes.util import find_library
+import fcntl
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+from textwrap import dedent
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -231,11 +236,22 @@ class SharedTranscodeTests(unittest.TestCase):
 
     def test_stop_reaps_a_process_that_exits_before_sigkill(self):
         process = unittest.mock.Mock(pid=12345)
-        process.poll.return_value = None
-        process.wait.side_effect = [subprocess.TimeoutExpired('producer', 5), 0]
-        with patch.object(shared.os, 'killpg', side_effect=[None, ProcessLookupError]):
+        with patch.object(shared, 'wait_for_exit', side_effect=subprocess.TimeoutExpired('producer', 5)), \
+                patch.object(shared.os, 'killpg', side_effect=[None, ProcessLookupError]) as killpg:
             shared.stop(process)
-        self.assertEqual(process.wait.call_count, 2)
+        self.assertEqual(killpg.call_args_list, [unittest.mock.call(12345, signal.SIGTERM),
+                                                unittest.mock.call(12345, signal.SIGKILL)])
+        process.wait.assert_called_once_with(timeout=5)
+
+    def test_failed_pipe_handoff_stops_both_process_groups(self):
+        producer, consumer = unittest.mock.Mock(), unittest.mock.Mock()
+        producer.stdout.close.side_effect = OSError('pipe close failed')
+        with patch.object(shared.subprocess, 'Popen', side_effect=[producer, consumer]), \
+                patch.object(shared, 'stop') as stop:
+            with self.assertRaisesRegex(OSError, 'pipe close failed'):
+                shared.run_pipeline(['gst-launch'], ['ffmpeg'], 5)
+        self.assertEqual(stop.call_args_list, [unittest.mock.call(consumer),
+                                               unittest.mock.call(producer)])
 
     def test_pipeline_eof_failure_and_timeout_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -254,3 +270,51 @@ class SharedTranscodeTests(unittest.TestCase):
                 shared.run_pipeline(slow, consumer, 0.1)
             shared.run_pipeline(producer, consumer, 5)
             self.assertEqual(output.read_bytes(), b'compressed media')
+
+    def test_exited_launcher_releases_its_workers_shared_buffer(self):
+        holder = dedent('''\
+            import fcntl, mmap, signal, sys, time
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            with open(sys.argv[1], 'r+b') as fd, mmap.mmap(fd.fileno(), 0):
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                print('ready', flush=True)
+                time.sleep(30)
+        ''')
+        launch = dedent('''\
+            from pathlib import Path
+            import subprocess, sys
+
+            holder = subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]],
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+            assert holder.stdout.readline() == b'ready\\n'
+            holder.stdout.close()
+            Path(sys.argv[3]).write_text(str(holder.pid))
+            sys.stdout.buffer.write(b'complete compressed media')
+        ''')
+        consume = 'import sys; assert sys.stdin.buffer.read() == b"complete compressed media"'
+        with tempfile.TemporaryDirectory() as directory:
+            record = Path(directory) / 'holder'
+            data = Path(directory) / 'plane'
+            data.write_bytes(bytes(4096))
+            producer = [sys.executable, '-c', launch, holder, str(data), str(record)]
+            consumer = [sys.executable, '-c', consume]
+            with data.open('rb') as plane:
+                try:
+                    shared.run_pipeline(producer, consumer, 5)
+                    deadline = time.monotonic() + 1
+                    while True:
+                        try:
+                            fcntl.flock(plane, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if time.monotonic() >= deadline:
+                                self.fail('launcher left a live shared buffer')
+                        time.sleep(0.01)
+                finally:
+                    try:
+                        fcntl.flock(plane, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        try:
+                            os.kill(int(record.read_text()), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass

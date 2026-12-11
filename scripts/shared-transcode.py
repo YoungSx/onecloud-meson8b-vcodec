@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Transcode MP4 H.264/HEVC through shared V4L2 planes and upstream FFmpeg."""
 import argparse
+from contextlib import suppress
 import ctypes
 import errno
 from fractions import Fraction
@@ -11,6 +12,7 @@ from pathlib import Path
 import signal
 import subprocess
 import tempfile
+import time
 
 
 def probe(ffprobe, path):
@@ -135,20 +137,30 @@ def ffmpeg_command(args, audio, output):
     return command
 
 
+def wait_for_exit(process, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        # Keep the leader waitable so its process group ID stays reserved.
+        status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        if status is not None:
+            return status.si_status if status.si_code == os.CLD_EXITED else -status.si_status
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        time.sleep(min(remaining, 0.05))
+
+
 def stop(process):
-    if process.poll() is None:
-        try:
+    try:
+        with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait(timeout=5)
+        with suppress(subprocess.TimeoutExpired):
+            wait_for_exit(process, 5)
+    finally:
+        # A launch wrapper can exit while workers still own DMA-BUF references.
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=5)
 
 
 def interrupted(signum, frame):
@@ -159,20 +171,22 @@ def run_pipeline(gst, ffmpeg, timeout):
     producer = subprocess.Popen(gst, stdout=subprocess.PIPE, start_new_session=True)
     try:
         consumer = subprocess.Popen(ffmpeg, stdin=producer.stdout, start_new_session=True)
-        producer.stdout.close()
         try:
-            consumer_status = consumer.wait(timeout=timeout)
+            producer.stdout.close()
+            consumer_status = wait_for_exit(consumer, timeout)
             if consumer_status:
                 raise RuntimeError('FFmpeg failed with status ' + str(consumer_status))
-            producer_status = producer.wait(timeout=5)
+            producer_status = wait_for_exit(producer, 5)
             if producer_status:
                 raise RuntimeError('shared video pipeline failed with status ' +
                                    str(producer_status))
         finally:
             stop(consumer)
     finally:
-        producer.stdout.close()
-        stop(producer)
+        try:
+            producer.stdout.close()
+        finally:
+            stop(producer)
 
 
 def validate_output(data, expected_video, expected_frames, audio):

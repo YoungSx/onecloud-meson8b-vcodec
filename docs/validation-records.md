@@ -6451,3 +6451,21 @@ SHA-256 为 `42ca54ad09f354e4e62aa20798ea50ecfaf471fa7858c09d2393789bf311218e`�
 独立恢复后原模块、启动标识、系统文件页和业务检查通过。短测结果定位到
 并发阶段像素转换等待增加，完整 60 秒的 1.3× 目标仍未验收。
 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)
+
+## 12-11 受管启动与共享进程的回收
+
+主机 systemd 255 使用实际服务控制流程和模拟模块操作。分别在三个
+`insmod` 已登记模块启动 ID、加载器尚未继续执行时发送真实 `SIGKILL`，
+三次都由 `ExecStopPost` 清理并通过重新启动。忙模块保留启动记录供重试，
+混入独立模块时拒绝整组卸载。ARM 外部与 additive 构建均含三个只读模块参数。
+WanOS 的 systemd 245 已只读确认提供 `InvocationID`，冷启动和异常重启仍待
+独立引导恢复条件具备后验收。
+[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)
+
+共享转码包装器先退出和管道关闭异常均覆盖两个进程组的回收。主机用持有
+文件映射且忽略 TERM 的子进程复现旧版残留，修复后可重新取得该缓冲的锁。
+重算现有 GStreamer 1.24.2 实机轨迹，编码尺寸和裁剪原点切换的新旧五缓冲
+池分别重叠约 17.38 ms 和 5.48 ms，随后全部释放。600 帧高参考定尺寸
+共享转码的全局 CmaFree 从 328 KiB 降至最低 12 KiB，持续余量仍待实机验收。
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
