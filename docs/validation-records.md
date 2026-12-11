@@ -6332,3 +6332,41 @@ DMA 发布、模式切换与参考画布交接。GOP 2 的 300 kbps、复杂 P �
 [厂商 SW_MIX 选择](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/encoder.c#L321) ·
 [厂商宏块提交](https://github.com/khadas/libencoder/blob/bfee62dad4f7ebb6d1705df8522da871dcad861e/amvenc_264/bjunion_enc/enc/m8_enc/m8venclib.cpp#L2751) ·
 [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)
+
+## 12-11 H.264 SW_MIX 接入验证
+
+OneCloud S805 / 5.15.79-meson，在役 v0.6.38（`f97942e`）。基于
+`b234237` 构建独立编码候选。320×240 单帧 NV12 取自前述 300 kbps
+静态样片，30000/1001 fps，固定 I/P QP 30。S805 对应 SW_MIX 微码
+来自固定厂商源，16 KiB 镜像 SHA-256 为
+`89bcab4dcf3b7aa0d0ec0269581d62d2ab8fe0b508a5b763f06026d119ea7715`。
+
+工作机的 ARM/QEMU 对照使用厂商打包例程，核对 2,380 个 864 字节
+记录，覆盖 320×240 I16、640×360 IDR/P 和合成运动矢量。主机回归
+覆盖 QP 表、短输入、32 位 DMA 边界、发命令后发布 QDCT 写指针、
+预编码与微码加载失败、同参考重试和提交后的画布交换。用厂商 C 源和
+候选实际函数重放首幅，IDR 和 P 的寄存器写入各 56 笔，完全一致。
+写指针对照使用厂商完整输入更新时的终值。324 项主机回归和 ARM 外部、
+additive 构建通过。
+
+| 单帧候选 | 观察结果 |
+| --- | --- |
+| I16 初版 | 首幅命令超时，CAPTURE 零字节 |
+| 按首幅命令启动 AMRISC | 首幅超时，QDCT 读偏移 1280，VLC 计数 8 字节 |
+| 保持提交顺序的 I4 对照 | 首幅超时，原始状态 5（`IDR_INTRA`），读偏移 1280，VLC 8 字节 |
+| FULL 预编码后保持供电切换至 I16 | 同样停在 `IDR_INTRA`，读偏移 1280，VLC 8 字节 |
+
+带诊断的候选停在微码指令 `0x0bcd`，位于命令状态轮询中，
+VLC 图像位置为零，QDCT 写偏移为 260096。四个候选编码模块
+SHA-256 按表顺序为
+`715f8e18e10e5995711c0c301fa483dcb4166e381c8b767d22c1ba74a124c585`、
+`955723c3f6e7b64ac5594d7a82d2d92807c56761bc225dc1fe627c2e87a76e57`、
+`09b5b5dddc2ee432452246c50a45ab759a12cf639186e3b4954fc84c78a7447b` 和
+`fa0fe19bfaad189ee40d10546f4d55a69dd8124aaca281d30ebdc6039898722b`。
+每次只临时替换编码模块，计时器保护回退。原模块 Build ID、
+系统文件页、启动标识、ext4 错误计数与业务检查通过。
+
+SW_MIX 的实机阻塞在首宏块完成之前。继续定位需可工作的厂商路径在
+首宏块上的 DMA 与中断轨迹，包含增量写指针的时序。GOP 2 的 300 kbps
+和复杂 P 帧的低目标尚待实机验收。原型和校验原件已独立归档。
+[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)

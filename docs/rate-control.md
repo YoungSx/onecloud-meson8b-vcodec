@@ -247,6 +247,16 @@ the clip budget. Non-residual syntax also dominated the 640×360 motion
 sample's P pictures. The tested motion search settings gave no rate reduction.
 Explicit CPB exhaustion returned `EIO` and a fresh session encoded normally.
 
+SW_MIX 的宏块格式与寄存器写入已在主机对照厂商实现。WanOS 上的
+单帧候选在首幅 IDR 超时，读取到的原始命令状态为 `IDR_INTRA`。GOP 2
+的 300 kbps 与复杂 P 帧目标继续跟踪。见
+[SW_MIX 接入记录](validation-records.md#12-11-h264-sw_mix-接入验证)。
+
+Host tests matched the vendor SW_MIX macroblock records and register writes.
+The single-picture WanOS trials timed out on the first IDR, with the diagnostic
+runs stopped at `IDR_INTRA`. The short-GOP 300 kbps and complex P-picture
+targets remain open.
+
 OpenList 默认 `warn` 跟踪目标并报告实测 HLS 偏差。官方 V4L2 路径的
 `downscale` 在峰值/缓冲留空时按试编码平均码率选择尺寸，不宣称 CPB
 保证。显式强制预算须使用原生支持相应选项的编码器；不为此 fork FFmpeg。
