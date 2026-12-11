@@ -35,7 +35,7 @@ static void venc_write(struct venc_core *c,int r,u32 v){(void)c;(void)r;(void)v;
 static void venc_amrisc_reset(struct venc_core *c){(void)c;}
 static void venc_amrisc_start(struct venc_core *c){(void)c;}
 static void venc_init_encoder(struct venc_ctx *c,bool b){(void)c;(void)b;}
-static void venc_prot_init(struct venc_ctx *c,bool b){(void)c;(void)b;}
+static void venc_prot_init(struct venc_ctx *c){(void)c;}
 #define INIT_STUB(n) static void n(struct venc_ctx *c){(void)c;}
 INIT_STUB(venc_init_input_buffer) INIT_STUB(venc_init_output_buffer)
 INIT_STUB(venc_init_dblk_buffer) INIT_STUB(venc_init_reference_buffer)

@@ -6469,3 +6469,36 @@ WanOS 的 systemd 245 已只读确认提供 `InvocationID`，冷启动和异常�
 共享转码的全局 CmaFree 从 328 KiB 降至最低 12 KiB，持续余量仍待实机验收。
 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
 [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
+
+## 12-11 编码分析缓冲与解码环复验
+
+OneCloud S805 / 5.15.79-meson / 在役 v0.6.39。外部和 additive 的 encoder
+字节一致，SHA-256 为 `2aaac8ca9ea22eeb79f9dc54eeb94c2e743a3c687d6a75c225934b9a75919772`。
+固定的 FULL 微码使用同一对 DMA 输出游标写入分析结果，驱动每幅图像重置游标。
+复用后的 720p FULL 和 640×360 SW_MIX 分别通过 12/12，关键帧位置、时间戳、
+EOS 和新旧码流逐字节比较均通过。独立软解的逐帧最低 Y/U/V PSNR 分别为
+39.01/48.79/40.51 dB 和 40.57/50.06/44.21 dB。720p FULL 会话的 CMA
+峰值少 528 KiB，各次采集的分配均已释放。
+
+试验的普通页 VIFIFO 候选，在原版 FFmpeg 7.0.2 上用 4,792,468 字节的
+24 包 HEVC 做跨界检查。两版均为 24/24，全平面散列和相对 PTS 与软解一致。
+预检时 Normal 区所有迁移类型在 order 10/11 的空闲块均为零，普通页计数
+未增加，CMA trace 仍有 4 MiB 环。普通页候选及原件经校验归档。原 600 帧
+高参考流转换到 Annex B 后，单包最大 21,088 字节，历史标准客户端的两张
+压缩 OUTPUT 缓冲各保留 2 MiB。
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
+
+S805 用户态 NEON 微基准以 3 MiB 对齐帧交替执行 6 对、每路 24 帧。
+现役 64 字节循环为 2.650 ms/帧，128 字节候选为 3.143 ms/帧，所有输出和
+保护字节核对通过。完整 60 秒应用的 1.3× 门槛继续保留。短测后恢复原模块，
+启动标识、三处系统文件页和业务复核通过，原件校验归档。
+[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)
+
+Ubuntu Focal 的 systemd `245.4-4ubuntu3.24`，armhf 与 arm64 两种隔离
+用户空间均通过实际启用、启动、停止和启动超时。以模拟模块操作分别在
+三处插入后送真实 `SIGKILL`，两种架构均完成清理并重新启动。遇忙时 unit
+记录 `Result=exit-code`，停止命令返回 0，归属记录保留供下一次启动。
+原启动归档确认 USB 路径依赖 U-Boot 控制台，WanOS 冷启动及异常重启
+仍缺独立远程恢复入口。
+[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)

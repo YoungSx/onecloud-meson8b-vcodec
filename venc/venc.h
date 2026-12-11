@@ -86,7 +86,7 @@ struct venc_format {
 
 enum venc_buffer_id {
 	VENC_INPUT, VENC_REF0, VENC_REF1, VENC_WORKSPACE, VENC_STREAM,
-	VENC_INTER_BITS, VENC_INTER_MV, VENC_INTRA_BITS, VENC_INTRA_PRED,
+	VENC_BITS_INFO, VENC_MV_INFO,
 	VENC_QDCT, VENC_SW_QP, VENC_BUFFER_COUNT,
 };
 
@@ -161,8 +161,6 @@ struct venc_ctx {
 		u32 dec1_y, dec1_uv;
 		u32 assit;		/* also IMEM DMA source */
 		u32 bitstream_start, bitstream_end;
-		u32 inter_bits, inter_mv;
-		u32 intra_bits, intra_pred;
 	} mem;
 
 	u8 canvas[9];			/* 0-2 dec0, 3-5 dec1, 6-8 input */

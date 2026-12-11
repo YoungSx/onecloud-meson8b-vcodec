@@ -157,7 +157,7 @@ GE2D 直接写入 CAPTURE，编码器归还导入输入后缓冲才能复用。1
 `All capture buffers returned to userspace`。按当前 NV12M 布局，20 个连续
 1080p CAPTURE 缓冲需要 60 MiB，加上解码参考、编码和工作区后超过 64 MiB。
 20 个 720p 缓冲需要 28.125 MiB。按下方 H.264 示例的参考槽和 MV 数，1080p→720p
-链路在五缓冲时共请求 45.14 MiB，增至二十缓冲时请求 66.24 MiB。原版
+链路在五缓冲时共请求 44.63 MiB，增至二十缓冲时请求 65.72 MiB。原版
 FFmpeg 缺少设置 decoder CAPTURE 缩放的入口。直接 V4L2 客户端可通过
 `S_FMT` 协商 CAPTURE 大小，共享 HLS 使用下述控制提前指定大小。
 
@@ -185,8 +185,8 @@ python3 scripts/cma-budget.py hevc 1920x1080 --coded 1920x1088 \
 ```
 
 按示例中的五个 1080p CAPTURE、两个 1 MiB 压缩输入和七个 H.264 参考槽，
-共享链请求 56.49 MiB，四个独立连续编码输入会把请求量增至 68.44 MiB。
-共享链若另有三个旧 1080p 缓冲仍被持有，总额为 65.49 MiB。预算为指定配置的
+共享链请求 55.95 MiB，四个独立连续编码输入会把请求量增至 67.91 MiB。
+共享链若另有三个旧 1080p 缓冲仍被持有，总额为 64.95 MiB。预算为指定配置的
 稳定分配合计，实际余量还取决于瞬时 DMA、CMA 碎片和系统其他分配。
 
 运行包的 `scripts/shared-transcode.py` 将共享链编码后的视频和原 AAC 音轨

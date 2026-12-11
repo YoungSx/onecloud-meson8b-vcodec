@@ -77,7 +77,7 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
         'encoder_mmap_output': encoder_mmap_buffers * (align(luma, PAGE) + align(luma // 2, PAGE)),
         'encoder_input_staging': align(luma * 3 // 2, PAGE) if encoder_staging else 0,
         'encoder_reference_surfaces': 2 * align(luma * 3 // 2, PAGE),
-        'encoder_workspace': 0xc0000 + MIB + 2 * 0x80000 + PAGE + 2 * analysis_bits,
+        'encoder_workspace': 0xc0000 + MIB + 0x80000 + PAGE + analysis_bits,
     }
     total = sum(allocations.values())
     capacity = cma_mib * MIB

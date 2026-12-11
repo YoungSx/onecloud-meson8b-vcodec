@@ -434,7 +434,7 @@ static void venc_init_assit_buffer(struct venc_ctx *ctx)
  * Vendor avc_prot_init (UCODE_MODE_FULL, me pixel mode 0):
  * per-picture QDCT/VLC/IE/ME setup.
  */
-static void venc_prot_init(struct venc_ctx *ctx, bool idr)
+static void venc_prot_init(struct venc_ctx *ctx)
 {
 	struct venc_core *core = ctx->core;
 	u32 qp = ctx->quant;
@@ -491,12 +491,10 @@ static void venc_prot_init(struct venc_ctx *ctx, bool idr)
 	if (core->sw_active) {
 		/* SW_CTL_INFO_DDR_START shares the FULL mode's analysis pointer. */
 		venc_write(core, HENC_SCRATCH_M, ctx->buffers[VENC_SW_QP].paddr);
-	} else if (idr) {
-		venc_write(core, HENC_SCRATCH_M, ctx->mem.intra_bits);
-		venc_write(core, HENC_SCRATCH_N, ctx->mem.intra_pred);
 	} else {
-		venc_write(core, HENC_SCRATCH_M, ctx->mem.inter_bits);
-		venc_write(core, HENC_SCRATCH_N, ctx->mem.inter_mv);
+		/* FULL advances these output cursors and drains each analysis DMA. */
+		venc_write(core, HENC_SCRATCH_M, ctx->buffers[VENC_BITS_INFO].paddr);
+		venc_write(core, HENC_SCRATCH_N, ctx->buffers[VENC_MV_INFO].paddr);
 	}
 
 	/* clear + enable the mailbox interrupt */
@@ -757,7 +755,7 @@ static int venc_start_cmd(struct venc_ctx *ctx, u32 cmd)
 		venc_init_encoder(ctx, idr);
 		venc_init_input_buffer(ctx);
 		venc_init_output_buffer(ctx);
-		venc_prot_init(ctx, idr);
+		venc_prot_init(ctx);
 		venc_init_assit_buffer(ctx);
 	}
 
@@ -903,11 +901,6 @@ static void venc_buffspec_init(struct venc_ctx *ctx)
 	ctx->mem.dec0_uv = ctx->mem.dec0_y + cw * ch;
 	ctx->mem.dec1_y = ctx->buffers[VENC_REF1].paddr;
 	ctx->mem.dec1_uv = ctx->mem.dec1_y + cw * ch;
-	ctx->mem.inter_bits = ctx->buffers[VENC_INTER_BITS].paddr;
-	ctx->mem.inter_mv = ctx->buffers[VENC_INTER_MV].paddr;
-	ctx->mem.intra_bits = ctx->buffers[VENC_INTRA_BITS].paddr;
-	ctx->mem.intra_pred = ctx->buffers[VENC_INTRA_PRED].paddr;
-
 	ctx->dblk_canvas = (ctx->canvas[2] << 16) | (ctx->canvas[1] << 8) |
 			   ctx->canvas[0];
 	ctx->ref_canvas = (ctx->canvas[5] << 16) | (ctx->canvas[4] << 8) |
@@ -952,7 +945,7 @@ static int venc_hw_init(struct venc_ctx *ctx)
 	venc_init_encoder(ctx, true);
 	venc_init_input_buffer(ctx);
 	venc_init_output_buffer(ctx);
-	venc_prot_init(ctx, true);
+	venc_prot_init(ctx);
 	venc_init_dblk_buffer(ctx);
 	venc_init_reference_buffer(ctx);
 	venc_init_assit_buffer(ctx);
@@ -1025,8 +1018,7 @@ static int venc_alloc_buffers(struct venc_ctx *ctx)
 	static const u32 sizes[VENC_BUFFER_COUNT] = {
 		[VENC_WORKSPACE] = 0xc0000,
 		[VENC_STREAM] = VENC_BITSTREAM_SIZE,
-		[VENC_INTER_MV] = 0x80000,
-		[VENC_INTRA_PRED] = 0x80000,
+		[VENC_MV_INFO] = 0x80000,
 		/* MFDIN supplies raw input independently of the QDCT ring. */
 		[VENC_QDCT] = PAGE_SIZE,
 		[VENC_SW_QP] = 0x8000,
@@ -1049,7 +1041,7 @@ static int venc_alloc_buffers(struct venc_ctx *ctx)
 			/* Reference canvases are NV12, independent of input format. */
 			size = PAGE_ALIGN(ALIGN(ctx->coded_width, 32) *
 					  ALIGN(ctx->height, 16) * 3 / 2);
-		else if (i == VENC_INTER_BITS || i == VENC_INTRA_BITS)
+		else if (i == VENC_BITS_INFO)
 			/* LMEM DMA writes 4 bytes/MB with each row aligned to 64 bytes. */
 			size = PAGE_ALIGN(ALIGN(ctx->coded_width / 16 * 4, 64) *
 					  DIV_ROUND_UP(ctx->height, 16));

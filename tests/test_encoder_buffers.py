@@ -18,6 +18,17 @@ class EncoderBufferTests(unittest.TestCase):
             0x07800309, 0x04001249, 0x05401249, 0x0401f249,
             0x05805249, 0x05405249, 0x06035209, 0x05401249,
             0x02008248, 0x060ad608))
+        # The analysis pointers are DMA destinations and are advanced after
+        # each write. The two MV/prediction paths execute the same DMA burst.
+        self.assertEqual([pc for pc, word in enumerate(firmware)
+                          if word >> 22 == 25 and (word >> 8 & 0x3fff) in (0xad6, 0xad7)],
+                         [2178, 2228, 2343])
+        self.assertEqual(firmware[2178:2180], (0x064ad608, 0x06035108))
+        self.assertEqual(firmware[2228:2241], firmware[2343:2356])
+        self.assertEqual(firmware[2228:2241], (
+            0x064ad708, 0x06035108, 0x06804009, 0x06035209,
+            0x05401249, 0x02008248, 0x060ad708, 0x06a08008,
+            0x06035008, 0x06435008, 0x0580f208, 0x0bef8048, 0x00000000))
         geometry = [(32, 32), (96, 64), (320, 240), (854, 480),
                     (1280, 720), (1440, 1080), (1920, 1080), (1920, 1088)]
         cases = []
@@ -115,19 +126,16 @@ int main(void){
   assert(c.buffers[VENC_WORKSPACE].size==0xc0000);
   assert(c.buffers[VENC_STREAM].size==VENC_BITSTREAM_SIZE);
   /* Replay the firmware's complete bits-info DMA extent under ASan. */
-  for(unsigned i=VENC_INTER_BITS;i<=VENC_INTRA_BITS;i+=VENC_INTRA_BITS-VENC_INTER_BITS){
-   unsigned char *p=c.buffers[i].vaddr;
-   memset(p,0x5a,geometry[k][2]);
-   assert(c.buffers[i].size>=geometry[k][2]);
-  }
-  assert(c.buffers[VENC_INTER_MV].size==0x80000&&c.buffers[VENC_INTRA_PRED].size==0x80000);
-  assert(c.buffers[VENC_QDCT].size==PAGE_SIZE&&allocated==9);
+  memset(c.buffers[VENC_BITS_INFO].vaddr,0x5a,geometry[k][2]);
+  assert(c.buffers[VENC_BITS_INFO].size>=geometry[k][2]);
+  assert(c.buffers[VENC_MV_INFO].size==0x80000);
+  assert(c.buffers[VENC_QDCT].size==PAGE_SIZE&&allocated==7);
   assert(!c.buffers[VENC_INPUT].vaddr);
   fail_at=attempts+1;
-  assert(venc_alloc_staging(&c)==-ENOMEM&&!c.buffers[VENC_INPUT].size&&live==9);
+  assert(venc_alloc_staging(&c)==-ENOMEM&&!c.buffers[VENC_INPUT].size&&live==7);
   fail_at=0;
   assert(!venc_alloc_staging(&c)&&c.buffers[VENC_INPUT].size==PAGE_ALIGN(bytes));
-  assert(!venc_alloc_staging(&c)&&allocated==10);
+  assert(!venc_alloc_staging(&c)&&allocated==8);
   venc_free_buffers(&c);assert(!live&&allocated==freed);
   for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
 
@@ -140,7 +148,7 @@ int main(void){
   venc_free_buffers(&c);assert(!live&&allocated==freed);
   for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
  }
- for(fail_at=1;fail_at<=9;fail_at++){
+ for(fail_at=1;fail_at<=7;fail_at++){
   struct venc_ctx c={.core=&core,.coded_width=1280,.height=720};attempts=allocated=freed=0;
   assert(venc_alloc_buffers(&c)==-ENOMEM&&!live&&allocated==freed);
   for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
