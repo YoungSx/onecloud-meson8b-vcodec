@@ -97,6 +97,7 @@ time.sleep(30)
             playlist.write_text('#EXTM3U\n#EXTINF:1,\nreference.ts\n#EXT-X-ENDLIST\n')
             for arguments in [
                     ['--report', str(reference), '--reference', str(reference)],
+                    ['--report', str(reference), '--input', str(reference)],
                     ['--report', str(reference), '--video-reference', str(reference)],
                     ['--report', str(alias), '--reference', str(reference)],
                     ['--report', str(symlink), '--reference', str(reference)],
@@ -219,6 +220,7 @@ time.sleep(30)
                 pending_bytes = pending.read_bytes()
                 self.assertEqual(json.loads(pending_bytes)["status"], "pending_verification")
                 self.assertFalse(json.loads(pending_bytes)["content_passed"])
+                decode.return_value["output_sha256"] = measure.digest(output)
                 decode.assert_not_called()
 
                 verify_args = ["--report", str(verified), "--verify-measurement", str(pending)]
@@ -238,7 +240,70 @@ time.sleep(30)
                 timed.assert_called_once()
                 decode.assert_called_once()
 
-    def test_separate_hls_verification_checks_each_segment_before_decode(self):
+    def test_measurement_binds_the_input_across_offline_verification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, copy = root / "input.mp4", root / "copied.mp4"
+            output, report, pending = root / "output", root / "report.json", root / "pending.json"
+            source.write_bytes(b"same input")
+            copy.write_bytes(source.read_bytes())
+            args = ["measure", "--stage", "decode-export", "--output", str(output),
+                    "--frames", "2", "--media-seconds", "2"]
+
+            def run(*options):
+                with mock.patch.object(sys, "argv", args + list(options)):
+                    return measure.main()
+
+            def produce(*_):
+                output.write_bytes(b"recorded output")
+                return {"returncode": 0, "wall_seconds": 1.2}
+
+            with mock.patch.object(measure, "measure", side_effect=produce) as timed, \
+                 mock.patch.object(measure, "verify", return_value={"frames": 2}) as decode:
+                self.assertFalse(run("--report", str(pending), "--input", str(source),
+                                     "--measure-only", "--", "command"))
+                self.assertEqual(json.loads(pending.read_text())["input_sha256"], measure.digest(source))
+                decode.return_value["output_sha256"] = measure.digest(output)
+                verify = ["--report", str(report), "--verify-measurement", str(pending)]
+                self.assertTrue(run(*verify))
+                self.assertFalse(run(*verify, "--input", str(copy)))
+                copy.write_bytes(b"changed input")
+                self.assertTrue(run(*verify, "--input", str(copy)))
+                self.assertIn("input SHA-256", json.loads(report.read_text())["error"])
+                timed.assert_called_once()
+                decode.assert_called_once()
+
+                def replace_input(*_):
+                    copy.write_bytes(b"changed during verification")
+                    return decode.return_value
+
+                copy.write_bytes(source.read_bytes())
+                decode.side_effect = replace_input
+                self.assertTrue(run(*verify, "--input", str(copy)))
+                result = json.loads(report.read_text())
+                self.assertIn("input SHA-256 changed during verification", result["error"])
+                self.assertFalse(result["content_passed"])
+
+    def test_measurement_rejects_input_changed_by_the_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output, report = root / "input.mp4", root / "output", root / "report.json"
+            source.write_bytes(b"input before")
+
+            def produce(*_):
+                source.write_bytes(b"input after")
+                output.write_bytes(b"recorded output")
+                return {"returncode": 0, "wall_seconds": 1.2}
+
+            argv = ["measure", "--stage", "decode-export", "--output", str(output),
+                    "--frames", "2", "--media-seconds", "2", "--report", str(report),
+                    "--input", str(source), "--measure-only", "--", "command"]
+            with mock.patch.object(sys, "argv", argv), \
+                 mock.patch.object(measure, "measure", side_effect=produce):
+                self.assertTrue(measure.main())
+            self.assertIn("input SHA-256 changed", json.loads(report.read_text())["error"])
+
+    def test_separate_hls_verification_checks_each_segment_around_decode(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             device, host = root / "device", root / "host"
@@ -250,7 +315,8 @@ time.sleep(30)
                 (location / "segment.ts").write_bytes(b"measured media")
             pending = root / "pending.json"
             verified = root / "verified.json"
-            args = ["measure", "--stage", "full", "--frames", "1", "--media-seconds", "1"]
+            args = ["measure", "--stage", "full", "--frames", "1", "--media-seconds", "1",
+                    "--audio-seconds", "1"]
 
             def run(location, *options):
                 with mock.patch.object(sys, "argv", args + [
@@ -266,10 +332,13 @@ time.sleep(30)
                 return {"returncode": 0, "wall_seconds": 1}
 
             with mock.patch.object(measure, "measure", side_effect=produce), \
-                 mock.patch.object(measure, "verify", return_value={"frames": 1}) as decode:
+                 mock.patch.object(measure, "verify", return_value={"frames": 1}) as decode, \
+                 mock.patch.object(measure, "verify_av",
+                                   return_value={"audio_timeline_checked": True}) as audio:
                 self.assertFalse(run(device, "--report", str(pending), "--measure-only", "--", "command"))
                 hashes = json.loads(pending.read_text())["hls_segment_sha256"]
                 self.assertEqual(hashes, {"segment.ts": measure.digest(device / "segment.ts")})
+                decode.return_value["output_sha256"] = measure.digest(host / "output.m3u8")
 
                 options = ["--report", str(verified), "--verify-measurement", str(pending)]
                 (host / "segment.ts").write_bytes(b"replacement media")
@@ -292,6 +361,17 @@ time.sleep(30)
                         self.assertEqual(error.exception.code, 2)
                         self.assertEqual(segment.read_bytes(), b"measured media")
                 decode.assert_called_once()
+
+                def replace_segment(*_):
+                    segment.write_bytes(b"changed during verification")
+                    return audio.return_value
+
+                audio.side_effect = replace_segment
+                self.assertTrue(run(host, *options))
+                result = json.loads(verified.read_text())
+                self.assertIn("HLS segment SHA-256 differs", result["error"])
+                self.assertFalse(result["content_passed"])
+                self.assertEqual(result["hls_segment_sha256"], hashes)
 
     def test_measurement_writes_cannot_replace_new_hls_segments(self):
         for kind, status in (("report", 0), ("log", 7)):
@@ -410,9 +490,12 @@ time.sleep(30)
             root = Path(directory)
             (root / "meson-vdec").mkdir()
             (root / "meson-vdec/convert_ns").write_text("17000\n")
+            (root / "meson-vdec/convert_sync_ns").write_text("9000\n")
+            (root / "meson-vdec/convert_copy_ns").write_text("7000\n")
             (root / "meson-vdec/ge2d_direct_frames").write_text("12\n")
             (root / "meson-vdec/capture_copy_ns").write_text("700\n")
             self.assertEqual(measure.counters(root), {"decoder.convert_ns": 17000,
+                             "decoder.convert_sync_ns": 9000, "decoder.convert_copy_ns": 7000,
                              "decoder.ge2d_direct_frames": 12, "decoder.capture_copy_ns": 700})
 
     def test_successful_exit_still_rejects_short_or_wrong_content(self):

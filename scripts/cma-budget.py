@@ -46,8 +46,8 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
         decoder_motion = align(mbs * 96 * h264_mv_refs, PAGE)
         decoder_frames = surface_bytes(source) * dpb_slots
     elif decoder == 'hevc' and 1 <= dpb_slots <= 16 and not h264_mv_refs:
-        decoder_workspace = 0x570000  # codec_hevc.c SIZE_WORKSPACE, including MPRED MV
-        decoder_motion = 0
+        decoder_workspace = 0x170000  # codec_hevc.c SIZE_WORKSPACE
+        decoder_motion = 0x40000 * dpb_slots  # MPRED_MV_BUF_SIZE per slot
         decoder_frames = surface_bytes(coded, 64) * dpb_slots
     else:
         raise ValueError('invalid decoder, DPB slot count or H.264 firmware MV reference count')
@@ -109,7 +109,8 @@ def main():
     parser.add_argument('source', type=dimensions, help='visible decoded WIDTHxHEIGHT')
     parser.add_argument('--coded', type=dimensions, help='coded decoder dimensions if different')
     parser.add_argument('--capture', type=dimensions, help='NV12M CAPTURE and encoder dimensions')
-    parser.add_argument('--dpb-slots', type=int, required=True, help='allocated decoder frame pool slots')
+    parser.add_argument('--dpb-slots', type=int, required=True,
+                        help='allocated decoder frame pool slots (use the session maximum after HEVC shrink)')
     parser.add_argument('--h264-mv-refs', type=int, default=0, help='H.264 firmware reference count for MV storage')
     parser.add_argument('--capture-buffers', type=int, default=5)
     parser.add_argument('--decoder-input-buffers', type=int, default=2)

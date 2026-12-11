@@ -1041,7 +1041,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_hevc.c
-@@ -0,0 +1,1918 @@
+@@ -0,0 +1,1969 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 Maxime Jourdan <mjourdan@baylibre.com>
@@ -1123,7 +1123,6 @@
 +#define DBLK_DATA2_SIZE	0x80000
 +#define MMU_VBH_SIZE	0x5000
 +#define MPRED_ABV_SIZE	0x8000
-+#define MPRED_MV_SIZE	(MPRED_MV_BUF_SIZE * HEVC_MAX_DPB_SIZE)
 +#define RPM_BUF_SIZE	0x100
 +#define LMEM_SIZE	0xA00
 +
@@ -1143,8 +1142,7 @@
 +#define DBLK_DATA2_OFFSET (DBLK_DATA_OFFSET + DBLK_DATA_SIZE)
 +#define MMU_VBH_OFFSET   (DBLK_DATA2_OFFSET + DBLK_DATA2_SIZE)
 +#define MPRED_ABV_OFFSET (MMU_VBH_OFFSET + MMU_VBH_SIZE)
-+#define MPRED_MV_OFFSET  (MPRED_ABV_OFFSET + MPRED_ABV_SIZE)
-+#define RPM_OFFSET       (MPRED_MV_OFFSET + MPRED_MV_SIZE)
++#define RPM_OFFSET       (MPRED_ABV_OFFSET + MPRED_ABV_SIZE)
 +#define LMEM_OFFSET      (RPM_OFFSET + RPM_BUF_SIZE)
 +
 +/* ISR decode status */
@@ -1299,6 +1297,11 @@
 +	/* Buffer for the HEVC Workspace */
 +	void      *workspace_vaddr;
 +	dma_addr_t workspace_paddr;
++	struct {
++		void *vaddr;
++		dma_addr_t paddr;
++	} mv[HEVC_MAX_DPB_SIZE];
++	u32 mv_count;
 +
 +	/* Contains many information parsed from the bitstream */
 +	union rpm_param rpm_param;
@@ -1642,6 +1645,43 @@
 +	return 0;
 +}
 +
++static void codec_hevc_free_mv(struct amvdec_session *sess, u32 keep)
++{
++	struct codec_hevc *hevc = sess->priv;
++
++	while (hevc->mv_count > keep) {
++		u32 slot = --hevc->mv_count;
++
++		dma_free_coherent(sess->core->dev, MPRED_MV_BUF_SIZE,
++				  hevc->mv[slot].vaddr, hevc->mv[slot].paddr);
++	}
++}
++
++static int codec_hevc_prepare_mv(struct amvdec_session *sess, u32 count)
++{
++	struct codec_hevc *hevc = sess->priv;
++	struct device *dev = sess->core->dev;
++	u32 keep = hevc->mv_count;
++
++	if (count > ARRAY_SIZE(hevc->mv))
++		return -EINVAL;
++	/* Keep addresses already published to MPRED stable until power-off. */
++	while (hevc->mv_count < count) {
++		u32 slot = hevc->mv_count;
++		void *vaddr;
++
++		vaddr = dma_alloc_coherent(dev, MPRED_MV_BUF_SIZE,
++					   &hevc->mv[slot].paddr, GFP_KERNEL);
++		if (!vaddr) {
++			codec_hevc_free_mv(sess, keep);
++			return -ENOMEM;
++		}
++		hevc->mv[slot].vaddr = vaddr;
++		hevc->mv_count++;
++	}
++	return 0;
++}
++
 +/*
 + * The firmware reports no error for a bitstream it cannot parse; it just
 + * stops interrupting. That is a stall only while the client waits on the
@@ -1917,6 +1957,7 @@
 +	/* STREAMOFF discards pictures; do not requeue work after it was cancelled. */
 +	codec_hevc_forget_frames(hevc);
 +	codec_hevc_clear_inputs(hevc);
++	codec_hevc_free_mv(sess, 0);
 +
 +	if (hevc->workspace_vaddr)
 +		dma_free_coherent(core->dev, SIZE_WORKSPACE,
@@ -2118,8 +2159,7 @@
 +static dma_addr_t codec_hevc_get_frame_mv_paddr(struct codec_hevc *hevc,
 +						struct hevc_frame *frame)
 +{
-+	return hevc->workspace_paddr + MPRED_MV_OFFSET +
-+		(frame->slot * MPRED_MV_BUF_SIZE);
++	return hevc->mv[frame->slot].paddr;
 +}
 +
 +static void
@@ -2756,14 +2796,20 @@
 +	const struct amvdec_format *fmt_out = sess->fmt_out;
 +	u32 count = clamp(sess->dpb_size, fmt_out->min_buffers,
 +			  fmt_out->max_buffers);
++	u32 keep = hevc->mv_count;
 +	dma_addr_t address[2] = {};
 +	unsigned int i;
 +	int ret;
 +
++	ret = codec_hevc_prepare_mv(sess, count);
++	if (ret)
++		return ret;
 +	/* The DPB lives in frame pool slots; slot n uses canvases 2n, 2n+1. */
 +	ret = amvdec_pool_prepare(sess, count);
-+	if (ret < 0)
++	if (ret < 0) {
++		codec_hevc_free_mv(sess, keep);
 +		return ret;
++	}
 +	if (ret)
 +		codec_hevc_forget_frames(hevc);
 +	/* A smaller picture budget keeps same-geometry slots and their references. */
@@ -2890,6 +2936,9 @@
 +			goto unlock;
 +		}
 +		if (ret > 0) {
++			bool reuse_initial_capture = sess->status == STATUS_INIT &&
++				sess->width == hevc->dst_width &&
++				sess->height == hevc->dst_height;
 +			/* The old segment's pictures are still owed to
 +			 * userspace, and only its geometry can copy them.
 +			 * Deliver them now; the last one ends that stream,
@@ -2900,6 +2949,8 @@
 +			codec_hevc_show_frames(sess);
 +			codec_hevc_discard_prior_output(sess);
 +			last = codec_hevc_show_pending(sess, true);
++			/* Matching initial CAPTURE has no old stream to drain. */
++			sess->resume_without_last = reuse_initial_capture && !last;
 +			sess->status = STATUS_NEEDS_RESUME;
 +			/* Clients must see SOURCE_CHANGE before consuming the old LAST. */
 +			amvdec_src_change(sess, hevc->dst_width, hevc->dst_height,
@@ -2907,7 +2958,7 @@
 +			if (last) {
 +				codec_hevc_deliver_frame(sess, last);
 +				hevc->frames_num--;
-+			} else if (sess->streamon_cap) {
++			} else if (sess->streamon_cap && !reuse_initial_capture) {
 +				amvdec_pool_end(sess, AMVDEC_POOL_RESTART);
 +			}
 +			if (ret & HEVC_REFERENCE_CHANGE)
@@ -15452,7 +15503,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,835 @@
+@@ -0,0 +1,843 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -15604,6 +15655,7 @@
 +{
 +	bool mjpeg = sess->fmt_out->pixfmt == V4L2_PIX_FMT_MJPEG;
 +	bool crop, simd;
++	u64 sync_ns = 0, copy_start;
 +	u8 *src;
 +	void *dst[2];
 +	u32 size[2];
@@ -15620,9 +15672,13 @@
 +		if (!dst[i] || vb2_plane_size(vb, i) < size[i])
 +			return -EINVAL;
 +	}
-+	if (shadow->cached)
++	if (shadow->cached) {
++		u64 sync_start = ktime_get_ns();
++
 +		dma_sync_single_for_cpu(sess->core->dev, shadow->paddr, shadow->size,
 +					DMA_FROM_DEVICE);
++		sync_ns = ktime_get_ns() - sync_start;
++	}
 +	src = shadow->cached ? shadow->cached : shadow->vaddr;
 +	crop = geo->reference_width &&
 +	       (geo->crop_left || geo->crop_top ||
@@ -15633,6 +15689,7 @@
 +	 * loop). Callers run in threaded handlers or work items, where
 +	 * may_use_simd() holds; the scalar loop covers anything else.
 +	 */
++	copy_start = ktime_get_ns();
 +	simd = may_use_simd();
 +	if (simd)
 +		kernel_neon_begin();
@@ -15647,11 +15704,11 @@
 +	}
 +	if (simd)
 +		kernel_neon_end();
-+	if (ret || !mjpeg)
++	if (ret)
 +		return ret;
 +
-+	/* PSCALE writes chroma in 32-byte spans, independent of luma stride. */
-+	{
++	if (mjpeg) {
++		/* PSCALE writes chroma in 32-byte spans, independent of luma stride. */
 +		u32 source_stride = ALIGN(geo->width, 64) / 2;
 +		u32 dest_stride = ALIGN(geo->width, 32);
 +		u32 row, x;
@@ -15670,6 +15727,8 @@
 +			}
 +		}
 +	}
++	sess->core->convert_sync_ns += sync_ns;
++	sess->core->convert_copy_ns += ktime_get_ns() - copy_start;
 +	return 0;
 +}
 +
@@ -16864,7 +16923,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,2050 @@
+@@ -0,0 +1,2051 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -17345,6 +17404,7 @@
 +	v4l2_m2m_clear_state(sess->m2m_ctx);
 +	vb2_clear_last_buffer_dequeued(queue);
 +	sess->resume_requested = false;
++	sess->resume_without_last = false;
 +	/* Source negotiation may interrupt an already requested final drain. */
 +	sess->streamon_cap = 1;
 +	sess->status = STATUS_RUNNING;
@@ -17424,6 +17484,7 @@
 +	sess->should_stop = 0;
 +	WRITE_ONCE(sess->stop_requested, false);
 +	sess->resume_requested = false;
++	sess->resume_without_last = false;
 +	sess->keyframe_found = 0;
 +	sess->last_offset = 0;
 +	sess->wrap_count = 0;
@@ -17861,6 +17922,8 @@
 +	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 +		if (!pfmt[0].sizeimage)
 +			pfmt[0].sizeimage = sess->src_buffer_size;
++		/* Allow larger packets and parser padding after a source change. */
++		pfmt[0].sizeimage = max_t(u32, pfmt[0].sizeimage, SZ_1M);
 +		pfmt[0].bytesperline = 0;
 +		pixmp->num_planes = 1;
 +	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
@@ -18004,14 +18067,7 @@
 +		sess->ycbcr_enc = pixmp->ycbcr_enc;
 +		sess->quantization = pixmp->quantization;
 +		sess->xfer_func = pixmp->xfer_func;
-+		/* Userspace derives sizeimage from the container resolution,
-+		 * which a mid-stream resolution switch invalidates: packets
-+		 * bigger than the plane, or leaving no room for the ESPARSER
-+		 * search-pattern padding, are then dropped. Keep the session
-+		 * default as a floor (observed with ffmpeg, 320x240 -> 1080p).
-+		 */
-+		sess->src_buffer_size = max_t(u32, pixmp->plane_fmt[0].sizeimage,
-+					      SZ_1M);
++		sess->src_buffer_size = pixmp->plane_fmt[0].sizeimage;
 +	}
 +
 +	memset(&format, 0, sizeof(format));
@@ -18149,7 +18205,7 @@
 +			}
 +			/* A client may START as soon as it receives SOURCE_CHANGE. */
 +			sess->resume_requested = true;
-+			if (dst_vq->last_buffer_dequeued)
++			if (sess->resume_without_last || dst_vq->last_buffer_dequeued)
 +				ret = vdec_resume_capture(sess);
 +			goto unlock;
 +		}
@@ -18867,6 +18923,10 @@
 +			   &core->cropped_frames);
 +	debugfs_create_u64("convert_ns", 0444, core->debugfs,
 +			   &core->convert_ns);
++	debugfs_create_u64("convert_sync_ns", 0444, core->debugfs,
++			   &core->convert_sync_ns);
++	debugfs_create_u64("convert_copy_ns", 0444, core->debugfs,
++			   &core->convert_copy_ns);
 +	debugfs_create_u64("ge2d_frames", 0444, core->debugfs, &core->ge2d_frames);
 +	debugfs_create_u64("ge2d_direct_frames", 0444, core->debugfs,
 +			   &core->ge2d_direct_frames);
@@ -18917,7 +18977,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,428 @@
+@@ -0,0 +1,431 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -19112,9 +19172,10 @@
 +	struct mutex session_lock; /* serialize hardware session start/stop */
 +	struct mutex esparser_lock; /* one parser fetch, including its IRQ wait */
 +
-+	/* Meson8b output conversion: frames per path and CPU time */
++	/* Meson8b output conversion counters and elapsed time */
 +	struct dentry *debugfs;
 +	u64 converted_frames, cropped_frames, convert_ns;
++	u64 convert_sync_ns, convert_copy_ns;
 +	u64 ge2d_frames;
 +	u64 ge2d_direct_frames, capture_copy_ns;
 +	/* Meson8b frame pool of the current session: slots and their bytes */
@@ -19256,6 +19317,7 @@
 + *		 or empty buffer
 + * @stop_requested: DEC_CMD_STOP received and not yet followed by START,
 + *		    for every codec, including those that end in firmware
++ * @resume_without_last: initial source setup needs no old CAPTURE LAST
 + * @keyframe_found: flag set once a keyframe has been parsed
 + * @canvas_alloc: array of all the canvas IDs allocated
 + * @canvas_num: number of canvas IDs allocated
@@ -19307,6 +19369,7 @@
 +	unsigned int should_stop;
 +	bool stop_requested;
 +	bool resume_requested;
++	bool resume_without_last;
 +	unsigned int keyframe_found;
 +	unsigned int num_dst_bufs;
 +

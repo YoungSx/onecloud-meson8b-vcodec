@@ -149,6 +149,7 @@ static int amvdec_meson8b_convert(struct amvdec_session *sess,
 {
 	bool mjpeg = sess->fmt_out->pixfmt == V4L2_PIX_FMT_MJPEG;
 	bool crop, simd;
+	u64 sync_ns = 0, copy_start;
 	u8 *src;
 	void *dst[2];
 	u32 size[2];
@@ -165,9 +166,13 @@ static int amvdec_meson8b_convert(struct amvdec_session *sess,
 		if (!dst[i] || vb2_plane_size(vb, i) < size[i])
 			return -EINVAL;
 	}
-	if (shadow->cached)
+	if (shadow->cached) {
+		u64 sync_start = ktime_get_ns();
+
 		dma_sync_single_for_cpu(sess->core->dev, shadow->paddr, shadow->size,
 					DMA_FROM_DEVICE);
+		sync_ns = ktime_get_ns() - sync_start;
+	}
 	src = shadow->cached ? shadow->cached : shadow->vaddr;
 	crop = geo->reference_width &&
 	       (geo->crop_left || geo->crop_top ||
@@ -178,6 +183,7 @@ static int amvdec_meson8b_convert(struct amvdec_session *sess,
 	 * loop). Callers run in threaded handlers or work items, where
 	 * may_use_simd() holds; the scalar loop covers anything else.
 	 */
+	copy_start = ktime_get_ns();
 	simd = may_use_simd();
 	if (simd)
 		kernel_neon_begin();
@@ -192,11 +198,11 @@ static int amvdec_meson8b_convert(struct amvdec_session *sess,
 	}
 	if (simd)
 		kernel_neon_end();
-	if (ret || !mjpeg)
+	if (ret)
 		return ret;
 
-	/* PSCALE writes chroma in 32-byte spans, independent of luma stride. */
-	{
+	if (mjpeg) {
+		/* PSCALE writes chroma in 32-byte spans, independent of luma stride. */
 		u32 source_stride = ALIGN(geo->width, 64) / 2;
 		u32 dest_stride = ALIGN(geo->width, 32);
 		u32 row, x;
@@ -215,6 +221,8 @@ static int amvdec_meson8b_convert(struct amvdec_session *sess,
 			}
 		}
 	}
+	sess->core->convert_sync_ns += sync_ns;
+	sess->core->convert_copy_ns += ktime_get_ns() - copy_start;
 	return 0;
 }
 

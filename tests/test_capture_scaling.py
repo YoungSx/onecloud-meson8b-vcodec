@@ -188,7 +188,7 @@ struct amvdec_session {struct amvdec_core *core;const struct amvdec_format *fmt_
  u32 width,height;
  u32 reference_width,reference_height,crop_left,crop_top,dpb_size,sequence_cap,sequence_out,session_generation;
  struct {u32 numerator,denominator;} pixelaspect;struct meson_capture_geometry capture;
- int esparser_queued_bufs,ctrl_min_buf_capture,ctrl_capture_size,esparser_queue_work;bool stop_requested,resume_requested;u32 canvas_num;};
+ int esparser_queued_bufs,ctrl_min_buf_capture,ctrl_capture_size,esparser_queue_work;bool stop_requested,resume_requested,resume_without_last;u32 canvas_num;};
 static struct amvdec_session *vb2_get_drv_priv(struct vb2_queue *q){(void)q;extern struct amvdec_session session;return &session;}
 static struct vb2_queue *v4l2_m2m_get_dst_vq(void *ctx){return ctx;}
 static bool vb2_is_busy(struct vb2_queue *q){return q->busy;}

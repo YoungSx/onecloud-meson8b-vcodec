@@ -81,6 +81,8 @@ int main(void){struct codec_hevc h={.dpb_size=6};struct amvdec_session s={&h};u8
 
     def test_irq_grows_same_geometry_without_discard_or_source_change(self):
         source = (ROOT / "vdec/codec_hevc.c").read_text()
+        mv = source[source.index("static void codec_hevc_free_mv("):
+                    source.index("/*\n * The firmware reports no error")]
         setup = source[source.index("static int codec_hevc_setup_pool("):
                        source.index("static void codec_hevc_resume(")]
         irq = source[source.index("static irqreturn_t codec_hevc_threaded_isr("):
@@ -97,19 +99,47 @@ typedef uint32_t u32;typedef uint64_t dma_addr_t;typedef int irqreturn_t;
 #define HEVC_SLICE_SEGMENT_DONE 8
 #define HEVC_REFERENCE_CHANGE 2
 #define HEVC_DEC_STATUS_REG HEVC_ASSIST_SCRATCH_0
+#define MPRED_MV_BUF_SIZE 0x40000
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define GFP_KERNEL 0
 #define dev_dbg(...) ((void)0)
 #define dev_err(...) ((void)0)
 #define clamp(v,lo,hi) ((v)<(lo)?(lo):(v)>(hi)?(hi):(v))
 #include "dos_regs.h"
 #include "hevc_regs.h"
-enum amvdec_status {STATUS_STOPPED,STATUS_RUNNING,STATUS_NEEDS_RESUME};
+enum amvdec_status {STATUS_STOPPED,STATUS_INIT,STATUS_RUNNING,STATUS_NEEDS_RESUME};
 struct hevc_frame {int value;};
-struct codec_hevc {int lock;u32 dpb_size,dst_width,dst_height,frames_num;bool client_waited,eos_seen,waiting_for_buffer;};
-struct amvdec_core {void *dev_dec;};struct amvdec_format {u32 min_buffers,max_buffers;};
+struct codec_hevc {
+ int lock;u32 dpb_size,dst_width,dst_height,frames_num;bool client_waited,eos_seen,waiting_for_buffer;
+ struct {void *vaddr;dma_addr_t paddr;} mv[16];
+ u32 mv_count;
+};
+struct amvdec_core {void *dev_dec,*dev;};struct amvdec_format {u32 min_buffers,max_buffers;};
 struct amvdec_shadow {dma_addr_t paddr;u32 luma;};
-struct amvdec_session {struct amvdec_core *core;void *priv;struct amvdec_format *fmt_out;u32 dpb_size,width,height;int keyframe_found,streamon_cap;enum amvdec_status status;};
+struct amvdec_session {struct amvdec_core *core;void *priv;struct amvdec_format *fmt_out;u32 dpb_size,width,height;int keyframe_found,streamon_cap;enum amvdec_status status;bool resume_without_last;};
 static u32 pool_count=6,budget=16,tables[64];static int prepared,forgotten,rpms,segments,changes,aborts,fail;
 static struct amvdec_shadow slots[16];
+static unsigned allocations, fail_allocation, active_mv;
+static bool live_mv[256];
+static void *dma_alloc_coherent(void *dev, unsigned size, dma_addr_t *addr, int flags)
+{
+ unsigned id = ++allocations;
+ assert(size == MPRED_MV_BUF_SIZE && id < ARRAY_SIZE(live_mv));
+ if (id == fail_allocation)
+  return NULL;
+ *addr = id * MPRED_MV_BUF_SIZE;
+ live_mv[id] = true;
+ active_mv++;
+ return &live_mv[id];
+}
+static void dma_free_coherent(void *dev, unsigned size, void *ptr, dma_addr_t addr)
+{
+ unsigned id = addr / MPRED_MV_BUF_SIZE;
+ assert(size == MPRED_MV_BUF_SIZE && id < ARRAY_SIZE(live_mv));
+ assert(ptr == &live_mv[id] && live_mv[id] && active_mv);
+ live_mv[id] = false;
+ active_mv--;
+}
 static void mutex_lock(int *p){assert(!*p);*p=1;}static void mutex_unlock(int *p){assert(*p);*p=0;}
 static u32 amvdec_read_dos(struct amvdec_core *c,u32 r){(void)c;return r==HEVC_DEC_STATUS_REG?8:0;}
 static void amvdec_write_dos(struct amvdec_core *c,u32 r,u32 value){(void)c;if(r==HEVCD_MPP_ANC2AXI_TBL_CMD_ADDR)tables[(value>>8)&255]=value&0xffff0000;}
@@ -130,22 +160,39 @@ static void amvdec_pool_end(struct amvdec_session *s,int end){(void)s;(void)end;
 static void codec_hevc_discard_prior_output(struct amvdec_session *s){(void)s;}
 static void codec_hevc_show_frames(struct amvdec_session *s){(void)s;}
 static int codec_hevc_process_segment(struct amvdec_session *s){(void)s;segments++;return 0;}
-''' + setup + irq + r'''
+''' + mv + setup + irq + r'''
 int main(void){struct codec_hevc h={0};struct amvdec_core c={0};struct amvdec_format f={6,16};struct amvdec_session s={.core=&c,.priv=&h,.fmt_out=&f,.streamon_cap=1,.status=STATUS_RUNNING};
  for(u32 i=0;i<16;i++)slots[i]=(struct amvdec_shadow){0x800000+i*0x20000,0x10000};
+ assert(!codec_hevc_prepare_mv(&s,6)&&h.mv_count==6&&active_mv==6);
+ dma_addr_t original[6];
+ for (u32 i=0;i<6;i++)original[i]=h.mv[i].paddr;
+ s.dpb_size=16;
+ for (unsigned skip=1;skip<=10;skip++) {
+  fail_allocation=allocations+skip;
+  assert(codec_hevc_setup_pool(&s)==-ENOMEM&&!prepared);
+  assert(h.mv_count==6&&active_mv==6&&pool_count==6);
+  for (u32 i=0;i<6;i++)assert(h.mv[i].paddr==original[i]);
+ }
+ fail_allocation=0;
  assert(codec_hevc_threaded_isr(&s)==IRQ_HANDLED&&pool_count==16&&s.dpb_size==16);
- assert(prepared==1&&!forgotten&&!changes&&!aborts&&rpms==1&&segments==1);
+ assert(prepared==1&&!forgotten&&!changes&&!aborts&&rpms==1&&segments==1&&active_mv==16);
  for(u32 i=0;i<16;i++){assert(tables[2*i]==slots[i].paddr);assert(tables[2*i+1]==slots[i].paddr+slots[i].luma);}
  codec_hevc_threaded_isr(&s);assert(prepared==1&&rpms==2&&segments==2);
  budget=8;codec_hevc_threaded_isr(&s);assert(pool_count==16&&prepared==1);
  /* CAPTURE renegotiation with a lower budget retains every same-geometry reference. */
  memset(tables,0,sizeof(tables));s.dpb_size=6;
  assert(!codec_hevc_setup_pool(&s)&&pool_count==16&&!forgotten);
+ assert(h.mv_count==16&&active_mv==16);
  for(u32 i=0;i<16;i++){assert(tables[2*i]==slots[i].paddr);assert(tables[2*i+1]==slots[i].paddr+slots[i].luma);}
+ codec_hevc_free_mv(&s,6);
  pool_count=6;budget=16;fail=1;int previous_rpms=rpms,previous_segments=segments;
  u32 published_tables[64];memcpy(published_tables,tables,sizeof(tables));
  codec_hevc_threaded_isr(&s);assert(aborts==1&&rpms==previous_rpms+1&&segments==previous_segments&&!changes&&!forgotten);
  assert(pool_count==6&&!memcmp(published_tables,tables,sizeof(tables)));
+ assert(h.mv_count==6&&active_mv==6);
+ for (u32 i=0;i<6;i++)assert(h.mv[i].paddr==original[i]);
+ codec_hevc_free_mv(&s,0);
+ assert(!h.mv_count&&!active_mv);
  return 0;}
 '''
         run_c(code)

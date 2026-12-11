@@ -118,7 +118,7 @@ int main(void)
 {
  struct venc_core core={0};
  unsigned width,height;
- printf("%u\n",SIZE_WORKSPACE);
+ printf("%u %u\n",SIZE_WORKSPACE,MPRED_MV_BUF_SIZE);
  while(scanf("%u %u",&width,&height)==2){
   struct venc_ctx ctx={.core=&core,.width=width,.height=height};
   ctx.coded_width=venc_coded_width(&ctx);
@@ -141,9 +141,11 @@ int main(void)
             result = subprocess.run([str(binary)], input=inputs, text=True, capture_output=True,
                                     check=True, timeout=10)
         workspace_row, *rows = result.stdout.splitlines()
+        hevc_workspace, hevc_mv_slot = map(int, workspace_row.split())
         self.assertEqual(len(rows), len(dimensions))
         for size, row in zip(dimensions, rows):
             allocation = CMA.budget('hevc', size, size, dpb_slots=6)['allocations_bytes']
-            self.assertEqual(int(workspace_row), allocation['decoder_workspace'])
+            self.assertEqual(hevc_workspace, allocation['decoder_workspace'])
+            self.assertEqual(6 * hevc_mv_slot, allocation['decoder_motion_vectors'])
             self.assertEqual(tuple(map(int, row.split())),
                              (allocation['encoder_reference_surfaces'], allocation['encoder_workspace']))

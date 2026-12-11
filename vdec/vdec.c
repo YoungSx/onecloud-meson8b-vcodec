@@ -478,6 +478,7 @@ static int vdec_resume_capture(struct amvdec_session *sess)
 	v4l2_m2m_clear_state(sess->m2m_ctx);
 	vb2_clear_last_buffer_dequeued(queue);
 	sess->resume_requested = false;
+	sess->resume_without_last = false;
 	/* Source negotiation may interrupt an already requested final drain. */
 	sess->streamon_cap = 1;
 	sess->status = STATUS_RUNNING;
@@ -557,6 +558,7 @@ static int vdec_start_streaming_locked(struct vb2_queue *q,
 	sess->should_stop = 0;
 	WRITE_ONCE(sess->stop_requested, false);
 	sess->resume_requested = false;
+	sess->resume_without_last = false;
 	sess->keyframe_found = 0;
 	sess->last_offset = 0;
 	sess->wrap_count = 0;
@@ -994,6 +996,8 @@ vdec_try_fmt_common(struct amvdec_session *sess, u32 size,
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		if (!pfmt[0].sizeimage)
 			pfmt[0].sizeimage = sess->src_buffer_size;
+		/* Allow larger packets and parser padding after a source change. */
+		pfmt[0].sizeimage = max_t(u32, pfmt[0].sizeimage, SZ_1M);
 		pfmt[0].bytesperline = 0;
 		pixmp->num_planes = 1;
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
@@ -1137,14 +1141,7 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 		sess->ycbcr_enc = pixmp->ycbcr_enc;
 		sess->quantization = pixmp->quantization;
 		sess->xfer_func = pixmp->xfer_func;
-		/* Userspace derives sizeimage from the container resolution,
-		 * which a mid-stream resolution switch invalidates: packets
-		 * bigger than the plane, or leaving no room for the ESPARSER
-		 * search-pattern padding, are then dropped. Keep the session
-		 * default as a floor (observed with ffmpeg, 320x240 -> 1080p).
-		 */
-		sess->src_buffer_size = max_t(u32, pixmp->plane_fmt[0].sizeimage,
-					      SZ_1M);
+		sess->src_buffer_size = pixmp->plane_fmt[0].sizeimage;
 	}
 
 	memset(&format, 0, sizeof(format));
@@ -1282,7 +1279,7 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 			}
 			/* A client may START as soon as it receives SOURCE_CHANGE. */
 			sess->resume_requested = true;
-			if (dst_vq->last_buffer_dequeued)
+			if (sess->resume_without_last || dst_vq->last_buffer_dequeued)
 				ret = vdec_resume_capture(sess);
 			goto unlock;
 		}
@@ -2000,6 +1997,10 @@ static int vdec_probe(struct platform_device *pdev)
 			   &core->cropped_frames);
 	debugfs_create_u64("convert_ns", 0444, core->debugfs,
 			   &core->convert_ns);
+	debugfs_create_u64("convert_sync_ns", 0444, core->debugfs,
+			   &core->convert_sync_ns);
+	debugfs_create_u64("convert_copy_ns", 0444, core->debugfs,
+			   &core->convert_copy_ns);
 	debugfs_create_u64("ge2d_frames", 0444, core->debugfs, &core->ge2d_frames);
 	debugfs_create_u64("ge2d_direct_frames", 0444, core->debugfs,
 			   &core->ge2d_direct_frames);

@@ -128,6 +128,28 @@ int main(int argc,char **argv){
   assert(format.fmt.pix_mp.width==expected[i][0]&&format.fmt.pix_mp.height==expected[i][1]);
   assert(format.fmt.pix_mp.num_planes==1&&format.fmt.pix_mp.plane_fmt[0].sizeimage==SZ_1M);
  }
+ /* A client can allocate the compressed plane using the returned format. */
+ struct amvdec_session output=s;
+ struct file output_file={&output.fh};
+ const u32 output_sizes[]={64*1024,2*SZ_1M+1,0,64*1024,SZ_1M};
+ const u32 expected_sizes[]={SZ_1M,2*SZ_1M+1,2*SZ_1M+1,SZ_1M,SZ_1M};
+ for(u32 i=0;i<ARRAY_SIZE(output_sizes);i++){
+  struct v4l2_format set={.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE};
+  set.fmt.pix_mp.pixelformat=V4L2_PIX_FMT_HEVC;
+  set.fmt.pix_mp.width=320;set.fmt.pix_mp.height=192;
+  set.fmt.pix_mp.plane_fmt[0].sizeimage=output_sizes[i];
+  struct v4l2_format trial=set;
+  struct v4l2_format got={.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE};
+  u32 previous_size=output.src_buffer_size;
+  assert(!vdec_try_fmt(&output_file,NULL,&trial));
+  assert(output.src_buffer_size==previous_size);
+  assert(!vdec_s_fmt(&output_file,NULL,&set));
+  assert(set.fmt.pix_mp.plane_fmt[0].sizeimage==output.src_buffer_size);
+  assert(output.src_buffer_size==expected_sizes[i]);
+  assert(trial.fmt.pix_mp.plane_fmt[0].sizeimage==expected_sizes[i]);
+  assert(!vdec_g_fmt(&output_file,NULL,&got));
+  assert(got.fmt.pix_mp.plane_fmt[0].sizeimage==expected_sizes[i]);
+ }
  format.type=2;format.fmt.pix_mp.width=163;format.fmt.pix_mp.height=99;
  assert(vdec_try_fmt_common(&s,2,&format)==&formats[0]);
  assert(format.fmt.pix_mp.width==128&&format.fmt.pix_mp.height==96&&format.fmt.pix_mp.num_planes==2);

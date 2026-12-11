@@ -70,7 +70,7 @@ typedef int irqreturn_t;
 #include "dos_regs.h"
 #include "hevc_regs.h"
 ''' + types + r'''
-enum amvdec_status {STATUS_STOPPED,STATUS_RUNNING,STATUS_NEEDS_RESUME};
+enum amvdec_status {STATUS_STOPPED,STATUS_INIT,STATUS_RUNNING,STATUS_NEEDS_RESUME};
 struct hevc_frame {u32 poc,cur_slice_idx,cur_slice_type;};
 struct codec_hevc {
  int lock;union rpm_param rpm_param;struct hevc_frame *cur_frame,*col_frame;
@@ -85,6 +85,7 @@ struct amvdec_session {
  struct amvdec_core *core;void *priv;struct amvdec_format *fmt_out;
  u32 width,height,reference_width,reference_height,crop_left,crop_top,dpb_size;
  int streamon_cap,keyframe_found;enum amvdec_status status;
+ bool resume_without_last;
 };
 static int prepared,referenced,shown,refs,cols,mc,stages,drops,requests,aborts,changes,setups,allocation_error;
 static u32 drop_offsets[8],registers[0x10000];static struct hevc_frame frame;

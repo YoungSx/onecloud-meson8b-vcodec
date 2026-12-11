@@ -46,7 +46,7 @@ typedef uint32_t u32;typedef int irqreturn_t;
 #define EXPORT_SYMBOL_GPL(x)
 #include "dos_regs.h"
 #include "hevc_regs.h"
-enum amvdec_status {STATUS_STOPPED,STATUS_RUNNING,STATUS_NEEDS_RESUME};
+enum amvdec_status {STATUS_STOPPED,STATUS_INIT,STATUS_RUNNING,STATUS_NEEDS_RESUME};
 struct hevc_frame {int unused;};
 struct codec_hevc {
  int lock;u32 dpb_size,dst_width,dst_height,frames_num;
@@ -60,7 +60,7 @@ struct amvdec_session {
  struct amvdec_core *core;void *priv;struct format *fmt_out;
  int keyframe_found,streamon_cap,ctrl_min_buf_capture,fh;
  u32 dpb_size,width,height,num_dst_bufs;enum amvdec_status status;
- bool resume_requested;
+ bool resume_requested,resume_without_last;
 };
 static unsigned events,resumes,last_buffers,flushed;static bool no_tail;
 static struct hevc_frame tail;
@@ -100,8 +100,24 @@ int main(void){
   no_tail=n;
   codec_hevc_threaded_isr(&s);
   assert(events==n+1&&last_buffers==n+1&&flushed==n+1&&!resumes);
-  assert(s.status==STATUS_NEEDS_RESUME&&!s.resume_requested);
+  assert(s.status==STATUS_NEEDS_RESUME&&!s.resume_requested&&!s.resume_without_last);
  }
+
+ /* Early CAPTURE with the initial visible format has no old picture to drain. */
+ struct codec_hevc h={.dpb_size=6,.dst_width=320,.dst_height=192};
+ struct amvdec_session s={.core=&c,.priv=&h,.fmt_out=&f,.streamon_cap=1,
+                          .width=320,.height=192,.status=STATUS_INIT};
+ no_tail=true;
+ codec_hevc_threaded_isr(&s);
+ assert(events==3&&last_buffers==2&&s.resume_without_last);
+ assert(s.status==STATUS_NEEDS_RESUME&&!s.resume_requested&&!resumes);
+
+ /* A differently sized early CAPTURE queue can still drain before reallocating. */
+ events=last_buffers=0;
+ s.status=STATUS_INIT;
+ s.width=256;
+ codec_hevc_threaded_isr(&s);
+ assert(events==1&&last_buffers==1&&s.width==320&&!s.resume_without_last);
  return 0;
 }
 '''
@@ -174,11 +190,11 @@ typedef uint32_t u32;typedef int irqreturn_t;
 #define dev_err(...) ((void)0)
 #include "dos_regs.h"
 #include "hevc_regs.h"
-enum amvdec_status {STATUS_STOPPED,STATUS_RUNNING,STATUS_NEEDS_RESUME};
+enum amvdec_status {STATUS_STOPPED,STATUS_INIT,STATUS_RUNNING,STATUS_NEEDS_RESUME};
 struct hevc_frame {int unused;};
 struct codec_hevc {int lock;u32 dpb_size,dst_width,dst_height,frames_num;bool client_waited,eos_seen,waiting_for_buffer;};
 struct amvdec_core {void *dev_dec;};
-struct amvdec_session {struct amvdec_core *core;void *priv;int keyframe_found,streamon_cap;u32 dpb_size,width,height;enum amvdec_status status;};
+struct amvdec_session {struct amvdec_core *core;void *priv;int keyframe_found,streamon_cap;u32 dpb_size,width,height;enum amvdec_status status;bool resume_without_last;};
 static struct hevc_frame last;
 static u32 change,pool_count=16;static int live_refs,flushed,forgotten,delivered,events,setups,segments,no_tail,restarts;
 static void mutex_lock(int *p){assert(!*p);*p=1;}static void mutex_unlock(int *p){assert(*p);*p=0;}

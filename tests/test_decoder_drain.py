@@ -261,7 +261,7 @@ struct core {struct device *dev;};
 struct amvdec_session {
     struct format *fmt_out;struct core *core;void *m2m_ctx,*priv;
     int streamon_out,streamon_cap,should_stop,esparser_queue_work;u32 session_generation;bool stop_requested;
-    int status;bool resume_requested;
+    int status;bool resume_requested,resume_without_last;
     pthread_mutex_t lock;
 };
 static struct amvdec_session session;
@@ -286,9 +286,10 @@ static bool vdec_capture_queue_fits(struct amvdec_session *s,struct vb2_queue *q
  assert(s==&session&&q==&dst_vq);return capture_fits;
 }
 static int vdec_resume_capture(struct amvdec_session *s){
- assert(s==&session&&dst_vq.last_buffer_dequeued);
+ assert(s==&session&&(s->resume_without_last||dst_vq.last_buffer_dequeued));
  if(!capture_fits)return -EINVAL;
  source_resumes++;s->status=STATUS_RUNNING;s->resume_requested=false;
+ s->resume_without_last=false;
  dst_vq.last_buffer_dequeued=false;return 0;
 }
 static int v4l2_m2m_ioctl_dqbuf(struct file *f,void *fh,struct v4l2_buffer *b){
@@ -386,6 +387,16 @@ int main(void) {
     capture_fits=false;int prior_aborted=aborted;
     assert(!vdec_dqbuf(&f,0,&buffer)&&source_resumes==2&&aborted==prior_aborted+1);
     assert(dst_vq.last_buffer_dequeued&&session.status==STATUS_NEEDS_RESUME);
+
+    /* START with compatible initial CAPTURE resumes without a LAST dequeue. */
+    session.resume_requested=false;
+    session.resume_without_last=true;
+    dst_vq.last_buffer_dequeued=false;
+    assert(vdec_decoder_cmd(&f,0,&cmd)==-EINVAL&&!session.resume_requested);
+    capture_fits=true;
+    assert(!vdec_decoder_cmd(&f,0,&cmd)&&source_resumes==3);
+    assert(!session.resume_requested&&!session.resume_without_last);
+    assert(session.status==STATUS_RUNNING&&!dst_vq.last_buffer_dequeued);
     assert(!pthread_mutex_destroy(&session.lock));assert(!pthread_barrier_destroy(&submitting));
     return 0;
 }

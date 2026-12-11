@@ -6399,3 +6399,55 @@ SHA-256 为 `821cb4208a5bcac23d4bed63b4d00017863c83b48fddb79a288bf975e799b680`�
 关键帧布局与最低逐平面 PSNR 与表中结果一致。试验结束恢复原模块与
 固件搜索路径，CMA 分配计数、启动标识、系统文件页及业务检查通过。
 [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)
+
+## 12-11 HEVC 初次协商与 MPRED 缓冲
+
+OneCloud S805、Linux 5.15.79-meson、64 MiB CMA。在役 v0.6.39 下串行
+临时替换 decoder。先测仅修复协商和增加计时的模块，SHA-256 为
+`1d6b7641b70442738dc9d3df5d3341005d658c8db016f37f59a0cb4fe22b12c3`。
+提前启动 CAPTURE 的直接 V4L2 探针在原版读到零载荷 LAST，候选首个缓冲
+含有效图像。两版均完整交付 24 张，逐帧 Y/U/V 与软解精确一致，PTS 和后续
+源切换及最终 LAST/EOS 通过。原版 FFmpeg 7.0.2 硬转码裁剪原点和编码尺寸
+变化各 24/24，输出相对 PTS 无偏差，逐平面最低 PSNR 均高于 41 dB。
+常规命令的在役版对照也完成两组，伪帧差异由确定性早启动探针复现。
+
+加上按参考槽分配 MPRED 后，外部与 additive 的最终 decoder 字节一致，
+SHA-256 为 `42ca54ad09f354e4e62aa20798ea50ecfaf471fa7858c09d2393789bf311218e`。
+以同一 1080p、八参考槽的 HEVC 源首批 30 帧做独立硬解对照。两版均为
+30/30，独立软解的全平面散列和相对 PTS 精确匹配。CMA trace 的峰值从
+36.41 MiB 降到 34.41 MiB，两个会话的分配均释放。测试后原模块、启动标识、
+已核对的系统文件页、五服务和三项 HTTP 检查通过。此峰值是解码会话的
+短测结果，持续共享转码及全局 CMA 余量仍需独立验收。
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
+
+## 12-11 安装失败回滚主机复验
+
+主机回归覆盖首次安装在卸载、复制、写状态或注册服务时失败。实际加载
+调用的替身在首次插入模块后被 `SIGKILL`，systemd 跳过 `ExecStop`；
+显式清理后可恢复启动。预先注册的独立定时器可在同一次开机内执行固件
+回滚。固件原件和状态日志按目录落盘顺序核对，回滚中断后可重试。
+设备在役包的冷启动、异常重启和独立救援入口仍待验收。
+[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)
+
+## 12-11 OpenList 固定输入的两秒阶段计时
+
+沿用原 60 秒 1080p H.264/AAC 输入（SHA-256
+`043f505ef7ef3d03a57707d410c5be664ceb5418e8c86a03a8f76dcb3c2e2503`），
+输出时长限定为两秒。生产容器未映射视频节点，测试使用同一镜像并核对
+原版 FFmpeg 8.1.3 二进制相同。在役 v0.6.39 的 encoder 临时使用
+`input_contiguous=1`，decoder 使用上述最终候选和默认 NEON。各阶段开始
+的一分钟负载为 1.56 和 1.43。
+
+| 阶段 | 墙钟秒 | 解码转换幅数 | DMA 缓存同步 ms/幅 | 像素复制和字节序转换 ms/幅 |
+| --- | ---: | ---: | ---: | ---: |
+| 单独解码 | 3.276 | 63 | 4.80 | 4.44 |
+| H.264 + AAC/HLS | 4.993 | 65 | 6.32 | 10.80 |
+
+完整链输出 60/60 幅及一个 HLS 分段，encoder 直读 60 幅，staging 复制
+为零。主机独立验证视频时间线和每幅 Y/U/V，最低 PSNR 分别为
+35.73/43.01/36.96 dB。音频软解 2.027 秒，997 Hz 最低 SNR 为 33.33 dB，
+音画起止偏差为 21.3/5.3 ms。两阶段的全局 CmaFree 最低采样均为零。
+独立恢复后原模块、启动标识、系统文件页和业务检查通过。短测结果定位到
+并发阶段像素转换等待增加，完整 60 秒的 1.3× 目标仍未验收。
+[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)

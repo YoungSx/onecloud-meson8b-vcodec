@@ -192,9 +192,10 @@ struct amvdec_core {
 	struct mutex session_lock; /* serialize hardware session start/stop */
 	struct mutex esparser_lock; /* one parser fetch, including its IRQ wait */
 
-	/* Meson8b output conversion: frames per path and CPU time */
+	/* Meson8b output conversion counters and elapsed time */
 	struct dentry *debugfs;
 	u64 converted_frames, cropped_frames, convert_ns;
+	u64 convert_sync_ns, convert_copy_ns;
 	u64 ge2d_frames;
 	u64 ge2d_direct_frames, capture_copy_ns;
 	/* Meson8b frame pool of the current session: slots and their bytes */
@@ -336,6 +337,7 @@ enum amvdec_status {
  *		 or empty buffer
  * @stop_requested: DEC_CMD_STOP received and not yet followed by START,
  *		    for every codec, including those that end in firmware
+ * @resume_without_last: initial source setup needs no old CAPTURE LAST
  * @keyframe_found: flag set once a keyframe has been parsed
  * @canvas_alloc: array of all the canvas IDs allocated
  * @canvas_num: number of canvas IDs allocated
@@ -387,6 +389,7 @@ struct amvdec_session {
 	unsigned int should_stop;
 	bool stop_requested;
 	bool resume_requested;
+	bool resume_without_last;
 	unsigned int keyframe_found;
 	unsigned int num_dst_bufs;
 

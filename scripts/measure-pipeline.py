@@ -20,8 +20,8 @@ import threading
 import time
 
 COUNTERS = {
-    "decoder": ("converted_frames", "convert_ns", "cropped_frames", "ge2d_frames",
-                "ge2d_direct_frames", "capture_copy_ns"),
+    "decoder": ("converted_frames", "convert_ns", "convert_sync_ns", "convert_copy_ns",
+                "cropped_frames", "ge2d_frames", "ge2d_direct_frames", "capture_copy_ns"),
     "encoder": ("copied_frames", "copy_ns", "direct_frames"),
 }
 CPU_STATES = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
@@ -95,6 +95,14 @@ def output_hashes(path):
         raise ValueError("HLS playlist has no media segments")
     hashes["hls_segment_sha256"] = segments
     return hashes
+
+
+def verify_output_hashes(path, measured):
+    hashes = output_hashes(path)
+    if measured.get("output_sha256") != hashes["output_sha256"]:
+        raise ValueError("output SHA-256 differs from pending measurement")
+    if measured.get("hls_segment_sha256") != hashes.get("hls_segment_sha256"):
+        raise ValueError("HLS segment SHA-256 differs from pending measurement")
 
 
 def check_report_paths(parser, writes, protected):
@@ -334,6 +342,8 @@ def main():
     parser.add_argument("--stage", required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--input", type=Path,
+                        help="record and verify the SHA-256 of the input file")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--measure-only", action="store_true",
                       help="write a pending report without software decoding")
@@ -374,7 +384,7 @@ def main():
     if args.verify_measurement and args.verify_measurement.resolve() == args.report.resolve():
         parser.error("verification must use a separate report path")
     writes = [args.report] if args.verify_measurement else [args.report, args.report.with_suffix('.log')]
-    protected = [p for p in (args.output, args.reference, args.video_reference,
+    protected = [p for p in (args.input, args.output, args.reference, args.video_reference,
                              args.verify_measurement) if p is not None]
     check_report_paths(parser, writes, protected)
     if not args.verify_measurement and args.output.exists():
@@ -387,6 +397,7 @@ def main():
                     "audio_seconds": args.audio_seconds, "timeline_tolerance": args.timeline_tolerance,
                     "minimum_plane_psnr": args.minimum_plane_psnr, "minimum_speed": args.minimum_speed}
     try:
+        input_sha256 = digest(args.input) if args.input is not None else None
         if args.verify_measurement:
             measured = json.loads(args.verify_measurement.read_text())
             if (not isinstance(measured, dict) or measured.get("status") != "pending_verification" or
@@ -394,11 +405,9 @@ def main():
                     not isinstance(measured.get("wall_seconds"), (float, int)) or
                     not math.isfinite(measured["wall_seconds"]) or measured["wall_seconds"] <= 0):
                 raise ValueError("pending measurement does not match verification requirements")
-            current_hashes = output_hashes(args.output)
-            if measured.get("output_sha256") != current_hashes["output_sha256"]:
-                raise ValueError("output SHA-256 differs from pending measurement")
-            if measured.get("hls_segment_sha256") != current_hashes.get("hls_segment_sha256"):
-                raise ValueError("HLS segment SHA-256 differs from pending measurement")
+            if measured.get("input_sha256") != input_sha256:
+                raise ValueError("input SHA-256 differs from pending measurement, expected the same --input bytes")
+            verify_output_hashes(args.output, measured)
             report.update(measured, status="failed", content_passed=False,
                           audio_timeline_checked=False, video_quality_checked=False)
         elif args.output.suffix.lower() == ".m3u8":
@@ -416,6 +425,10 @@ def main():
                                   args.report.with_suffix(".log")))
         if report["returncode"] != 0:
             raise ValueError("pipeline command failed or timed out")
+        if args.input is not None and not args.verify_measurement:
+            if input_sha256 != digest(args.input):
+                raise ValueError("input SHA-256 changed during measurement")
+            report["input_sha256"] = input_sha256
         if args.measure_only:
             report.update(output_hashes(args.output), status="pending_verification",
                           requirements=requirements)
@@ -429,13 +442,20 @@ def main():
 
 
 def verify_report(args, report):
-    report.update(verify(args.output, args.ffmpeg, args.frames, args.reference, args.timeout))
+    video = verify(args.output, args.ffmpeg, args.frames, args.reference, args.timeout)
+    if args.verify_measurement and video["output_sha256"] != report["output_sha256"]:
+        raise ValueError("output SHA-256 differs from pending measurement")
+    report.update(video)
     if args.audio_seconds is not None:
         report.update(verify_av(args.output, args.ffprobe, args.audio_seconds,
                                 args.timeline_tolerance, args.timeout))
     if args.video_reference is not None:
         report.update(verify_quality(args.output, args.video_reference, args.ffmpeg,
                                      args.frames, args.minimum_plane_psnr, args.timeout))
+    if args.verify_measurement:
+        verify_output_hashes(args.output, report)
+        if args.input is not None and digest(args.input) != report["input_sha256"]:
+            raise ValueError("input SHA-256 changed during verification")
     report["content_passed"] = True
     report["speed"] = args.media_seconds / report["wall_seconds"]
     if args.minimum_speed is not None:

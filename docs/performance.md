@@ -29,7 +29,9 @@ python3 scripts/measure-pipeline.py --stage decode \
 ```
 
 JSON 记录真实 argv、命令墙钟时间、子进程 CPU、采样到的最小普通内存/CMA、
-decoder `convert_ns` 和 encoder `copy_ns` 等计数差值。`system_cpu_seconds`
+decoder `convert_ns` 和 encoder `copy_ns` 等计数差值。CPU 转换路径的
+`convert_sync_ns` 单独累计缓存 DMA 同步，`convert_copy_ns` 累计复制和字节序转换。
+GE2D 中转的复制仍由 `capture_copy_ns` 记录。`system_cpu_seconds`
 是计时区间内所有 CPU 的状态累计秒数，包含内核工作队列、容器任务和并存业务。
 `system_load_average` 记录命令前后的 1、5、15 分钟负载。`child_cpu_seconds`
 仍统计直接子进程及其已回收的子进程，`docker exec` 启动的容器任务由整机统计覆盖。
@@ -77,8 +79,9 @@ python3 scripts/measure-pipeline.py --stage av-hls \
 路径引用同目录树内 MPEG-TS 分段的媒体列表。传回该报告、列表和所有分段后，在工作机
 使用相同的阶段、帧数、媒体时长及验收选项，加 `--verify-measurement` 指向
 原报告，并指定新的 `--report` 路径。工作机核对列表和各分段 SHA-256 后
-验图，按设备记录的墙钟时间判定速度门槛。旧 HLS 待验证报告如缺分段散列，
-须重新生成测量报告。
+独立验图，按设备记录的墙钟时间判定速度门槛。`--input` 将测量绑定到输入文件的
+SHA-256。两端可使用不同路径，验收前后均须与测量记录的字节一致。测量输出和
+HLS 分段也在验收前后核对。旧 HLS 待验证报告如缺分段散列，须重新生成测量报告。
 
 例如测试设备运行原有命令并使用 `--report measured.json --measure-only`，
 工作机可按以下方式验证相应的 60 秒结果：
@@ -167,6 +170,8 @@ FFmpeg 缺少设置 decoder CAPTURE 缩放的入口。直接 V4L2 客户端可�
 H.264 编码的 DMA 请求计入压缩 OUTPUT、VIFIFO、解码工作区和参考槽、
 连续 NV12M CAPTURE、编码参考和工作区。`--dpb-slots` 填实际分配的帧池槽数，
 H.264 的 `--h264-mv-refs` 填固件参考数，HEVC 的 `--coded` 可填裁剪前尺寸。
+HEVC 每槽另计 256 KiB 的 MPRED 运动向量。源切换后的在役会话会保留已分配
+的 MPRED 地址至停流，估算缩小后的最坏峰值时使用会话内最大的槽数。
 编码从连续 CAPTURE 导入时共用分配。独立连续 MMAP 输入用
 `--encoder-mmap-buffers` 计入，可能触发的复制区用 `--encoder-staging` 计入。
 重配时每组仍被导出或导入方持有的完整旧缓冲可用 `--retained-capture` 计费。

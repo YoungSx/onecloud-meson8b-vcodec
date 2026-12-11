@@ -41,12 +41,12 @@ typedef uint8_t u8;typedef uint32_t u32;typedef int irqreturn_t;
 #define dev_dbg(...) ((void)0)
 #define dev_err(...) ((void)0)
 #include "hevc_regs.h"
-enum amvdec_status {STATUS_RUNNING,STATUS_NEEDS_RESUME};
+enum amvdec_status {STATUS_INIT,STATUS_RUNNING,STATUS_NEEDS_RESUME};
 struct hevc_frame {int unused;};
 struct codec_hevc {int lock;u32 pending_eos,curr_poc,col_poc,slice_addr,slice_segment_addr,dpb_size,dst_width,dst_height,frames_num;
  bool have_picture,skip_rasl,drain_pending,eos_seen,after_eos,client_waited,waiting_for_buffer;struct hevc_frame *cur_frame,*col_frame;};
 struct amvdec_core {void *dev,*dev_dec;};
-struct amvdec_session {struct amvdec_core *core;void *priv;int esparser_queue_work;bool stop_requested;u32 width,height,dpb_size;int streamon_cap,keyframe_found;enum amvdec_status status;};
+struct amvdec_session {struct amvdec_core *core;void *priv;int esparser_queue_work;bool stop_requested,resume_without_last;u32 width,height,dpb_size;int streamon_cap,keyframe_found;enum amvdec_status status;};
 static int flushed,bumped,cleared,last,aborted,writes,scheduled;static int snapshots=2;
 static void mutex_lock(int *p){assert(!*p);*p=1;}static void mutex_unlock(int *p){assert(*p);*p=0;}
 static u32 amvdec_read_dos(struct amvdec_core *c,u32 r){(void)c;if(r==HEVC_DEC_STATUS_REG)return 9;if(r==HEVC_ASSIST_SCRATCH_J)return 36;return 0;}

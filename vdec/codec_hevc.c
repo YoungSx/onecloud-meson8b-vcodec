@@ -79,7 +79,6 @@
 #define DBLK_DATA2_SIZE	0x80000
 #define MMU_VBH_SIZE	0x5000
 #define MPRED_ABV_SIZE	0x8000
-#define MPRED_MV_SIZE	(MPRED_MV_BUF_SIZE * HEVC_MAX_DPB_SIZE)
 #define RPM_BUF_SIZE	0x100
 #define LMEM_SIZE	0xA00
 
@@ -99,8 +98,7 @@
 #define DBLK_DATA2_OFFSET (DBLK_DATA_OFFSET + DBLK_DATA_SIZE)
 #define MMU_VBH_OFFSET   (DBLK_DATA2_OFFSET + DBLK_DATA2_SIZE)
 #define MPRED_ABV_OFFSET (MMU_VBH_OFFSET + MMU_VBH_SIZE)
-#define MPRED_MV_OFFSET  (MPRED_ABV_OFFSET + MPRED_ABV_SIZE)
-#define RPM_OFFSET       (MPRED_MV_OFFSET + MPRED_MV_SIZE)
+#define RPM_OFFSET       (MPRED_ABV_OFFSET + MPRED_ABV_SIZE)
 #define LMEM_OFFSET      (RPM_OFFSET + RPM_BUF_SIZE)
 
 /* ISR decode status */
@@ -255,6 +253,11 @@ struct codec_hevc {
 	/* Buffer for the HEVC Workspace */
 	void      *workspace_vaddr;
 	dma_addr_t workspace_paddr;
+	struct {
+		void *vaddr;
+		dma_addr_t paddr;
+	} mv[HEVC_MAX_DPB_SIZE];
+	u32 mv_count;
 
 	/* Contains many information parsed from the bitstream */
 	union rpm_param rpm_param;
@@ -598,6 +601,43 @@ codec_hevc_setup_workspace(struct amvdec_session *sess,
 	return 0;
 }
 
+static void codec_hevc_free_mv(struct amvdec_session *sess, u32 keep)
+{
+	struct codec_hevc *hevc = sess->priv;
+
+	while (hevc->mv_count > keep) {
+		u32 slot = --hevc->mv_count;
+
+		dma_free_coherent(sess->core->dev, MPRED_MV_BUF_SIZE,
+				  hevc->mv[slot].vaddr, hevc->mv[slot].paddr);
+	}
+}
+
+static int codec_hevc_prepare_mv(struct amvdec_session *sess, u32 count)
+{
+	struct codec_hevc *hevc = sess->priv;
+	struct device *dev = sess->core->dev;
+	u32 keep = hevc->mv_count;
+
+	if (count > ARRAY_SIZE(hevc->mv))
+		return -EINVAL;
+	/* Keep addresses already published to MPRED stable until power-off. */
+	while (hevc->mv_count < count) {
+		u32 slot = hevc->mv_count;
+		void *vaddr;
+
+		vaddr = dma_alloc_coherent(dev, MPRED_MV_BUF_SIZE,
+					   &hevc->mv[slot].paddr, GFP_KERNEL);
+		if (!vaddr) {
+			codec_hevc_free_mv(sess, keep);
+			return -ENOMEM;
+		}
+		hevc->mv[slot].vaddr = vaddr;
+		hevc->mv_count++;
+	}
+	return 0;
+}
+
 /*
  * The firmware reports no error for a bitstream it cannot parse; it just
  * stops interrupting. That is a stall only while the client waits on the
@@ -873,6 +913,7 @@ static int codec_hevc_stop(struct amvdec_session *sess)
 	/* STREAMOFF discards pictures; do not requeue work after it was cancelled. */
 	codec_hevc_forget_frames(hevc);
 	codec_hevc_clear_inputs(hevc);
+	codec_hevc_free_mv(sess, 0);
 
 	if (hevc->workspace_vaddr)
 		dma_free_coherent(core->dev, SIZE_WORKSPACE,
@@ -1074,8 +1115,7 @@ codec_hevc_set_sao(struct amvdec_session *sess, struct hevc_frame *frame)
 static dma_addr_t codec_hevc_get_frame_mv_paddr(struct codec_hevc *hevc,
 						struct hevc_frame *frame)
 {
-	return hevc->workspace_paddr + MPRED_MV_OFFSET +
-		(frame->slot * MPRED_MV_BUF_SIZE);
+	return hevc->mv[frame->slot].paddr;
 }
 
 static void
@@ -1712,14 +1752,20 @@ static int codec_hevc_setup_pool(struct amvdec_session *sess)
 	const struct amvdec_format *fmt_out = sess->fmt_out;
 	u32 count = clamp(sess->dpb_size, fmt_out->min_buffers,
 			  fmt_out->max_buffers);
+	u32 keep = hevc->mv_count;
 	dma_addr_t address[2] = {};
 	unsigned int i;
 	int ret;
 
+	ret = codec_hevc_prepare_mv(sess, count);
+	if (ret)
+		return ret;
 	/* The DPB lives in frame pool slots; slot n uses canvases 2n, 2n+1. */
 	ret = amvdec_pool_prepare(sess, count);
-	if (ret < 0)
+	if (ret < 0) {
+		codec_hevc_free_mv(sess, keep);
 		return ret;
+	}
 	if (ret)
 		codec_hevc_forget_frames(hevc);
 	/* A smaller picture budget keeps same-geometry slots and their references. */
@@ -1846,6 +1892,9 @@ static irqreturn_t codec_hevc_threaded_isr(struct amvdec_session *sess)
 			goto unlock;
 		}
 		if (ret > 0) {
+			bool reuse_initial_capture = sess->status == STATUS_INIT &&
+				sess->width == hevc->dst_width &&
+				sess->height == hevc->dst_height;
 			/* The old segment's pictures are still owed to
 			 * userspace, and only its geometry can copy them.
 			 * Deliver them now; the last one ends that stream,
@@ -1856,6 +1905,8 @@ static irqreturn_t codec_hevc_threaded_isr(struct amvdec_session *sess)
 			codec_hevc_show_frames(sess);
 			codec_hevc_discard_prior_output(sess);
 			last = codec_hevc_show_pending(sess, true);
+			/* Matching initial CAPTURE has no old stream to drain. */
+			sess->resume_without_last = reuse_initial_capture && !last;
 			sess->status = STATUS_NEEDS_RESUME;
 			/* Clients must see SOURCE_CHANGE before consuming the old LAST. */
 			amvdec_src_change(sess, hevc->dst_width, hevc->dst_height,
@@ -1863,7 +1914,7 @@ static irqreturn_t codec_hevc_threaded_isr(struct amvdec_session *sess)
 			if (last) {
 				codec_hevc_deliver_frame(sess, last);
 				hevc->frames_num--;
-			} else if (sess->streamon_cap) {
+			} else if (sess->streamon_cap && !reuse_initial_capture) {
 				amvdec_pool_end(sess, AMVDEC_POOL_RESTART);
 			}
 			if (ret & HEVC_REFERENCE_CHANGE)

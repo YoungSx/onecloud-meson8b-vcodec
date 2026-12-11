@@ -35,7 +35,10 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t d
 #include "meson8b-window.h"
 typedef void (*amvdec_swap64_t)(void *,const void *,unsigned long);
 struct format {u32 pixfmt;};
-struct amvdec_core {void *dev,*canvas;u64 cropped_frames;};
+struct amvdec_core {
+ void *dev,*canvas;
+ u64 cropped_frames,convert_sync_ns,convert_copy_ns;
+};
 struct amvdec_session {struct amvdec_core *core;struct format *fmt_out;u32 width,height,reference_width,reference_height;};
 struct amvdec_geometry {u32 width,height,reference_width,reference_height,crop_left,crop_top;};
 struct amvdec_shadow {dma_addr_t paddr;u32 luma,size;void *vaddr,*cached;};
@@ -45,6 +48,7 @@ static u32 amvdec_get_output_size(struct amvdec_session *s){return amvdec_get_ou
 static void *vb2_plane_vaddr(struct vb2_buffer *b,u32 i){return b->data[i];}
 static u32 vb2_plane_size(struct vb2_buffer *b,u32 i){return b->size[i];}
 static unsigned syncs;
+static u64 ktime_get_ns(void){static u64 ns;return ++ns;}
 static void dma_sync_single_for_cpu(void *d,dma_addr_t a,u32 n,int dir){(void)d;(void)a;(void)n;(void)dir;syncs++;}
 static bool may_use_simd(void){return false;}
 static void kernel_neon_begin(void){}
@@ -75,7 +79,9 @@ int main(void){
   b.data[0]=malloc(output);b.data[1]=malloc(output/2);assert(b.data[0]&&b.data[1]);memset(b.data[1],0xa5,output/2);
   struct amvdec_geometry g={.width=s.width,.height=s.height};
   unsigned before=syncs;
+  u64 sync_before=core.convert_sync_ns,copy_before=core.convert_copy_ns;
   assert(!amvdec_meson8b_convert(&s,&g,&sh,&b)&&syncs==before+cached);
+  assert(core.convert_sync_ns==sync_before+cached&&core.convert_copy_ns==copy_before+1);
   for(u32 y=0;y<s.height/2;y++)for(u32 x=0;x<dst_stride;x++){
    u8 expected=x<s.width?value(x&1,x/2,y):0;
    assert(((u8 *)b.data[1])[y*dst_stride+x]==expected);
@@ -83,6 +89,7 @@ int main(void){
   for(u32 i=dst_stride*(s.height/2);i<output/2;i++)assert(!((u8 *)b.data[1])[i]);
   sh.luma=src_stride*(s.height/2)*4-4;
   assert(amvdec_meson8b_convert(&s,&g,&sh,&b)==-EINVAL);
+  assert(core.convert_sync_ns==sync_before+cached&&core.convert_copy_ns==copy_before+1);
   free(b.data[0]);free(b.data[1]);free(data);
  }
  f.pixfmt=0;
@@ -95,12 +102,15 @@ int main(void){
   struct vb2_buffer b={.num_planes=2,.size={luma,luma/2}};
   b.data[0]=malloc(luma);b.data[1]=malloc(luma/2);assert(b.data[0]&&b.data[1]);
   unsigned before=syncs;
+  u64 sync_before=core.convert_sync_ns,copy_before=core.convert_copy_ns;
   assert(!amvdec_meson8b_convert(&s,&g,&sh,&b)&&syncs==before+cached);
+  assert(core.convert_sync_ns==sync_before+cached&&core.convert_copy_ns==copy_before+1);
   for(u32 p=0;p<2;p++)for(u32 y=0;y<(p?g.height/2:g.height);y++)for(u32 x=0;x<g.width;x++)
    assert(((u8 *)b.data[p])[y*64+x]==value(p,x+g.crop_left,y+(p?g.crop_top/2:g.crop_top)));
   if(crop){
    g.crop_left=64;
    assert(amvdec_meson8b_convert(&s,&g,&sh,&b)==-EINVAL);
+   assert(core.convert_sync_ns==sync_before+cached&&core.convert_copy_ns==copy_before+1);
   }
   free(b.data[0]);free(b.data[1]);free(data);
  }

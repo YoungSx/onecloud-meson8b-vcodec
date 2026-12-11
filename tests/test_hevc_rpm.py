@@ -129,7 +129,7 @@ int main(void){
             subprocess.run([str(path / "test")], check=True)
 
 
-    def test_maximum_mpred_addresses_fit_declared_workspace(self):
+    def test_maximum_mpred_addresses_fit_per_slot_allocations(self):
         source = (ROOT / "vdec/codec_hevc.c").read_text()
         base = source[source.index("static dma_addr_t codec_hevc_get_frame_mv_paddr("):
                       source.index("static void\ncodec_hevc_set_mpred_ctrl(")]
@@ -143,20 +143,23 @@ int main(void){
         slots = int(capacity) if capacity.isdigit() else int(
             re.search(r"#define\s+" + capacity + r"\s+(\d+)", limits)[1])
         self.assertEqual(slots, 16)
-        definitions = "\n".join(line for line in source.splitlines()
-                                if line.startswith(("#define MPRED_MV_BUF_SIZE ", "#define MPRED_MV_SIZE")))
+        definition = next(line for line in source.splitlines() if line.startswith("#define MPRED_MV_BUF_SIZE "))
         code = r'''
 #include <assert.h>
 #include <stdint.h>
 typedef uint32_t u32;typedef uint16_t u16;typedef uint64_t dma_addr_t;
-#define MPRED_MV_OFFSET 0x10000
 #define MPRED_ABV_OFFSET 0x1000
 #include "codec_hevc.h"
 #include "dos_regs.h"
 #include "hevc_regs.h"
-''' + definitions + f'\n#define DECLARED_SLOTS {slots}\n' + r'''
+''' + definition + f'\n#define DECLARED_SLOTS {slots}\n' + r'''
 union rpm_param {struct {u16 slice_segment_address,dependent_slice_segment_flag;}p;};
-struct codec_hevc {dma_addr_t workspace_paddr;u32 lcu_size,lcu_total,slice_addr;union rpm_param rpm_param;};
+struct codec_hevc {
+ dma_addr_t workspace_paddr;
+ u32 lcu_size,lcu_total,slice_addr;
+ union rpm_param rpm_param;
+ struct {dma_addr_t paddr;} mv[HEVC_MAX_DPB_SIZE];
+};
 struct hevc_frame {u32 slot;};struct amvdec_core {int unused;};
 static u32 registers[65536];
 static u32 amvdec_read_dos(struct amvdec_core *c,u32 r){(void)c;return registers[r/4];}
@@ -164,16 +167,17 @@ static void amvdec_write_dos(struct amvdec_core *c,u32 r,u32 v){(void)c;register
 static u32 ilog2(u32 n){return 31-__builtin_clz(n);}
 ''' + base + mv + r'''
 int main(void){
- assert(DECLARED_SLOTS*MPRED_MV_BUF_SIZE<=MPRED_MV_SIZE);
  struct amvdec_core c={0};struct codec_hevc h={.workspace_paddr=0x100000};
+ for(u32 slot=0;slot<DECLARED_SLOTS;slot++)
+  h.mv[slot].paddr=0x800000+slot*2*MPRED_MV_BUF_SIZE;
  for(u32 size=16;size<=64;size*=2){
   h.lcu_size=size;h.lcu_total=((1920+size-1)/size)*((1088+size-1)/size);
   u32 unit=size==64?0x200:size==32?0x80:0x20;
   assert(h.lcu_total*unit<=MPRED_MV_BUF_SIZE);
   for(u32 slot=0;slot<DECLARED_SLOTS;slot++){
    struct hevc_frame frame={slot},col={DECLARED_SLOTS-slot-1};
-   u32 start=h.workspace_paddr+MPRED_MV_OFFSET+slot*MPRED_MV_BUF_SIZE;
-   u32 colstart=h.workspace_paddr+MPRED_MV_OFFSET+col.slot*MPRED_MV_BUF_SIZE;
+   u32 start=h.mv[slot].paddr;
+   u32 colstart=h.mv[col.slot].paddr;
    h.slice_addr=0;h.rpm_param.p.slice_segment_address=0;
    codec_hevc_set_mpred_mv(&c,&h,&frame,&col);
    assert(registers[HEVC_MPRED_MV_WR_START_ADDR/4]==start);
@@ -184,7 +188,6 @@ int main(void){
    codec_hevc_set_mpred_mv(&c,&h,&frame,&col);
    assert(registers[HEVC_MPRED_MV_RPTR/4]==colstart+h.slice_addr*unit);
    assert(registers[HEVC_MPRED_MV_RPTR/4]<registers[HEVC_MPRED_MV_RD_END_ADDR/4]);
-   assert(start+MPRED_MV_BUF_SIZE<=h.workspace_paddr+MPRED_MV_OFFSET+MPRED_MV_SIZE);
    /* A dependent segment continues the current slice's evolving MV read pointer. */
    h.rpm_param.p.dependent_slice_segment_flag=1;
    registers[HEVC_MPRED_MV_RPTR/4]=colstart+(h.lcu_total-1)*unit+4;
