@@ -6502,3 +6502,44 @@ Ubuntu Focal 的 systemd `245.4-4ubuntu3.24`，armhf 与 arm64 两种隔离
 原启动归档确认 USB 路径依赖 U-Boot 控制台，WanOS 冷启动及异常重启
 仍缺独立远程恢复入口。
 [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)
+
+## 12-11 共享压缩 OUTPUT 暂存
+
+OneCloud S805 / Linux 5.15.79-meson，正式包 v0.6.39。外部与 additive
+构建的候选 decoder 字节一致，SHA-256 为
+`303a96d1415ea87db2c50b2f22eb340d4f30d205466fd4ea188ab6195eeb7c25`。
+临时共享模式使用直接 V4L2 客户端，压缩 OUTPUT 协商两张 2 MiB MMAP。
+GE2D 缩至 160×96，导出的 CAPTURE 经 DMA-BUF 交给原编码器。
+
+| HEVC 源切换 | 候选帧数 | 候选最低 Y/U/V PSNR dB | CMA trace 峰值 MiB（在役／候选） |
+| --- | ---: | --- | --- |
+| 裁剪原点变化，提前 START 复用 CAPTURE | 24/24 | 31.46/38.22/37.56 | 17.848 / 11.355 |
+| 编码尺寸变化，重配并持有旧 CAPTURE 导出 | 24/24 | 31.46/38.25/37.79 | 17.941 / 11.441 |
+
+在役与候选的原始 CAPTURE 散列、逐帧 PTS 完全一致。两版各轮 GE2D 直通和
+编码直读均为 24 帧，复制计数无增量。两轮候选均去掉原有的两个 2 MiB
+压缩 OUTPUT 分配，各出现一笔 8 KiB 的解析器工作线程暂存分配。峰值变化
+同时包含已进入 main 的 HEVC MPRED 减量。各会话的 CMA 分配全部释放，
+DMA-BUF 和帧池归零。独立热恢复后核对在役 build ID、启动标识、系统文件页、
+ext4 和业务。直接客户端短测通过，GStreamer 持续链路仍待验收。
+[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) ·
+[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
+
+## 12-11 OpenList 编码空档跟踪
+
+在役 v0.6.39 临时设置 encoder `input_contiguous=1`，使用同一 OpenList 镜像、
+原版 FFmpeg 8.1.3、固定 1080p H.264/AAC 输入和原参数，限定两秒输出。
+HLS 独立软解 60/60 幅，最低 Y/U/V PSNR 为 35.73/43.01/36.96 dB，
+音画起止偏差为 21.3/5.3 ms。解出的音频与先前通过验收的样片逐字节一致。
+
+将 OUTPUT QBUF、编码帧 IRQ 和 CAPTURE DQBUF 按序及 PTS 配对，60 幅只使用
+OUTPUT 索引 0。59 个帧间窗口中，下一幅均在上幅编码 IRQ 前由解码器交给
+FFmpeg，但下一次编码入队均在 IRQ 后。该空档累计 1.170 秒、中位 13.149 ms，
+从归还编码 OUTPUT 到下次 QBUF 的区间中位为 7.855 ms。首次解码 CAPTURE
+出队到首次编码入队间隔 3.819 秒。该区间包含用户态传输和调度等待。
+
+跟踪缓冲覆盖 887 条事件。完整配对的设备队列和 IRQ 支持上述帧间结果；
+调度事件仍不足以分解线程等待。原版编码入口提交输入后从 CAPTURE 取包，
+见 [FFmpeg n8.1.3](https://github.com/FFmpeg/FFmpeg/blob/n8.1.3/libavcodec/v4l2_m2m_enc.c#L287)。
+采样后的模块、启动标识、系统文件页和业务通过核对。完整 60 秒 1.3× 验收
+继续由 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) 跟踪。

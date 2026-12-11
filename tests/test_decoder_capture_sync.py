@@ -58,7 +58,7 @@ static void dma_sync_sgtable_for_cpu(void *dev,struct sg_table *table,unsigned d
 }
 ''' + sync + r'''
 static const struct vb2_mem_ops vb2_dma_contig_memops={vb2_dc_prepare,vb2_dc_finish};
-static const struct vb2_mem_ops vb2_vmalloc_memops={0},amvdec_capture_memops={vb2_dc_prepare,vb2_dc_finish};
+static const struct vb2_mem_ops vb2_vmalloc_memops={0},amvdec_vmalloc_memops={vb2_dc_prepare,vb2_dc_finish};
 struct vb2_queue {unsigned type,io_modes,timestamp_flags,buf_struct_size,min_buffers_needed,dma_dir;
  bool bidirectional;const void *ops;const struct vb2_mem_ops *mem_ops;void *drv_priv,*dev,*lock;};
 struct vb2_buffer {struct vb2_queue *vb2_queue;u32 num_planes,memory;
@@ -131,7 +131,7 @@ int main(void){
  struct meson8b_ge2d_api api={convert};struct amvdec_core core={.platform=&platform,.ge2d_api=&api,.ge2d_dev=&api};
  struct amvdec_session session={.core=&core,.fmt_out=&format};
  struct vb2_queue src={0},dst={0};assert(!m2m_queue_init(&session,&src,&dst));
- assert(dst.dma_dir==DMA_BIDIRECTIONAL&&dst.mem_ops==&amvdec_capture_memops);
+ assert(dst.dma_dir==DMA_BIDIRECTIONAL&&dst.mem_ops==&amvdec_vmalloc_memops);
  unsigned char cpu[2][1024],device[2][1024];
  struct sg_table tables[2]={{cpu[0],device[0],1024},{cpu[1],device[1],512}};
  struct vb2_dc_buf mem[2]={{.dev=&tables[0],.dma_sgt=&tables[0],.dma_dir=dst.dma_dir},

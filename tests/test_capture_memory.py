@@ -66,7 +66,7 @@ static const struct vb2_mem_ops vb2_dma_contig_memops={.attach_dmabuf=fake_attac
  .vaddr=fake_vaddr,.cookie=fake_cookie,.num_users=fake_users};
 ''' + body + r'''
 int main(void){
- const struct vb2_mem_ops *ops=&amvdec_capture_memops;
+ const struct vb2_mem_ops *ops=&amvdec_vmalloc_memops;
  struct vb2_buffer vb={0};struct device dev={0};struct vm_area_struct vma={0};
  void *mmap=ops->alloc(&vb,&dev,3145728);assert(!IS_ERR(mmap)&&wrappers==1&&allocs==1&&!attaches);
  assert(ops->vaddr(&vb,mmap)==&mmap_backing&&!ops->cookie(&vb,mmap));

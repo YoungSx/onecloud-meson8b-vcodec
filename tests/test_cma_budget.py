@@ -51,6 +51,17 @@ class CmaBudgetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'downscaling'):
             CMA.budget('hevc', (1920, 1080), (320, 180), dpb_slots=6)
 
+    def test_shared_mmap_output_charges_one_padded_fetch(self):
+        source, capture = (1920, 1080), (1280, 720)
+        opts = {'dpb_slots': 8, 'decoder_input_kib': 2048}
+        direct = CMA.budget('hevc', source, capture, **opts)
+        staged = CMA.budget('hevc', source, capture, staged_output_bytes=21600, **opts)
+        self.assertEqual(direct['allocations_bytes']['decoder_output'], 4 * CMA.MIB)
+        self.assertEqual(staged['allocations_bytes']['decoder_output'], 24 * CMA.KIB)
+        self.assertEqual(direct['total_bytes'] - staged['total_bytes'], 4 * CMA.MIB - 24 * CMA.KIB)
+        with self.assertRaisesRegex(ValueError, 'staged OUTPUT'):
+            CMA.budget('hevc', source, capture, staged_output_bytes=0, **opts)
+
     def test_workspace_and_reference_sizes_match_current_driver(self):
         venc = (ROOT / 'venc/venc.c').read_text()
         header = (ROOT / 'venc/venc.h').read_text()

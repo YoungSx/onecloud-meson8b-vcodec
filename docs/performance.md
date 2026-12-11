@@ -151,6 +151,11 @@ MFDIN 直接读取应用写入的缓冲，驱动只清零行尾和底部填充�
 GE2D 直接写入 CAPTURE，编码器归还导入输入后缓冲才能复用。1080p 的
 五个共享缓冲约占 15 MiB，帧池、VIFIFO、workspace 和编码参考另计 CMA。
 
+启用连续 GE2D CAPTURE 时，压缩 OUTPUT 的 MMAP 缓冲使用普通内存。
+解析器在 FIFO 准入后将访问单元连同搜索填充复制到一块按需扩容的 DMA 暂存区。
+CAPTURE 重配可沿用该区，OUTPUT 停流在硬件停止后释放它。压缩 MMAP 导出可为
+非连续 DMA-BUF，压缩 DMA-BUF 导入继续要求连续映射并走直读。
+
 标准 FFmpeg 的 `h264_v4l2m2m` 硬解到硬编码使用 MMAP。7.0.2 的 120 帧
 1080p 样片在 `-num_capture_buffers` 取 12/16/20/24 时分别交付
 18/33/120/120 帧，5 缓冲时 FFmpeg 报
@@ -175,6 +180,9 @@ HEVC 每槽另计 256 KiB 的 MPRED 运动向量。源切换后的在役会话�
 编码从连续 CAPTURE 导入时共用分配。独立连续 MMAP 输入用
 `--encoder-mmap-buffers` 计入，可能触发的复制区用 `--encoder-staging` 计入。
 重配时每组仍被导出或导入方持有的完整旧缓冲可用 `--retained-capture` 计费。
+共享 MMAP OUTPUT 可用 `--staged-output-bytes` 计入最大的实际 DMA 读取跨度，
+包含最小包填充和 512 字节搜索区。高参考 600 帧样片的最大 Annex B 包为
+21,088 字节，模型将 21,600 字节读取跨度按页对齐计为 24 KiB。
 
 ```sh
 python3 scripts/cma-budget.py h264 1920x1080 --dpb-slots 7 --h264-mv-refs 5

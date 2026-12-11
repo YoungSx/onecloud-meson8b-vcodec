@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0+
-/* Cached MMAP pictures; imported DMA-BUFs retain contiguous DMA mappings. */
+/* Cached MMAP buffers with contiguous DMA-BUF imports. */
 #include <linux/slab.h>
 #include <media/videobuf2-dma-contig.h>
 #include <media/videobuf2-vmalloc.h>
@@ -129,7 +129,7 @@ static struct dma_buf *capture_get_dmabuf(struct vb2_buffer *vb, void *priv,
 	return mem->ops->get_dmabuf(vb, mem->priv, flags);
 }
 
-const struct vb2_mem_ops amvdec_capture_memops = {
+const struct vb2_mem_ops amvdec_vmalloc_memops = {
 	.alloc = capture_alloc,
 	.put = capture_put,
 	.attach_dmabuf = capture_attach,

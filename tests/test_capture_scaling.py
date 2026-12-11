@@ -103,6 +103,7 @@ static void vdec_poweroff(struct amvdec_session *s){(void)s;}
 static void vdec_free_canvas(struct amvdec_session *s){(void)s;}
 static void amvdec_pool_free(struct amvdec_session *s){(void)s;}
 static void amvdec_pool_capture_stop(struct amvdec_session *s){(void)s;}
+static void esparser_free_staging(struct amvdec_session *s){(void)s;}
 static void dma_free_coherent(void *d,u32 sz,void *v,dma_addr_t p){(void)d;(void)sz;(void)v;(void)p;}
 static void vdec_reset_timestamps(struct amvdec_session *s){(void)s;}
 static void vdec_reset_bufs_recycle(struct amvdec_session *s){(void)s;}
@@ -375,6 +376,7 @@ static void vdec_poweroff(struct amvdec_session *s){(void)s;}
 static void vdec_free_canvas(struct amvdec_session *s){(void)s;}
 static void amvdec_pool_free(struct amvdec_session *s){(void)s;}
 static void amvdec_pool_capture_stop(struct amvdec_session *s){(void)s;}
+static void esparser_free_staging(struct amvdec_session *s){(void)s;}
 static void dma_free_coherent(void *d,u32 sz,void *v,dma_addr_t p){(void)d;(void)sz;(void)v;(void)p;}
 static void vdec_reset_timestamps(struct amvdec_session *s){(void)s;}
 static void vdec_reset_bufs_recycle(struct amvdec_session *s){(void)s;}

@@ -47,14 +47,9 @@ int main(void){struct format f={.flags=V4L2_FMT_FLAG_DYN_RESOLUTION};struct amvd
     def test_prepared_input_failures_abort_without_kicking(self):
         source = (ROOT / "vdec/esparser.c").read_text()
         queue_start = source.index("static int\nesparser_queue(")
-        if 'static int esparser_input_space(' in source:
-            queue_start = source.index('static int esparser_input_space(')
-        body = source[queue_start:
-                      source.index("/* Feed every m2m OUTPUT buffer")]
-        prepare_body = ""
-        if "static int esparser_prepare_input(" in source:
-            prepare_body = source[source.index("static int esparser_prepare_input("):
-                                  queue_start]
+        prepare_body = source[source.index("static int esparser_prepare_input("):
+                              source.index("void esparser_free_staging(")]
+        body = source[queue_start:source.index("/* Feed every m2m OUTPUT buffer")]
         code = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -109,7 +104,9 @@ static unsigned long vb2_plane_size(struct vb2_buffer *b,int p){(void)b;(void)p;
 static void *vb2_plane_vaddr(struct vb2_buffer *b,int p){(void)b;(void)p;return 0;}
 static void vb2_set_plane_payload(struct vb2_buffer *b,int p,u32 n){(void)p;b->size=n;}
 #include "vdec-input.h"
-static dma_addr_t vb2_dma_contig_plane_dma_addr(struct vb2_buffer *b,int p){(void)b;(void)p;return 0x1000;}
+static int esparser_input_dma(struct amvdec_session *s,struct vb2_buffer *b,u32 size,dma_addr_t *p){
+ (void)s;assert(!cpu_access&&size==48);*p=0x1000+b->planes[0].data_offset;return 0;
+}
 static u32 v4l2_m2m_num_dst_bufs_ready(void *p){(void)p;return 16;}
 static u32 free_space=2*SZ_1M;
 static u32 esparser_vififo_get_free_space(struct amvdec_session *s){(void)s;return free_space;}

@@ -25,7 +25,7 @@ class DecoderGe2dQueueTests(unittest.TestCase):
 #define DMA_TO_DEVICE 1
 #define DMA_FROM_DEVICE 2
 #define DMA_BIDIRECTIONAL 3
-struct memops {int unused;};static const struct memops vb2_dma_contig_memops={0},vb2_vmalloc_memops={0},amvdec_capture_memops={0};
+struct memops {int unused;};static const struct memops vb2_dma_contig_memops={0},vb2_vmalloc_memops={0},amvdec_vmalloc_memops={0};
 static const int vdec_vb2_ops;
 struct amvdec_vb2_buffer {int unused;};
 struct platform {int revision;};
@@ -48,9 +48,11 @@ int main(void){struct platform p={1};struct core c={.platform=&p};struct amvdec_
  assert(dst.mem_ops==&vb2_vmalloc_memops&&dst.io_modes==VB2_MMAP);
  assert(!dst.bidirectional&&dst.dma_dir==DMA_FROM_DEVICE&&src.dma_dir==DMA_TO_DEVICE);
  c.ge2d_dev=&c;assert(!m2m_queue_init(&s,&src,&dst));
- assert(dst.mem_ops==&amvdec_capture_memops&&dst.io_modes==(VB2_MMAP|VB2_DMABUF));
+ assert(src.mem_ops==&vb2_dma_contig_memops);
+ assert(dst.mem_ops==&amvdec_vmalloc_memops&&dst.io_modes==(VB2_MMAP|VB2_DMABUF));
  assert(dst.bidirectional&&dst.dma_dir==DMA_BIDIRECTIONAL);
  capture_contiguous=true;assert(!m2m_queue_init(&s,&src,&dst));
+ assert(src.mem_ops==&amvdec_vmalloc_memops&&src.io_modes==(VB2_MMAP|VB2_DMABUF));
  assert(dst.mem_ops==&vb2_dma_contig_memops&&dst.io_modes==(VB2_MMAP|VB2_DMABUF));
  assert(dst.bidirectional&&dst.dma_dir==DMA_BIDIRECTIONAL);
  /* An unrelated platform continues using its original DMA allocator. */

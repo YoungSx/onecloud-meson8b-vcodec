@@ -249,7 +249,7 @@ struct device {int unused;};
 struct file {void *private_data;};
 struct v4l2_decoder_cmd {unsigned int cmd;};
 struct v4l2_buffer {unsigned int type,flags;};
-struct vb2_queue {bool last_buffer_dequeued;};
+struct vb2_queue {bool last_buffer_dequeued,error;};
 struct amvdec_session;
 struct amvdec_codec_ops {
     bool firmware_eos;
@@ -266,12 +266,12 @@ struct amvdec_session {
 };
 static struct amvdec_session session;
 static struct format *format_after_lock;
-static struct vb2_queue dst_vq;
+static struct vb2_queue src_vq,dst_vq;
 static bool capture_fits=true;
 static int source_resumes,dq_result;
 static int aborted,waited,result,queued,blocked,custom_calls,resumed,cleared_last,restarted;
 static pthread_barrier_t submitting;
-static bool last_input_submitted=true;static int race;
+static bool last_input_submitted=true,fail_feed;static int race;
 static void mutex_lock(pthread_mutex_t *p){assert(!pthread_mutex_lock(p));if(format_after_lock){session.fmt_out=format_after_lock;format_after_lock=0;}}
 static void mutex_unlock(pthread_mutex_t *p){assert(!pthread_mutex_unlock(p));}
 static void *submit_last_input(void *p){struct amvdec_session *s=p;mutex_lock(&s->lock);last_input_submitted=false;pthread_barrier_wait(&submitting);usleep(20000);last_input_submitted=true;mutex_unlock(&s->lock);return 0;}
@@ -280,6 +280,7 @@ static int v4l2_m2m_ioctl_try_decoder_cmd(struct file *f,void *h,struct v4l2_dec
 static void v4l2_m2m_clear_state(void *c) {(void)c;}
 static bool v4l2_m2m_has_stopped(void *c) {(void)c;return session.should_stop || session.stop_requested;}
 static void vdec_restart_legacy_decoder(struct amvdec_session *s) {assert(pthread_mutex_trylock(&s->lock)==EBUSY);restarted++;}
+static struct vb2_queue *v4l2_m2m_get_src_vq(void *c) {(void)c;return &src_vq;}
 static struct vb2_queue *v4l2_m2m_get_dst_vq(void *c) {(void)c;return &dst_vq;}
 static void vb2_clear_last_buffer_dequeued(void *q) {assert(q==&dst_vq);dst_vq.last_buffer_dequeued=false;cleared_last++;}
 static bool vdec_capture_queue_fits(struct amvdec_session *s,struct vb2_queue *q){
@@ -300,7 +301,20 @@ static int v4l2_m2m_ioctl_dqbuf(struct file *f,void *fh,struct v4l2_buffer *b){
 }
 static void v4l2_m2m_mark_stopped(void *c) {(void)c;}
 static int v4l2_m2m_num_src_bufs_ready(void *c) {(void)c;return queued;}
-static void esparser_queue_all(struct amvdec_session *s) {assert(!s->should_stop);assert(!s->stop_requested);if(!blocked)queued=0;if(race>=2){mutex_lock(&s->lock);s->priv=0;s->streamon_out=s->streamon_cap=0;if(race==3){s->session_generation++;s->streamon_out=s->streamon_cap=1;s->priv=(void*)2;}mutex_unlock(&s->lock);}}
+static void esparser_queue_all(struct amvdec_session *s) {
+ assert(!s->should_stop&&!s->stop_requested);
+ if(!blocked)queued=0;
+ if(fail_feed){
+  mutex_lock(&s->lock);
+  src_vq.error=dst_vq.error=true;s->should_stop=1;
+  mutex_unlock(&s->lock);
+ }
+ if(race>=2){
+  mutex_lock(&s->lock);s->priv=0;s->streamon_out=s->streamon_cap=0;
+  if(race==3){s->session_generation++;s->streamon_out=s->streamon_cap=1;s->priv=(void*)2;}
+  mutex_unlock(&s->lock);
+ }
+}
 static void msleep(int ms) {(void)ms;}
 static int vdec_wait_inactive(struct amvdec_session *s) {(void)s;waited++;if(race==1){pthread_barrier_wait(&submitting);pthread_barrier_wait(&submitting);}return 0;}
 static void amvdec_abort(struct amvdec_session *s) {(void)s;aborted++;}
@@ -397,6 +411,18 @@ int main(void) {
     assert(!vdec_decoder_cmd(&f,0,&cmd)&&source_resumes==3);
     assert(!session.resume_requested&&!session.resume_without_last);
     assert(session.status==STATUS_RUNNING&&!dst_vq.last_buffer_dequeued);
+    /* A failed parser fetch must be followed by STREAMOFF, never START or EOS. */
+    int prior_resumed=resumed;
+    prior_waited=waited;
+    src_vq.error=true;session.should_stop=1;
+    assert(vdec_decoder_cmd(&f,0,&cmd)==-EIO&&resumed==prior_resumed);
+    cmd.cmd=V4L2_DEC_CMD_STOP;
+    assert(vdec_decoder_cmd(&f,0,&cmd)==-EIO&&waited==prior_waited);
+    src_vq.error=false;dst_vq.error=true;
+    assert(vdec_decoder_cmd(&f,0,&cmd)==-EIO&&waited==prior_waited);
+    dst_vq.error=false;session.should_stop=0;queued=1;fail_feed=true;
+    assert(vdec_decoder_cmd(&f,0,&cmd)==-EIO&&waited==prior_waited);
+    assert(!queued&&src_vq.error&&dst_vq.error&&!session.stop_requested);
     assert(!pthread_mutex_destroy(&session.lock));assert(!pthread_barrier_destroy(&submitting));
     return 0;
 }

@@ -701,7 +701,8 @@ static void vdec_stop_streaming_locked(struct vb2_queue *q)
 	if (sess->status == STATUS_RUNNING ||
 	    sess->status == STATUS_INIT ||
 	    (sess->status == STATUS_NEEDS_RESUME &&
-	     (!sess->streamon_out || !sess->streamon_cap))) {
+	     (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ||
+	      !sess->streamon_out || !sess->streamon_cap))) {
 		disable_irq(core->vdec_irq);
 		/* Drain work can queue delivery; stop its producers before consumers. */
 		if (sess->priv && codec_ops->quiesce)
@@ -712,6 +713,7 @@ static void vdec_stop_streaming_locked(struct vb2_queue *q)
 			kthread_stop(sess->recycle_thread);
 
 		vdec_poweroff(sess);
+		esparser_free_staging(sess);
 		WRITE_ONCE(core->cur_sess, NULL);
 		enable_irq(core->vdec_irq);
 		vdec_free_canvas(sess);
@@ -1256,8 +1258,11 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 {
 	struct amvdec_session *sess =
 		container_of(file->private_data, struct amvdec_session, fh);
+	struct vb2_queue *src_vq = v4l2_m2m_get_src_vq(sess->m2m_ctx);
+	struct vb2_queue *dst_vq = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
 	struct amvdec_codec_ops *codec_ops;
 	struct device *dev = sess->core->dev;
+	bool drain;
 	u32 generation;
 	int ret;
 
@@ -1268,10 +1273,13 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 	mutex_lock(&sess->lock);
 	if (!(sess->streamon_out & sess->streamon_cap))
 		goto unlock;
+	if (src_vq->error || dst_vq->error) {
+		ret = -EIO;
+		goto unlock;
+	}
 	codec_ops = sess->fmt_out->codec_ops;
 
 	if (cmd->cmd == V4L2_DEC_CMD_START) {
-		struct vb2_queue *dst_vq = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
 		bool stopped = v4l2_m2m_has_stopped(sess->m2m_ctx) ||
 			       READ_ONCE(sess->stop_requested) ||
 			       sess->should_stop;
@@ -1304,27 +1312,21 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 		goto unlock;
 	}
 	generation = sess->session_generation;
+	drain = codec_ops->eos_sequence || codec_ops->drain;
 	/* Feeding takes this same queue lock; recheck lifetime after feeding. */
 	mutex_unlock(&sess->lock);
 
 	dev_dbg(dev, "Received V4L2_DEC_CMD_STOP\n");
 	/* A terminator must follow every OUTPUT buffer, for every codec. */
-	if (codec_ops->eos_sequence || codec_ops->drain) {
+	if (drain) {
 		unsigned int tries = 1000;
 
 		while (v4l2_m2m_num_src_bufs_ready(sess->m2m_ctx) && tries--) {
 			esparser_queue_all(sess);
+			if (READ_ONCE(sess->should_stop))
+				break;
 			if (v4l2_m2m_num_src_bufs_ready(sess->m2m_ctx))
 				msleep(10);
-		}
-		if (v4l2_m2m_num_src_bufs_ready(sess->m2m_ctx)) {
-			mutex_lock(&sess->lock);
-			if ((sess->streamon_out & sess->streamon_cap) &&
-			    generation == sess->session_generation) {
-				amvdec_abort(sess);
-				ret = -ETIMEDOUT;
-			}
-			goto unlock;
 		}
 	}
 	/* A worker can already have removed the final OUTPUT buffer for submission. */
@@ -1332,6 +1334,15 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 	if (!(sess->streamon_out & sess->streamon_cap) ||
 	    generation != sess->session_generation)
 		goto unlock;
+	if (src_vq->error || dst_vq->error) {
+		ret = -EIO;
+		goto unlock;
+	}
+	if (drain && v4l2_m2m_num_src_bufs_ready(sess->m2m_ctx)) {
+		amvdec_abort(sess);
+		ret = -ETIMEDOUT;
+		goto unlock;
+	}
 	WRITE_ONCE(sess->stop_requested, true);
 
 	if (!codec_ops->firmware_eos) {
@@ -1608,7 +1619,8 @@ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 	src_vq->io_modes = VB2_MMAP | VB2_DMABUF;
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	src_vq->ops = &vdec_vb2_ops;
-	src_vq->mem_ops = &vb2_dma_contig_memops;
+	src_vq->mem_ops = capture_contiguous && sess->core->ge2d_dev ?
+		&amvdec_vmalloc_memops : &vb2_dma_contig_memops;
 	src_vq->drv_priv = sess;
 	src_vq->buf_struct_size = sizeof(struct amvdec_vb2_buffer);
 	src_vq->min_buffers_needed = 1;
@@ -1630,7 +1642,7 @@ static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 			dst_vq->mem_ops = &vb2_vmalloc_memops;
 			dst_vq->io_modes = VB2_MMAP;
 		} else if (!capture_contiguous) {
-			dst_vq->mem_ops = &amvdec_capture_memops;
+			dst_vq->mem_ops = &amvdec_vmalloc_memops;
 		}
 	}
 	dst_vq->drv_priv = sess;

@@ -15,9 +15,10 @@
 #include <linux/reset.h>
 #include <linux/interrupt.h>
 #include <linux/dma-buf.h>
+#include <linux/dma-mapping.h>
 #include <linux/dma-resv.h>
 #include <linux/jiffies.h>
-#include <media/videobuf2-dma-contig.h>
+#include <linux/overflow.h>
 #include <media/v4l2-mem2mem.h>
 
 #include "dos_regs.h"
@@ -371,6 +372,60 @@ static int esparser_input_space(struct amvdec_session *sess, u64 required)
 	return esparser_vififo_get_free_space(sess) < required ? -EAGAIN : 0;
 }
 
+void esparser_free_staging(struct amvdec_session *sess)
+{
+	if (!sess->input_staging_vaddr)
+		return;
+
+	dma_free_coherent(sess->core->dev, sess->input_staging_size,
+			  sess->input_staging_vaddr, sess->input_staging_paddr);
+	sess->input_staging_vaddr = NULL;
+	sess->input_staging_paddr = 0;
+	sess->input_staging_size = 0;
+}
+
+static int esparser_input_dma(struct amvdec_session *sess, struct vb2_buffer *vb,
+			      u32 size, dma_addr_t *addr)
+{
+	const u8 *data;
+	size_t span;
+
+	if (vb->memory != VB2_MEMORY_MMAP ||
+	    vb->vb2_queue->mem_ops != &amvdec_vmalloc_memops) {
+		const dma_addr_t *cookie = vb2_plane_cookie(vb, 0);
+
+		if (!cookie)
+			return -EINVAL;
+		*addr = *cookie + vb->planes[0].data_offset;
+		return 0;
+	}
+
+	data = amvdec_input_data(vb);
+	if (!data || check_add_overflow((size_t)size, (size_t)SEARCH_PATTERN_LEN, &span) ||
+	    span > amvdec_input_capacity(vb) || span > SIZE_MAX - (PAGE_SIZE - 1))
+		return -EINVAL;
+
+	if (span > sess->input_staging_size) {
+		size_t capacity = PAGE_ALIGN(span);
+		dma_addr_t paddr;
+		void *vaddr;
+
+		/* Input submission is serialized and waits for a successful search. */
+		esparser_free_staging(sess);
+		vaddr = dma_alloc_coherent(sess->core->dev, capacity, &paddr, GFP_KERNEL);
+		if (!vaddr)
+			return -ENOMEM;
+
+		sess->input_staging_vaddr = vaddr;
+		sess->input_staging_paddr = paddr;
+		sess->input_staging_size = capacity;
+	}
+
+	memcpy(sess->input_staging_vaddr, data, span);
+	*addr = sess->input_staging_paddr;
+	return 0;
+}
+
 static int
 esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 {
@@ -379,7 +434,7 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 	struct amvdec_core *core = sess->core;
 	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
 	u32 payload_size = amvdec_input_size(vb);
-	dma_addr_t phy = vb2_dma_contig_plane_dma_addr(vb, 0) + vb->planes[0].data_offset;
+	dma_addr_t phy;
 	u32 num_dst_bufs = 0;
 	u32 offset;
 	int pad_size;
@@ -445,8 +500,9 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 		return 0;
 	}
 
-	ret = codec_ops->owns_timestamps ? 0 :
-		amvdec_add_ts(sess, vbuf, offset);
+	ret = esparser_input_dma(sess, vb, payload_size + pad_size, &phy);
+	if (!ret && !codec_ops->owns_timestamps)
+		ret = amvdec_add_ts(sess, vbuf, offset);
 	if (ret) {
 		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
 		amvdec_abort(sess);

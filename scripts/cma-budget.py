@@ -26,7 +26,8 @@ def check_size(size):
 
 def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
            capture_buffers=5, decoder_input_buffers=2, decoder_input_kib=1024,
-           encoder_mmap_buffers=0, encoder_staging=False, retained=(), cma_mib=64):
+           encoder_mmap_buffers=0, encoder_staging=False, retained=(), cma_mib=64,
+           staged_output_bytes=None):
     coded = source if coded is None else coded
     for size in (source, capture, coded):
         check_size(size)
@@ -38,6 +39,8 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
         raise ValueError('expected 1–32 CAPTURE and 1–4 decoder OUTPUT buffers')
     if decoder_input_kib <= 0 or not 0 <= encoder_mmap_buffers <= 32 or cma_mib <= 0:
         raise ValueError('invalid input allocation or CMA capacity')
+    if staged_output_bytes is not None and staged_output_bytes <= 0:
+        raise ValueError('staged OUTPUT fetch size must be positive')
 
     # The H.264 pool uses visible geometry; the HEVC pool uses coded references.
     if decoder == 'h264' and 1 <= h264_mv_refs <= dpb_slots <= 24:
@@ -67,7 +70,8 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
         retained_bytes += count * surface_bytes(size)
 
     allocations = {
-        'decoder_output': decoder_input_buffers * align(decoder_input_kib * KIB, PAGE),
+        'decoder_output': (align(staged_output_bytes, PAGE) if staged_output_bytes is not None
+                           else decoder_input_buffers * align(decoder_input_kib * KIB, PAGE)),
         'decoder_vififo': 4 * MIB,
         'decoder_workspace': decoder_workspace,
         'decoder_motion_vectors': decoder_motion,
@@ -115,6 +119,8 @@ def main():
     parser.add_argument('--capture-buffers', type=int, default=5)
     parser.add_argument('--decoder-input-buffers', type=int, default=2)
     parser.add_argument('--decoder-input-kib', type=int, default=1024, help='compressed sizeimage in KiB')
+    parser.add_argument('--staged-output-bytes', type=int,
+                        help='largest shared MMAP OUTPUT fetch span, including padding and search bytes')
     parser.add_argument('--encoder-mmap-buffers', type=int, default=0, help='separate contiguous raw inputs; 0 for DMA-BUF sharing')
     parser.add_argument('--encoder-staging', action='store_true', help='include the lazily allocated input copy buffer')
     parser.add_argument('--retained-capture', dest='retained', type=retained_capture, action='append',

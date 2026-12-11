@@ -105,7 +105,7 @@ void amvdec_recycle(struct amvdec_session *sess, u32 fw_idx);
  */
 bool amvdec_has_pool(const struct amvdec_session *sess);
 int amvdec_capture_wait(struct vb2_buffer *vb);
-extern const struct vb2_mem_ops amvdec_capture_memops;
+extern const struct vb2_mem_ops amvdec_vmalloc_memops;
 void amvdec_pool_init(struct amvdec_session *sess);
 int amvdec_pool_prepare(struct amvdec_session *sess, u32 count);
 void amvdec_pool_give_all(struct amvdec_session *sess);
