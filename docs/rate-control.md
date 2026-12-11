@@ -14,15 +14,24 @@ fixed I/P QPs.
 控件先保存为待应用配置，取下一帧时在控件锁内生效；当前帧始终按选帧时
 的配置记账。改码率保留 I/P 复杂度、清空误差桶；改帧周期或 STREAMOFF/ON
 新会话清空历史。取帧时消费 force-key 请求，因此 IDR 编码中收到的另一次
-请求留给下一帧。GOP1 和密集强制 IDR 使用 I 模型与每帧预算。
+请求留给下一帧。GOP1 和密集强制 IDR 使用 I 模型与每帧预算。配置了周期的
+混合 GOP 中，IDR 的预测上限取突发预算与按漏桶调整后的整组媒体预算的较小值。
+IDR 实际超出逐幅预算的码量摊入同组 P 帧，P 帧目标最低为标称逐幅预算的
+八分之一（至少 1 bit）。改目标码率、GOP 长度或开启新会话时清除这笔分摊。
+有界 QP 仍可能无法满足低目标。
 
 Pending controls apply when a picture is selected; that picture is accounted
 against the same configuration. Retargeting preserves complexity, clears
 the error bucket and computes the next QP with the existing step limits.
 A period change or new STREAMOFF/ON session resets history.
 Force-key requests are consumed at selection, so a request arriving during an
-IDR remains pending. All-IDR and dense forced-IDR runs use the I-picture model
-and a per-picture budget.
+IDR remains pending. All-IDR and dense forced-IDR runs use the I-picture
+model and a per-picture budget. A periodic mixed GOP caps its IDR estimate
+at the smaller of the burst allowance and the bucket-adjusted GOP budget.
+An IDR's actual cost above the per-picture budget is spread across the GOP's
+P pictures, whose budget stays at or above one eighth of the nominal
+per-picture budget (at least one bit). A new rate, GOP length or session clears
+that debit. The available QP range can still leave some targets unreachable.
 
 普通 P 帧保留经硅片验证的 QP32 上限（受用户 QP 范围限制）。溢出恢复使用
 独立 QP 下限，每次提高 6，成功帧不撤销该下限。每个硬件会话累计第三次

@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+## v0.6.38 — 2026-12-11
+
+- Budget periodic H.264 IDRs against the GOP's media time and account for their
+  actual cost when selecting P-picture QP. The mixed-GOP improvement retains
+  the tested P-picture ceiling and VBR interface.
 - Report HEVC coded-geometry and crop-origin changes even when visible
   dimensions stay the same. Allow CAPTURE reuse with early or late decoder
   START, resuming only after the previous source's LAST buffer is dequeued.

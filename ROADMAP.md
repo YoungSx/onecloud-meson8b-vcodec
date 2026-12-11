@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | 可靠性与恢复 | 资源释放和恢复入口已有故障回归；整机失联、根文件系统错误、红灯启动阶段及冷启动仍需现场证据。 | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4)、[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)、[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
 | 共享链与性能 | GE2D 格式、矩阵、翻转混合、预留 fence 和超时后重载已通过有界实机验收。持续 CMA 余量、标准应用完整音画链和 1.3× 吞吐仍待验收。 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)、[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)、[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) |
-| 现有格式与码控 | 早期 WMV3 已通过原生长流和短片像素验收，#17 已关闭。低码率八组 480 幅测量仍有目标饱和和 noise 质量失败；严格 CBR 尚未实现，保持 P 帧 QP32 上限。 | [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
+| 现有格式与码控 | 早期 WMV3 已通过原生长流和短片像素验收，#17 已关闭。短 GOP 预算候选将 320×240 静态片的 500 kbps 目标输出从 1617 降至 510 kbps。300 kbps 同片和复杂运动仍可超目标，噪声仍有质量失败；严格 CBR 继续评估。 | [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) |
 | RealVideo | 全 slice RPR、混合端序偏移、截断及图内尺寸一致性已有回归；S805 FIFO/LMEM 与参考回收、官方 M2M 映射仍待接入。 | [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27) |
 | AVS、MVC 与 DivX | AVS AU、MVC 双视图软件参考与 DivX 原生路径已有依据；AVS/DIV3 标准接口、MVC 双视图 CAPTURE 契约及实际内容仍待完成。 | [#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18)、[#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28)、[#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) |
 | 原厂对照 | 固定 OEM 来源与基线工具已准备；同机同输入的内容/性能对照需要可独立恢复的 S805。 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33) |
