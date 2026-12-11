@@ -7,8 +7,11 @@ ConditionPathExists=/opt/meson8b-vcodec/current/KERNEL_RELEASE
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/python3 /opt/meson8b-vcodec/current/scripts/runtime-device.py load /opt/meson8b-vcodec/current
-ExecStop=/usr/bin/python3 /opt/meson8b-vcodec/current/scripts/runtime-device.py unload
+RuntimeDirectory=meson8b-vcodec
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /opt/meson8b-vcodec/current/scripts/runtime-device.py load-autoload /opt/meson8b-vcodec/current
+ExecStopPost=/usr/bin/python3 /opt/meson8b-vcodec/current/scripts/runtime-device.py unload-autoload
 TimeoutStartSec=30
 TimeoutStopSec=30
 

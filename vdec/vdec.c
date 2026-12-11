@@ -43,6 +43,10 @@ static unsigned int capture_buffers;
 module_param(capture_buffers, uint, 0444);
 MODULE_PARM_DESC(capture_buffers, "Fixed contiguous MMAP CAPTURE pool size (0 permits growth)");
 
+static char *autoload_cookie = "";
+module_param(autoload_cookie, charp, 0400);
+MODULE_PARM_DESC(autoload_cookie, "Systemd invocation that loaded this module");
+
 static void vdec_release_ge2d(void *data)
 {
 	struct amvdec_core *core = data;

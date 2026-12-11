@@ -8,10 +8,13 @@ check PACKAGE
 No boot writes, reboot, automatic service registration or forced module unload.
 """
 import argparse
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +22,8 @@ import tempfile
 
 MODULES = ['meson8b_runtime', 'meson_vdec', 'meson_venc']
 MODULE_FILES = ['meson8b-runtime.ko', 'meson-vdec.ko', 'meson-venc.ko']
+UNLOAD_ORDER = ('meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime')
+AUTOLOAD_UNIT = 'meson8b-vcodec.service'
 PROVIDERS = ['clkc', 'canvas', 'pmu', 'reset']
 FIRMWARE_ROOT = Path('/lib/firmware')
 OVERLAY_FILE = 'meson/vdec/meson8b-runtime.dtbo'
@@ -205,7 +210,7 @@ def restore_firmware(state, firmware_root=Path('/lib/firmware')):
 
 
 def unload():
-    for module in ('meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'):
+    for module in UNLOAD_ORDER:
         if module in loaded():
             subprocess.run(['rmmod', module], check=True)
 
@@ -226,7 +231,7 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
             properties.get('DropInPaths') != '' or properties.get('NeedDaemonReload') != 'no'):
         raise ValueError('autoload unit is overridden or stale; inspect before restoring')
     # Stop consumers before their GE2D/runtime suppliers. Never force a busy unload.
-    for module in ('meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'):
+    for module in UNLOAD_ORDER:
         if module in loaded():
             subprocess.run(['rmmod', module], check=True, timeout=45)
     subprocess.run(['systemctl', 'stop', unit.name], check=True, timeout=45)
@@ -257,7 +262,7 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
         raise ValueError('installed package changed during restore')
 
 
-def load_package(package, temporary_overlay=False, shared_capture=False):
+def checked_overlay(package, temporary_overlay, shared_capture):
     files = checked_package(package)
     check_target(package)
     overlay_file = SHARED_OVERLAY_FILE if shared_capture else OVERLAY_FILE
@@ -271,7 +276,12 @@ def load_package(package, temporary_overlay=False, shared_capture=False):
             deployed = FIRMWARE_ROOT / Path(name).relative_to('firmware')
             if not deployed.is_file() or sha(deployed) != digest:
                 raise ValueError('deployed firmware differs from checked package: ' + name)
-    if set(MODULES) & loaded():
+    return overlay_file
+
+
+def load_modules(package, overlay_file, temporary_overlay=False, shared_capture=False,
+                 *, cookie=None, sysfs=Path('/sys')):
+    if loaded() & set(MODULES if cookie is None else UNLOAD_ORDER):
         raise ValueError('codec modules already loaded')
     started = []
     overlay_directory = None
@@ -293,23 +303,111 @@ def load_package(package, temporary_overlay=False, shared_capture=False):
             arguments = overlay_arguments if module == 'meson8b_runtime' else []
             if shared_capture and module == 'meson_vdec':
                 arguments = ['capture_ge2d=1', 'capture_contiguous=1', 'capture_buffers=5']
+            if cookie is not None:
+                arguments = [*arguments, 'autoload_cookie=' + cookie]
             subprocess.run(['insmod', str(package / 'modules' / name), *arguments], check=True)
             started.append(module)
+            if cookie is not None and not module_has_cookie(sysfs, module, cookie):
+                raise ValueError('missing autoload cookie on module ' + module)
         # insmod may succeed even when a platform probe failed.
-        names = {p.read_text().strip() for p in Path('/sys/class/video4linux').glob('*/name')}
+        names = {p.read_text().strip() for p in (sysfs / 'class/video4linux').glob('*/name')}
         expected_names = {'meson-video-decoder', 'meson-video-encoder'}
         if shared_capture:
             expected_names.add('meson8b-ge2d')
         if not expected_names <= names:
             raise ValueError('both codec devices must probe successfully')
     except Exception:
-        for module in reversed(started):
-            if module in loaded():
-                subprocess.run(['rmmod', module], check=True)
+        # For autoload, systemd runs the cookie-checked cleanup even after SIGKILL.
+        if cookie is None:
+            for module in reversed(started):
+                if module in loaded():
+                    subprocess.run(['rmmod', module], check=True)
         raise
     finally:
         if overlay_directory is not None:
             overlay_directory.cleanup()
+
+
+def load_package(package, temporary_overlay=False, shared_capture=False):
+    overlay_file = checked_overlay(package, temporary_overlay, shared_capture)
+    load_modules(package, overlay_file, temporary_overlay, shared_capture)
+
+
+def check_autoload_invocation(cookie, state):
+    if not re.fullmatch('[0-9a-f]{32}', cookie):
+        raise ValueError('invalid systemd invocation ID')
+    effective = subprocess.run(['systemctl', 'show', AUTOLOAD_UNIT, '-p', 'InvocationID',
+                               '-p', 'ActiveState'], check=True, capture_output=True,
+                              text=True, timeout=45)
+    properties = dict(line.split('=', 1) for line in effective.stdout.splitlines() if '=' in line)
+    if properties.get('InvocationID') != cookie or properties.get('ActiveState') != state:
+        raise ValueError('autoload requires the current ' + state + ' systemd invocation')
+
+
+@contextmanager
+def autoload_cookie_file(directory):
+    with (directory / 'lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError('another autoload operation is running') from error
+        yield directory / 'cookie'
+
+
+def read_cookie(path):
+    try:
+        return path.read_text().strip()
+    except FileNotFoundError:
+        return ''
+
+
+def module_has_cookie(sysfs, module, cookie):
+    try:
+        path = sysfs / 'module' / module / 'parameters/autoload_cookie'
+        return path.read_text() == cookie + '\n'
+    except FileNotFoundError:
+        return False
+
+
+def unload_autoload_modules(cookie, sysfs):
+    modules = loaded() & set(UNLOAD_ORDER)
+    if modules and (not re.fullmatch('[0-9a-f]{32}', cookie) or
+                    not modules <= set(MODULES) or
+                    not all(module_has_cookie(sysfs, module, cookie) for module in modules)):
+        raise ValueError('loaded codecs include modules from another load')
+    for module in UNLOAD_ORDER:
+        if module in modules:
+            subprocess.run(['rmmod', module], check=True)
+
+
+def load_autoload(package, directory, cookie, sysfs=Path('/sys')):
+    with autoload_cookie_file(directory) as cookie_file:
+        check_autoload_invocation(cookie, 'activating')
+        previous = read_cookie(cookie_file)
+        if previous == cookie:
+            raise ValueError('autoload invocation already attempted loading')
+        overlay_file = checked_overlay(package, False, False)
+        for name in MODULE_FILES:
+            parameters = subprocess.run(
+                ['modinfo', '-F', 'parmtype', str(package / 'modules' / name)],
+                check=True, capture_output=True, text=True, timeout=45)
+            if 'autoload_cookie:charp' not in parameters.stdout.splitlines():
+                raise ValueError('module does not support autoload ownership: ' + name)
+        unload_autoload_modules(previous, sysfs)
+        # Record intent before insmod; the kernel exposes the cookie even if insmod is interrupted.
+        temporary = directory / 'cookie.tmp'
+        temporary.write_text(cookie + '\n')
+        temporary.replace(cookie_file)
+        load_modules(package, overlay_file, cookie=cookie, sysfs=sysfs)
+
+
+def unload_autoload(directory, cookie, sysfs=Path('/sys')):
+    with autoload_cookie_file(directory) as cookie_file:
+        if not cookie or read_cookie(cookie_file) != cookie:
+            return
+        check_autoload_invocation(cookie, 'deactivating')
+        unload_autoload_modules(cookie, sysfs)
+        cookie_file.unlink()
 
 
 def main():
@@ -329,10 +427,24 @@ def main():
     sub.add_parser('rollback').add_argument('state', type=Path)
     sub.add_parser('unload')
     sub.add_parser('restore-autoload')
+    sub.add_parser('load-autoload').add_argument('package', type=Path)
+    sub.add_parser('unload-autoload')
     args = parser.parse_args()
     if args.command == 'restore-autoload':
         restore_autoload()
         print('Installed codec service restored and default state verified.')
+        return
+    if args.command in ('load-autoload', 'unload-autoload'):
+        if os.geteuid():
+            raise ValueError('run as root')
+        directory = Path(os.environ.get('RUNTIME_DIRECTORY', ''))
+        if not directory.is_absolute():
+            raise ValueError('systemd runtime directory is required')
+        cookie = os.environ.get('INVOCATION_ID', '')
+        if args.command == 'load-autoload':
+            load_autoload(args.package.resolve(), directory, cookie)
+        else:
+            unload_autoload(directory, cookie)
         return
     if args.command == 'unload':
         if os.geteuid():

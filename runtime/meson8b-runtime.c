@@ -22,6 +22,10 @@ static char *overlay_file = OVERLAY_FILE;
 module_param(overlay_file, charp, 0444);
 MODULE_PARM_DESC(overlay_file, "Firmware name of the runtime device-tree overlay");
 
+static char *autoload_cookie = "";
+module_param(autoload_cookie, charp, 0400);
+MODULE_PARM_DESC(autoload_cookie, "Systemd invocation that loaded this module");
+
 void __iomem *meson8b_runtime_dos_base(void)
 {
 	return dos_base;

@@ -36,7 +36,7 @@
 +obj-m += meson8b-runtime.o
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/runtime/meson8b-runtime.c
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,152 @@
 +// SPDX-License-Identifier: GPL-2.0
 +#include <linux/firmware.h>
 +#include <linux/module.h>
@@ -60,6 +60,10 @@
 +static char *overlay_file = OVERLAY_FILE;
 +module_param(overlay_file, charp, 0444);
 +MODULE_PARM_DESC(overlay_file, "Firmware name of the runtime device-tree overlay");
++
++static char *autoload_cookie = "";
++module_param(autoload_cookie, charp, 0400);
++MODULE_PARM_DESC(autoload_cookie, "Systemd invocation that loaded this module");
 +
 +void __iomem *meson8b_runtime_dos_base(void)
 +{
@@ -16923,7 +16927,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,2051 @@
+@@ -0,0 +1,2055 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -16968,6 +16972,10 @@
 +static unsigned int capture_buffers;
 +module_param(capture_buffers, uint, 0444);
 +MODULE_PARM_DESC(capture_buffers, "Fixed contiguous MMAP CAPTURE pool size (0 permits growth)");
++
++static char *autoload_cookie = "";
++module_param(autoload_cookie, charp, 0400);
++MODULE_PARM_DESC(autoload_cookie, "Systemd invocation that loaded this module");
 +
 +static void vdec_release_ge2d(void *data)
 +{
@@ -25399,7 +25407,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,3106 @@
+@@ -0,0 +1,3110 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -25463,6 +25471,10 @@
 +bool venc_input_contiguous;
 +module_param_named(input_contiguous, venc_input_contiguous, bool, 0444);
 +MODULE_PARM_DESC(input_contiguous, "Allocate raw MMAP input in CMA for direct hardware reads");
++
++static char *autoload_cookie = "";
++module_param(autoload_cookie, charp, 0400);
++MODULE_PARM_DESC(autoload_cookie, "Systemd invocation that loaded this module");
 +
 +/*
 + * Chroma QP derived from luma QP (H.264 chroma QP table, clipped at 39

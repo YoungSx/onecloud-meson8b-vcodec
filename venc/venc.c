@@ -62,6 +62,10 @@ bool venc_input_contiguous;
 module_param_named(input_contiguous, venc_input_contiguous, bool, 0444);
 MODULE_PARM_DESC(input_contiguous, "Allocate raw MMAP input in CMA for direct hardware reads");
 
+static char *autoload_cookie = "";
+module_param(autoload_cookie, charp, 0400);
+MODULE_PARM_DESC(autoload_cookie, "Systemd invocation that loaded this module");
+
 /*
  * Chroma QP derived from luma QP (H.264 chroma QP table, clipped at 39
  * like the vendor driver).
