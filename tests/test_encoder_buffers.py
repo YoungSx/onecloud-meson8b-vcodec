@@ -36,7 +36,7 @@ class EncoderBufferTests(unittest.TestCase):
             cases.append(f'{{{width},{height},{row_bytes * ((height + 15) // 16)}}}')
         self.assertEqual(cases[-1], '{1920,1088,34816}')
         source = (ROOT / 'venc/venc.c').read_text()
-        body = source[source.index('static void venc_free_buffers('):
+        body = source[source.index('static int venc_alloc_buffer('):
                       source.index('/*\n * FIXED_SLICE_CFG')]
         header = (ROOT / 'venc/venc.h').read_text()
         start = header.index('enum venc_buffer_id {')
@@ -44,24 +44,34 @@ class EncoderBufferTests(unittest.TestCase):
         code = r'''
 #include <assert.h>
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-typedef uint32_t u32;typedef uintptr_t dma_addr_t;
+typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t dma_addr_t;
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
+#define IS_ALIGNED(n,a) (!((n)&((a)-1)))
 #define PAGE_ALIGN(n) ALIGN(n,4096)
 #define PAGE_SIZE 4096
+#define U32_MAX UINT32_MAX
 #define DIV_ROUND_UP(n,d) (((n)+(d)-1)/(d))
 #define VENC_BITSTREAM_SIZE 0x100000
 #define GFP_KERNEL 0
+#define __GFP_NOWARN 1
 #define DMA_ATTR_WRITE_COMBINE 1
+#define DMA_BIDIRECTIONAL 0
 #define V4L2_PIX_FMT_JPEG 1
 #define dev_err(...) ((void)0)
+#define vfree free
 ''' + ids + r'''
 struct buffer {void *vaddr;dma_addr_t paddr;u32 size;};
-struct core {void *dev;};
-struct venc_ctx {struct core *core;void *src;u32 coded_width,height,dst_fmt;struct buffer buffers[VENC_BUFFER_COUNT];};
+struct core {struct device *dev;};
+#define VENC_SW_RING_ALIGN 256
+static int venc_sw_dma_range(uint64_t addr,u32 alloc,u32 used,u32 *end,u32 *write){
+ (void)addr;(void)alloc;(void)used;(void)end;(void)write;assert(0);return -EINVAL;
+}
+struct venc_ctx {unsigned sw_mix,sw_prev_y_ready;struct {u32 ring_bytes;} sw_layout;struct core *core;void *src,*sw_prev_y;u32 coded_width,height,dst_fmt;struct buffer buffers[VENC_BUFFER_COUNT];};
 static unsigned allocated,freed,live,attempts,fail_at;
 static u32 sizes[VENC_BUFFER_COUNT];
 static void *addresses[VENC_BUFFER_COUNT];
@@ -75,8 +85,14 @@ static void *dma_alloc_attrs(void *dev,u32 n,dma_addr_t *dma,int g,unsigned attr
  assert(slot<VENC_BUFFER_COUNT&&!g);
  sizes[slot]=n;void *p=malloc(n);assert(p);addresses[slot]=p;flags[slot]=attrs;*dma=(uintptr_t)p;allocated++;live++;return p;
 }
-static void *dma_alloc_coherent(void *dev,u32 n,dma_addr_t *dma,int g){
- return dma_alloc_attrs(dev,n,dma,g,0);
+static void *dma_alloc_noncoherent(void *dev,u32 n,dma_addr_t *dma,int d,int g){
+ (void)dev;(void)n;(void)dma;(void)d;(void)g;assert(0);return NULL;
+}
+static void dma_free_noncoherent(void *dev,u32 n,void *p,dma_addr_t dma,int d){
+ (void)dev;(void)n;(void)p;(void)dma;(void)d;assert(0);
+}
+static void dma_sync_single_for_device(void *dev,dma_addr_t dma,u32 n,int d){
+ (void)dev;(void)dma;(void)n;(void)d;assert(0);
 }
 static void dma_free_attrs(void *dev,u32 n,void *p,dma_addr_t dma,unsigned attrs){
  (void)dev;unsigned i;for(i=0;i<VENC_BUFFER_COUNT;i++)if(addresses[i]==p)break;

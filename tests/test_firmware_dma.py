@@ -22,20 +22,26 @@ typedef uint32_t u32;
 #define time_before(a,b) ((a)<(b))
 #define dev_err(...) ((void)0)
 enum {HCODEC_MPSR,HCODEC_CPSR,HCODEC_IMEM_DMA_ADR,HCODEC_IMEM_DMA_COUNT,HCODEC_IMEM_DMA_CTRL};
-struct venc_core {void *dev;};
+struct venc_core {void *dev;int sw_active;};
 struct firmware {const void *data;};
-struct venc_ctx {struct venc_core *core;struct firmware *fw;struct {void *vaddr;} buffers[1];struct {u32 assit;} mem;};
+struct venc_ctx {struct venc_core *core;struct firmware *fw,*sw_fw;struct {void *vaddr;} buffers[1];struct {u32 assit;} mem;};
 static unsigned long jiffies;
-static int ordered,active,timeout,kicks,cancels,flushes;
+static int ordered,active,timeout,kicks,cancels,flushes,cpu_access,synced;
 static unsigned char image[VENC_MC_SIZE],memory[VENC_MC_SIZE];
+static const unsigned char venc_sw_firmware[VENC_MC_SIZE]={0x8e};
+static void venc_buffer_for_cpu(struct venc_ctx *c,int id,u32 size)
+{(void)c;assert(!active&&!cpu_access&&id==VENC_WORKSPACE&&size==VENC_MC_SIZE);cpu_access=1;}
+static void venc_buffer_for_device(struct venc_ctx *c,int id,u32 size)
+{assert(cpu_access&&id==VENC_WORKSPACE&&size==VENC_MC_SIZE);
+ assert(!memcmp(c->core->sw_active?venc_sw_firmware:image,memory,size));cpu_access=0;synced=1;}
 #define dma_wmb() (ordered=1)
 static void schedule(void){jiffies++;}
-static void venc_write(struct venc_core *c,int reg,u32 value){(void)c;if(reg==HCODEC_IMEM_DMA_CTRL){if(value&0x8000){assert(ordered && !memcmp(image,memory,sizeof(image)));active=1;kicks++;}else{assert(active);active=0;cancels++;}}}
+static void venc_write(struct venc_core *c,int reg,u32 value){(void)c;if(reg==HCODEC_IMEM_DMA_CTRL){if(value&0x8000){assert(ordered&&synced&&!cpu_access);synced=0;active=1;kicks++;}else{assert(active);active=0;cancels++;}}}
 static u32 venc_read(struct venc_core *c,int reg){(void)c;if(reg!=HCODEC_IMEM_DMA_CTRL)return 0;if(!active && cancels)flushes++;if(active && !timeout)active=0;return active?0x8000:0;}
 '''
         code += source[start:end]
         code += r'''
-int main(void){struct venc_core c={0};struct firmware f={image};struct venc_ctx ctx={.core=&c,.fw=&f,.buffers={{memory}},.mem={4096}};memset(image,0x5a,sizeof(image));assert(!venc_loadmc(&ctx));assert(kicks==1 && !active && !cancels);timeout=1;ordered=0;assert(venc_loadmc(&ctx)==-ETIMEDOUT);assert(kicks==2 && cancels==1 && flushes==1 && !active);return 0;}
+int main(void){struct venc_core c={0};struct firmware f={image},sw={venc_sw_firmware};struct venc_ctx ctx={.core=&c,.fw=&f,.sw_fw=&sw,.buffers={{memory}},.mem={4096}};memset(image,0x5a,sizeof(image));assert(!venc_loadmc(&ctx));assert(kicks==1 && !active && !cancels);c.sw_active=1;timeout=1;ordered=0;assert(venc_loadmc(&ctx)==-ETIMEDOUT);assert(kicks==2 && cancels==1 && flushes==1 && !active);return 0;}
 '''
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)

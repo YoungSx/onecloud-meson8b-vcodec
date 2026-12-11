@@ -67,34 +67,52 @@ class CmaBudgetTests(unittest.TestCase):
         program = r'''
 #include <assert.h>
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
-typedef uint32_t u32;
+#include <string.h>
+typedef uint32_t u32; typedef uint64_t u64; typedef uintptr_t dma_addr_t;
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
+#define IS_ALIGNED(n,a) (!((n)&((a)-1)))
+#define U32_MAX UINT32_MAX
 #define DIV_ROUND_UP(n,d) (((n)+(d)-1)/(d))
 #define PAGE_SIZE 4096
 #define PAGE_ALIGN(n) ALIGN(n,PAGE_SIZE)
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define DMA_ATTR_WRITE_COMBINE 1
+#define DMA_BIDIRECTIONAL 0
 #define GFP_KERNEL 0
+#define __GFP_NOWARN 1
 #define V4L2_PIX_FMT_JPEG 2
 #define SZ_1K 1024
 #include "codec_hevc.h"
 ''' + '\n'.join((buffer_ids, bitstream, work_sizes, workspace)) + r'''
-struct venc_core {void *dev;};
-struct venc_ctx {
+struct venc_core {struct device *dev;};
+#define VENC_SW_RING_ALIGN 256
+static int venc_sw_dma_range(uint64_t addr,u32 alloc,u32 used,u32 *end,u32 *write){
+ (void)addr;(void)alloc;(void)used;(void)end;(void)write;assert(0);return -EINVAL;
+}
+struct venc_ctx {unsigned sw_mix,sw_prev_y_ready;struct {u32 ring_bytes;} sw_layout;
  struct venc_core *core;
+ void *sw_prev_y;
  u32 width,height,coded_width,dst_fmt;
  struct {void *vaddr;uintptr_t paddr;u32 size;} buffers[VENC_BUFFER_COUNT];
 };
-static void *dma_alloc_coherent(void *dev,u32 size,uintptr_t *address,int flags)
+static void vfree(void *p){assert(!p);}
+static void *dma_alloc_attrs(void *dev,u32 size,uintptr_t *address,int flags,unsigned long attrs)
 {
  assert(size);*address=size;return address;
 }
 static void dma_free_attrs(void *dev,u32 size,void *ptr,uintptr_t address,unsigned attrs){}
+static void *dma_alloc_noncoherent(void *dev,u32 size,uintptr_t *address,int dir,int flags)
+{ assert(0);return NULL; }
+static void dma_free_noncoherent(void *dev,u32 size,void *ptr,uintptr_t address,int dir)
+{ assert(0); }
+static void dma_sync_single_for_device(void *dev,uintptr_t address,u32 size,int dir)
+{ assert(0); }
 #define dev_err(...) ((void)0)
 ''' + ''.join(function(venc, signature) for signature in (
-            'static u32 venc_coded_width(', 'static void venc_free_buffers(',
+            'static u32 venc_coded_width(', 'static int venc_alloc_buffer(', 'static void venc_free_buffers(',
             'static int venc_alloc_buffers(')) + r'''
 int main(void)
 {

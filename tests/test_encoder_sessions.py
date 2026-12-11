@@ -11,7 +11,7 @@ class EncoderSessionTests(unittest.TestCase):
     def test_hardware_restore_keeps_reference_canvas_roles(self):
         source = (ROOT / "venc/venc.c").read_text()
         body = source[source.index("static int venc_hw_init("):
-                      source.index("static void venc_free_buffers(")]
+                      source.index("static int venc_alloc_buffer(")]
         code = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -23,8 +23,8 @@ typedef uint32_t u32;
 #define HENC_SCRATCH_D 3
 #define HENC_SCRATCH_L 4
 #define ENCODER_IDLE 0
-struct venc_core {bool need_reset;int hw_status;};
-struct venc_ctx {struct venc_core *core;u32 dblk_canvas,ref_canvas,dst_fmt,slice_cfg;bool initialized;};
+struct venc_core {bool need_reset,sw_active,ucode_start_pending;int hw_status;};
+struct venc_ctx {struct venc_core *core;u32 dblk_canvas,ref_canvas,dst_fmt,slice_cfg;bool initialized,sw_mix,sps_pps_valid;};
 static int powers,loads;
 static int venc_poweron(struct venc_core *c){(void)c;powers++;return 0;}
 static void venc_poweroff(struct venc_core *c){(void)c;}
@@ -43,8 +43,8 @@ INIT_STUB(venc_init_assit_buffer) INIT_STUB(venc_init_ie_me_parameter)
 ''' + body + r'''
 int main(void){struct venc_core core={0};struct venc_ctx c={.core=&core};
  assert(!venc_hw_init(&c)&&c.dblk_canvas==11&&c.ref_canvas==22);
- c.initialized=true;c.dblk_canvas=22;c.ref_canvas=11;
- assert(!venc_hw_init(&c)&&c.dblk_canvas==22&&c.ref_canvas==11&&powers==2&&loads==2);
+ assert(!core.sw_active);c.initialized=true;c.sw_mix=true;c.sps_pps_valid=true;c.dblk_canvas=22;c.ref_canvas=11;
+ assert(!venc_hw_init(&c)&&c.dblk_canvas==22&&c.ref_canvas==11&&powers==2&&loads==2&&!core.sw_active&&!core.ucode_start_pending);
  return 0;}
 '''
         self.compile_run(code)

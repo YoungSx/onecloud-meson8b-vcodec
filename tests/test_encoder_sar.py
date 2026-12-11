@@ -102,7 +102,7 @@ int main(void){struct venc_ctx state={0};struct venc_ctx *ctx=&state;
     def test_actual_sps_assembly_maps_menu_extended_to_255(self):
         source = (ROOT / "venc/venc.c").read_text()
         body = source[source.index("static int venc_update_sps("):
-                      source.index("static int venc_hw_start(")]
+                      source.index("static int venc_configure_sw_mix(")]
         parser = (ROOT / "tests/test_h264_sps.c").read_text().split("int main(void)", 1)[0]
         code = parser + r'''
 #include <stdlib.h>

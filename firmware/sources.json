@@ -51,6 +51,14 @@
     "sha256": "b982ba5642bcc5d80e7c378ec5c464e95f39283a71ee23ac173b66b281b27d8b",
     "output_sha256": "0663ff7ddff846598af8e0605c5b0105609e2ca5d11f55a3c1a2f8f683dbf3ab"
   },
+  "avc_sw_mix": {
+    "path": "drivers/amlogic/amports/m8/ucode/encoder/h264_enc_mix_sw_hdec_dblk.h",
+    "words": 3040,
+    "array": "MicroCode",
+    "sha256": "d8c6ccd53625b9aea537f5406af8131079f200fa2fddd2f27ddfb3b32554a89d",
+    "output_sha256": "89bcab4dcf3b7aa0d0ec0269581d62d2ab8fe0b508a5b763f06026d119ea7715",
+    "sentinel": false
+  },
   "mpeg4": {
     "path": "drivers/amlogic/amports/m8/ucode/mpeg4/vmpeg4_mc.c",
     "words": 3196,

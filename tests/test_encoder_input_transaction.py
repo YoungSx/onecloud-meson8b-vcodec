@@ -59,15 +59,18 @@ typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
 struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3],align;};
 struct venc_core {u64 copied_frames,direct_frames,copy_ns;u32 hw_status;int done;bool done_pending;};
 struct venc_ctx {struct venc_core *core;const struct venc_format *src;u32 src_fourcc,width,height,coded_width;
- struct {dma_addr_t paddr;u8 *vaddr;} buffers[2];dma_addr_t input[3];u32 quant,jpeg_quality;
+ struct {dma_addr_t paddr;u8 *vaddr;u32 size;} buffers[2];dma_addr_t input[3];u32 quant,jpeg_quality;
  u32 idr_pic_id,poc_lsb,frame_number,dblk_canvas,ref_canvas;
  bool picture_rc;struct venc_rc rc;struct venc_rate_limit limit;
- bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps;struct {u32 bitstream_start;} mem;};
+ bool sw_mix,sw_reference_ready,sw_prev_y_ready;bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps,*sw_prev_y;struct {u32 bitstream_start;} mem;};
 static bool venc_input_contiguous;
+static void venc_buffer_for_cpu(struct venc_ctx *c,int id,u32 size){(void)id;(void)size;assert(!c->sw_mix);}
+static void venc_buffer_for_device(struct venc_ctx *c,int id,u32 size){(void)id;(void)size;assert(!c->sw_mix);}
 struct vb2_queue {const void *mem_ops;};
 struct vb2_buffer {unsigned num_planes,memory;struct vb2_queue *vb2_queue;u8 *data[3];u32 size[3],payload[3];bool imported;};
 static unsigned waits,begins,ends,kicks,barriers,active,staging_requests,accounts,resets,syncs;
-static int wait_error,begin_fail=-1,end_fail=-1,staging_error,publish_error;static bool direct;
+static int wait_error,begin_fail=-1,end_fail=-1,staging_error,publish_error,start_error;static bool direct;
+static unsigned wait_commands;
 /* Result of each H.264 command of one picture and the state it started with. */
 static u32 command_bytes[2],accounted_quant;static int command_error[2];
 struct command {u32 cmd,quant,idr_pic_id,frame_number,poc_lsb,dblk_canvas,ref_canvas;unsigned accounts;};
@@ -101,15 +104,19 @@ static ktime_t ktime_sub(ktime_t a,ktime_t b){return a-b;}
 static u64 ktime_to_ns(ktime_t t){return t;}
 static void dma_wmb(void){assert(!active);barriers++;}
 static void dma_rmb(void){}
+static void venc_log_sw_stall(struct venc_ctx *c){(void)c;}
+static int venc_stage_sw_input(struct venc_ctx *c,struct vb2_buffer *b,bool idr){
+ (void)c;(void)b;(void)idr;return -EOPNOTSUPP;
+}
 static int venc_start_cmd(struct venc_ctx *c,u32 cmd){
  /* A picture runs its first command and at most one retry. */
  assert(!active&&(cmd==ENCODER_IDR||cmd==ENCODER_NON_IDR)&&kicks<2);
  started[kicks]=(struct command){cmd,c->quant,c->idr_pic_id,c->frame_number,c->poc_lsb,
   c->dblk_canvas,c->ref_canvas,accounts};
  if(kicks++)memset(c->buffers[VENC_STREAM].vaddr,0x66,command_bytes[1]);
- return 0;
+ return start_error;
 }
-static int venc_wait_cmd(struct venc_core *c,u32 cmd){(void)c;(void)cmd;return command_error[kicks-1];}
+static int venc_wait_cmd(struct venc_core *c,u32 cmd){(void)c;(void)cmd;wait_commands++;return command_error[kicks-1];}
 static void venc_light_reset(struct venc_ctx *c){(void)c;resets++;}
 static void venc_hw_stop(struct venc_ctx *c){(void)c;assert(0);}
 static u32 venc_read(struct venc_core *c,u32 reg){(void)c;return reg==VLC_TOTAL_BYTES?command_bytes[kicks-1]:0x500000+128;}
@@ -131,18 +138,25 @@ static int venc_account_picture(struct venc_ctx *c,bool idr,u32 bytes,int ret){
 }
 static void reset(void){
  waits=begins=ends=kicks=barriers=active=staging_requests=accounts=resets=syncs=0;
- wait_error=staging_error=publish_error=0;begin_fail=end_fail=-1;direct=false;
+ wait_commands=0;wait_error=staging_error=publish_error=start_error=0;begin_fail=end_fail=-1;direct=false;
  memset(started,0,sizeof(started));command_bytes[0]=128;command_bytes[1]=0;
  command_error[0]=command_error[1]=0;accounted_quant=0;
 }
 int main(void){
+ {
+  struct venc_core core={0};struct venc_ctx c={.core=&core,.quant=26};
+  reset();start_error=-ETIMEDOUT;
+  assert(venc_encode_picture(&c,true,128)==-ETIMEDOUT && resets==1&&!wait_commands);
+  reset();start_error=-EINVAL;
+  assert(venc_encode_picture(&c,true,128)==-EINVAL && !resets&&!wait_commands);
+ }
  u8 y[2048],u[1024],v[1024],staging[2048],bitstream[1024],output[2048];
  memset(y,0x31,sizeof(y));memset(u,0x72,sizeof(u));memset(v,0x93,sizeof(v));memset(bitstream,0x55,sizeof(bitstream));bitstream[126]=0xff;bitstream[127]=0xd9;
  struct venc_format formats[]={{V4L2_PIX_FMT_NV12M,2,{2,2},{1,2},32},{V4L2_PIX_FMT_YUV420M,3,{2,1,1},{1,2,2},64}};
  for(unsigned layout=0;layout<3;layout++)for(unsigned jpeg=0;jpeg<2;jpeg++){
   const struct venc_format *fmt=&formats[layout==2];unsigned planes=layout?fmt->planes:1;
   struct venc_core core={0};struct venc_ctx c={.core=&core,.src=fmt,.src_fourcc=layout?fmt->fourcc:V4L2_PIX_FMT_NV12,.width=32,.height=16,.coded_width=32,
-   .buffers={{0x100000,staging},{0x500000,bitstream}},.mem={0x500000}};
+   .buffers={{0x100000,staging,sizeof(staging)},{0x500000,bitstream,sizeof(bitstream)}},.mem={0x500000}};
   struct vb2_buffer src={.num_planes=planes,.imported=true,.data={y,u,v},.size={sizeof(y),sizeof(u),sizeof(v)},.payload={768,512,512}},dst={.num_planes=1,.data={output},.size={sizeof(output)}};
   reset();staging_error=-ENOMEM;
   assert((jpeg?venc_encode_jpeg(&c,&src,&dst):venc_encode_frame(&c,&src,&dst,false))==-ENOMEM);
@@ -216,7 +230,7 @@ int main(void){
   bool idr=budget_cases[i].idr,terminal=budget_cases[i].result&&!budget_cases[i].first_error;
   u32 credit=budget_cases[i].credit,hdr=idr?sizeof(headers):0;
   struct venc_ctx c={.core=&core,.src=&formats[0],.src_fourcc=V4L2_PIX_FMT_NV12M,
-   .width=32,.height=16,.coded_width=32,.buffers={{0x100000,staging},{0x500000,bitstream}},
+   .width=32,.height=16,.coded_width=32,.buffers={{0x100000,staging,sizeof(staging)},{0x500000,bitstream,sizeof(bitstream)}},
    .picture_rc=budget_cases[i].rc,.quant=budget_cases[i].qp,
    .rc={.qp_min=budget_cases[i].qp_min,.qp_max=budget_cases[i].qp_max},
    .limit={.active=budget_cases[i].active,.credit_bits=credit*8},
@@ -269,7 +283,7 @@ int main(void){
  for(unsigned bad_map=0;bad_map<2;bad_map++){
   struct venc_core core={0};struct vb2_queue queue={0};venc_input_contiguous=true;
   struct venc_ctx c={.core=&core,.src=&formats[0],.src_fourcc=V4L2_PIX_FMT_NV12M,
-   .width=62,.height=18,.coded_width=64,.buffers={{0x100000,stage_buffer}}};
+   .width=62,.height=18,.coded_width=64,.buffers={{0x100000,stage_buffer,sizeof(stage_buffer)}}};
   struct vb2_buffer b={.num_planes=2,.memory=V4L2_MEMORY_MMAP,.vb2_queue=&queue,
    .data={input,input+2048},.size={2048,1024},.payload={1152,576}};
   reset();direct=true;memset(input,0x65,4096);memset(stage_buffer,0xa5,4096);
@@ -288,7 +302,7 @@ int main(void){
  for(unsigned i=0;i<2;i++){
   struct venc_core core={0};
   struct venc_ctx c={.core=&core,.src=&formats[0],.src_fourcc=V4L2_PIX_FMT_NV12M,
-   .width=32,.height=16,.coded_width=32,.buffers={{0x100000,stage_buffer}}};
+   .width=32,.height=16,.coded_width=32,.buffers={{0x100000,stage_buffer,sizeof(stage_buffer)}}};
   struct vb2_buffer b={.num_planes=2,.data={y,u},.size={512,256},.payload={512,256}};
   reset();direct=true;imported_address=(dma_addr_t)U32_MAX+1-0x10000-(i?248:256);
   memset(stage_buffer,0xa5,4*1024*1024);
@@ -312,7 +326,7 @@ int main(void){
  for(unsigned k=0;k<sizeof(cases)/sizeof(cases[0]);k++){
   struct venc_core core={0};
   struct venc_ctx c={.core=&core,.src=&formats[0],.src_fourcc=V4L2_PIX_FMT_NV12,
-   .width=cases[k].width,.height=cases[k].height,.coded_width=cases[k].coded,.buffers={{0x100000,stage_buffer}}};
+   .width=cases[k].width,.height=cases[k].height,.coded_width=cases[k].coded,.buffers={{0x100000,stage_buffer,sizeof(stage_buffer)}}};
   u32 stride=ALIGN(c.width,32),offset=stride*c.height,bytes=offset*3/2;
   struct vb2_buffer b={.num_planes=1,.data={input},.size={bytes},.payload={bytes}};
   reset();direct=cases[k].mapped;imported_address=cases[k].address;memset(stage_buffer,0xa5,4*1024*1024);
@@ -410,14 +424,16 @@ struct venc_core {
 };
 struct venc_ctx {
  struct {void *lock;} ctrl_handler;struct venc_core *core;const struct venc_format *src;
- u32 src_fourcc,width,height,coded_width;struct {dma_addr_t paddr;u8 *vaddr;} buffers[2];
+ u32 src_fourcc,width,height,coded_width;struct {dma_addr_t paddr;u8 *vaddr;u32 size;} buffers[2];
  dma_addr_t input[3];u32 quant,jpeg_quality,gop_idx,gop_size;
  u32 idr_pic_id,poc_lsb,frame_number,dblk_canvas,ref_canvas;
  bool picture_rc,rc_unreachable_reported;struct venc_rc rc;struct venc_rc_recovery recovery;
  struct venc_rc_measurement rc_measure;struct venc_rate_limit limit;
- bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps;struct {u32 bitstream_start;} mem;
+ bool sw_mix,sw_reference_ready,sw_prev_y_ready;bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps,*sw_prev_y;struct {u32 bitstream_start;} mem;
 };
 static bool venc_input_contiguous;
+static void venc_buffer_for_cpu(struct venc_ctx *c,int id,u32 size){(void)id;(void)size;assert(!c->sw_mix);}
+static void venc_buffer_for_device(struct venc_ctx *c,int id,u32 size){(void)id;(void)size;assert(!c->sw_mix);}
 struct vb2_queue {const void *mem_ops;};
 struct vb2_buffer {unsigned num_planes,memory;struct vb2_queue *vb2_queue;u8 *data[3];u32 size[3],payload[3];bool imported;};
 static unsigned publishes;static int publish_error;static u32 encoded_bytes=128;
@@ -438,6 +454,10 @@ static ktime_t ktime_get(void){return 10;}
 static ktime_t ktime_sub(ktime_t a,ktime_t b){return a-b;}
 static u64 ktime_to_ns(ktime_t t){return t;}
 static void dma_wmb(void){}
+static void venc_log_sw_stall(struct venc_ctx *c){(void)c;}
+static int venc_stage_sw_input(struct venc_ctx *c,struct vb2_buffer *b,bool idr){
+ (void)c;(void)b;(void)idr;return -EOPNOTSUPP;
+}
 static int venc_start_cmd(struct venc_ctx *c,u32 cmd){(void)c;(void)cmd;return 0;}
 static int venc_wait_cmd(struct venc_core *c,u32 cmd){(void)c;(void)cmd;return 0;}
 static void venc_light_reset(struct venc_ctx *c){(void)c;}
@@ -453,7 +473,7 @@ int main(void){
  /* Failed capture write must not deduct CPB budget or record phantom RC/stats frames. */
  struct venc_core core={0};
  struct venc_ctx c={.core=&core,.src=&fmt,.src_fourcc=V4L2_PIX_FMT_NV12M,.width=32,.height=16,.coded_width=32,
-  .buffers={{0x100000,staging},{0x500000,bitstream}},.picture_rc=true,.quant=26,.gop_idx=3,.gop_size=30,
+  .buffers={{0x100000,staging,sizeof(staging)},{0x500000,bitstream,sizeof(bitstream)}},.picture_rc=true,.quant=26,.gop_idx=3,.gop_size=30,
   .idr_pic_id=2,.frame_number=7,.poc_lsb=14,.dblk_canvas=1,.ref_canvas=2,
   .rc={.bitrate=2000000,.numerator=1,.denominator=30,.qp_min=20,.qp_max=40,.gop_size=30,.qp=26},
   .limit={.active=true,.peak_bps=2000000,.capacity_bits=512*8,.credit_bits=512*8,.numerator=1,.denominator=30},

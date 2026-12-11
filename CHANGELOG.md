@@ -7,6 +7,13 @@ changed.
 
 ## Unreleased
 
+## v0.6.39 — 2026-12-11
+
+- Select SW_MIX for low-rate H.264 NV12 sessions. Gate macroblock DMA on
+  firmware readiness, use the vendor P-picture preparation order, and
+  estimate motion from the last committed source luma. Keep the V4L2 VBR
+  controls and allow opting out with `sw_mix=0`.
+
 ## v0.6.38 — 2026-12-11
 
 - Budget periodic H.264 IDRs against the GOP's media time and account for their

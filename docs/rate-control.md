@@ -247,15 +247,19 @@ the clip budget. Non-residual syntax also dominated the 640×360 motion
 sample's P pictures. The tested motion search settings gave no rate reduction.
 Explicit CPB exhaustion returned `EIO` and a fresh session encoded normally.
 
-SW_MIX 的宏块格式与寄存器写入已在主机对照厂商实现。WanOS 上的
-单帧候选在首幅 IDR 超时，读取到的原始命令状态为 `IDR_INTRA`。GOP 2
-的 300 kbps 与复杂 P 帧目标继续跟踪。见
-[SW_MIX 接入记录](validation-records.md#12-11-h264-sw_mix-接入验证)。
+启用帧码控时，0 < 目标码率 ≤ 500 kbps、可见图像不超过 640×360 的
+H.264 NV12 或 NV12M 会话在启动时选择 SW_MIX。微码就绪后才发布宏块
+缓冲。运动搜索使用上一张已提交图像的原始亮度，残差使用重建参考帧。
+可通过编码模块参数 `sw_mix=0` 选择 FULL。码率按 VBR 媒体窗口核对，
+CBR 控件仍返回不支持。见 [SW_MIX 实机记录](validation-records.md#12-11-sw_mix-低码率验收)。
 
-Host tests matched the vendor SW_MIX macroblock records and register writes.
-The single-picture WanOS trials timed out on the first IDR, with the diagnostic
-runs stopped at `IDR_INTRA`. The short-GOP 300 kbps and complex P-picture
-targets remain open.
+With frame rate control enabled, an H.264 NV12 or NV12M session selects
+SW_MIX at startup for a positive target up to 500 kbps and visible dimensions
+up to 640×360. Macroblock data is published after firmware readiness. Motion
+search uses the previous committed source luma and the residual uses the
+reconstructed reference. Set the encoder module parameter `sw_mix=0` to
+select FULL. Rate targets are evaluated over VBR media windows. The CBR
+control remains unsupported.
 
 OpenList 默认 `warn` 跟踪目标并报告实测 HLS 偏差。官方 V4L2 路径的
 `downscale` 在峰值/缓冲留空时按试编码平均码率选择尺寸，不宣称 CPB

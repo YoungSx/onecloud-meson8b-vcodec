@@ -12,11 +12,13 @@
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/rational.h>
 #include <linux/seq_file.h>
 #include <linux/platform_device.h>
+#include <linux/vmalloc.h>
 #include <linux/mfd/syscon.h>
 #include <linux/workqueue.h>
 #include <media/v4l2-event.h>
@@ -51,6 +53,10 @@
  */
 #define ENC_HCODEC_RATE		318750000
 #define VENC_MAX_INSTANCES	8
+
+static bool venc_sw_mix = true;
+module_param_named(sw_mix, venc_sw_mix, bool, 0444);
+MODULE_PARM_DESC(sw_mix, "Enable the SW_MIX H.264 path for low-rate NV12 encoding");
 
 bool venc_input_contiguous;
 module_param_named(input_contiguous, venc_input_contiguous, bool, 0444);
@@ -265,14 +271,30 @@ static void venc_amrisc_stop(struct venc_core *core)
 	venc_read(core, DOS_SW_RESET1);
 }
 
+static void venc_buffer_for_cpu(struct venc_ctx *ctx, enum venc_buffer_id id, u32 bytes)
+{
+	if (ctx->sw_mix)
+		dma_sync_single_range_for_cpu(ctx->core->dev, ctx->buffers[id].paddr,
+					      0, bytes, DMA_BIDIRECTIONAL);
+}
+
+static void venc_buffer_for_device(struct venc_ctx *ctx, enum venc_buffer_id id, u32 bytes)
+{
+	if (ctx->sw_mix)
+		dma_sync_single_range_for_device(ctx->core->dev, ctx->buffers[id].paddr,
+						 0, bytes, DMA_BIDIRECTIONAL);
+}
+
 /* Copy the microcode into the assit region and DMA it into HCODEC IMEM */
 static int venc_loadmc(struct venc_ctx *ctx)
 {
 	struct venc_core *core = ctx->core;
+	const struct firmware *fw = core->sw_active ? ctx->sw_fw : ctx->fw;
 	unsigned long timeout;
 
-	memcpy(ctx->buffers[VENC_WORKSPACE].vaddr,
-	       ctx->fw->data, VENC_MC_SIZE);
+	venc_buffer_for_cpu(ctx, VENC_WORKSPACE, VENC_MC_SIZE);
+	memcpy(ctx->buffers[VENC_WORKSPACE].vaddr, fw->data, VENC_MC_SIZE);
+	venc_buffer_for_device(ctx, VENC_WORKSPACE, VENC_MC_SIZE);
 
 	venc_write(core, HCODEC_MPSR, 0);
 	venc_write(core, HCODEC_CPSR, 0);
@@ -425,37 +447,47 @@ static void venc_prot_init(struct venc_ctx *ctx, bool idr)
 		   ((qp_c / 6) << 8) | ((qp % 6) << 4) | (qp / 6));
 
 	venc_write(core, IGNORE_CONFIG,
-		   (1 << 31) | (1 << 26) | (1 << 21) | (2 << 16) |
+		   BIT(31) | (1 << 26) | (1 << 21) | (2 << 16) |
 		   (1 << 15) | (1 << 10) | (1 << 5) | (2 << 0));
 	venc_write(core, IGNORE_CONFIG_2,
-		   (1 << 31) | (1 << 26) | (1 << 21) | (5 << 16));
+		   BIT(31) | (1 << 26) | (1 << 21) | (5 << 16));
 
 	venc_write(core, QDCT_MB_CONTROL, (1 << 9) | (1 << 0));
-	/* full-ucode mode */
-	venc_write(core, QDCT_MB_CONTROL,
-		   (1 << 29) | (1 << 20) | (1 << 19) | (1 << 18) | (1 << 17) |
-		   (1 << 14) | (1 << 13) | (1 << 12) | (1 << 10));
+	if (core->sw_active) {
+		/* Vendor SW_MIX: feed macroblock records to QDCT, endian mode 6. */
+		venc_write(core, QDCT_MB_CONTROL,
+			   BIT(22) | BIT(20) | BIT(19) | BIT(18) | BIT(17) |
+			   BIT(14) | BIT(13) | BIT(12) | BIT(10) | (6 << 3) | BIT(1));
+	} else {
+		/* full-ucode mode */
+		venc_write(core, QDCT_MB_CONTROL,
+			   (1 << 29) | (1 << 20) | (1 << 19) | (1 << 18) | (1 << 17) |
+			   (1 << 14) | (1 << 13) | (1 << 12) | (1 << 10));
 
-	venc_write(core, SAD_CONTROL, (1 << 2) | (1 << 0));
-	venc_write(core, IE_RESULT_BUFFER, 0);
-	venc_write(core, SAD_CONTROL, (1 << 3) | (1 << 1));
-	venc_write(core, IE_CONTROL, (1 << 0));
-	venc_write(core, IE_CONTROL, 0);
+		venc_write(core, SAD_CONTROL, (1 << 2) | (1 << 0));
+		venc_write(core, IE_RESULT_BUFFER, 0);
+		venc_write(core, SAD_CONTROL, (1 << 3) | (1 << 1));
+		venc_write(core, IE_CONTROL, (1 << 0));
+		venc_write(core, IE_CONTROL, 0);
 
-	venc_write(core, ME_SAD_ENOUGH_01, 0);
-	venc_write(core, ME_SAD_ENOUGH_23, 0);
-	venc_write(core, ME_STEP0_CLOSE_MV, (0x100 << 10) | (2 << 5) | 2);
-	/* me pixel mode 0 */
-	venc_write(core, ME_SKIP_LINE, (4 << 24) | (4 << 18) | (2 << 12));
-	venc_write(core, ME_F_SKIP_SAD,
-		   (0x40 << 24) | (0x30 << 16) | (0x30 << 8) | 0x10);
-	venc_write(core, ME_F_SKIP_WEIGHT, 0x18181818);
-	venc_write(core, IE_DATA_FEED_BUFF_INFO, 0);
+		venc_write(core, ME_SAD_ENOUGH_01, 0);
+		venc_write(core, ME_SAD_ENOUGH_23, 0);
+		venc_write(core, ME_STEP0_CLOSE_MV, (0x100 << 10) | (2 << 5) | 2);
+		/* me pixel mode 0 */
+		venc_write(core, ME_SKIP_LINE, (4 << 24) | (4 << 18) | (2 << 12));
+		venc_write(core, ME_F_SKIP_SAD,
+			   (0x40 << 24) | (0x30 << 16) | (0x30 << 8) | 0x10);
+		venc_write(core, ME_F_SKIP_WEIGHT, 0x18181818);
+		venc_write(core, IE_DATA_FEED_BUFF_INFO, 0);
+	}
 
 	venc_write(core, HCODEC_CURR_CANVAS_CTRL, 0);
 	venc_write(core, VLC_CONFIG, venc_read(core, VLC_CONFIG) | 1);
 
-	if (idr) {
+	if (core->sw_active) {
+		/* SW_CTL_INFO_DDR_START shares the FULL mode's analysis pointer. */
+		venc_write(core, HENC_SCRATCH_M, ctx->buffers[VENC_SW_QP].paddr);
+	} else if (idr) {
 		venc_write(core, HENC_SCRATCH_M, ctx->mem.intra_bits);
 		venc_write(core, HENC_SCRATCH_N, ctx->mem.intra_pred);
 	} else {
@@ -481,7 +513,7 @@ static void venc_init_ie_me_parameter(struct venc_ctx *ctx)
 	venc_write(core, HENC_SCRATCH_F,		/* IE_REF_SEL */
 		   (1 << 13) | (1 << 12) | (1 << 9) | (1 << 8));
 	venc_write(core, ME_MV_MERGE_CTL,
-		   (1 << 31) | (1 << 30) | (1 << 29) | (1 << 28) | (1 << 27) |
+		   BIT(31) | (1 << 30) | (1 << 29) | (1 << 28) | (1 << 27) |
 		   (1 << 26) | (1 << 25) | (1 << 24) | (0x12 << 18) |
 		   (0x2b << 12) | 0x80);
 	venc_write(core, ME_STEP0_CLOSE_MV, 0x003ffc21);
@@ -671,6 +703,16 @@ static void venc_poweroff(struct venc_core *core)
  * Encoder session (vendor amvenc_avc_start/stop + per-frame command flow)
  */
 
+static void venc_sw_sample_header(struct venc_core *core, struct venc_sw_header_state *state)
+{
+	state->qdct = venc_read(core, QDCT_STATUS_CTRL);
+	state->pause = venc_read(core, QDCT_MB_PAUSE_CTL);
+	state->vlc_irq = venc_read(core, VLC_INT_CONTROL);
+	state->vlc_input = venc_read(core, VLC_INPUT_STATUS);
+	state->vlc_info = venc_read(core, VLC_MB_INFO);
+	state->pending = venc_read(core, VLC_ENC_PEND_CMD);
+}
+
 /*
  * Vendor amvenc_avc_start_cmd: prepare registers for one command and
  * kick the microcode by writing the status mailbox.
@@ -679,7 +721,29 @@ static int venc_start_cmd(struct venc_ctx *ctx, u32 cmd)
 {
 	struct venc_core *core = ctx->core;
 	bool idr = cmd == ENCODER_IDR;
-	u32 mb_type;
+	bool picture = idr || cmd == ENCODER_NON_IDR;
+	u32 mb_type, sw_end, sw_write = 0;
+	bool dec0 = false;
+	int ret;
+
+	if (core->sw_active) {
+		u32 canvas = ctx->dblk_canvas & 0xff;
+
+		if (!picture || (canvas != ctx->canvas[0] && canvas != ctx->canvas[3]))
+			return -EINVAL;
+		dec0 = canvas == ctx->canvas[0];
+		venc_buffer_for_cpu(ctx, VENC_SW_QP, ctx->sw_layout.qp_bytes);
+		ret = venc_sw_qps(&ctx->sw_layout, ctx->buffers[VENC_SW_QP].vaddr,
+				  ctx->buffers[VENC_SW_QP].size, ctx->quant, idr);
+		venc_buffer_for_device(ctx, VENC_SW_QP, ctx->sw_layout.qp_bytes);
+		if (ret)
+			return ret;
+		ret = venc_sw_dma_range(ctx->buffers[VENC_QDCT].paddr,
+					ctx->buffers[VENC_QDCT].size,
+					ctx->sw_layout.ring_bytes, &sw_end, &sw_write);
+		if (ret || sw_end != ctx->mem.dct_end)
+			return -EINVAL;
+	}
 
 	if (core->need_reset) {
 		core->need_reset = false;
@@ -693,27 +757,65 @@ static int venc_start_cmd(struct venc_ctx *ctx, u32 cmd)
 		venc_init_assit_buffer(ctx);
 	}
 
-	if (cmd == ENCODER_IDR || cmd == ENCODER_NON_IDR) {
+	if (picture) {
 		venc_init_dblk_buffer(ctx);
 		venc_init_reference_buffer(ctx);
-		venc_set_input_format(ctx);
 	}
-
-	if (cmd == ENCODER_IDR)
-		mb_type = HENC_MB_Type_I4MB;
-	else if (cmd == ENCODER_NON_IDR)
-		mb_type = (HENC_SKIP_RUN_AUTO << 16) | (HENC_MB_Type_AUTO << 4) |
-			  HENC_MB_Type_AUTO;
-	else
-		mb_type = 0;
-	venc_write(core, HENC_SCRATCH_D, mb_type);	/* IE_ME_MB_TYPE */
-	venc_init_ie_me_parameter(ctx);
+	if (core->sw_active) {
+		venc_write(core, HENC_SW_Y_START, dec0 ? ctx->mem.dec0_y : ctx->mem.dec1_y);
+		venc_write(core, HENC_SW_UV_START, dec0 ? ctx->mem.dec0_uv : ctx->mem.dec1_uv);
+		venc_write(core, HENC_SW_ROW_SIZE, ALIGN(ctx->coded_width, 32));
+		dma_wmb();
+	} else {
+		if (picture)
+			venc_set_input_format(ctx);
+		if (idr)
+			mb_type = HENC_MB_Type_I4MB;
+		else if (cmd == ENCODER_NON_IDR)
+			mb_type = (HENC_SKIP_RUN_AUTO << 16) | (HENC_MB_Type_AUTO << 4) |
+				  HENC_MB_Type_AUTO;
+		else
+			mb_type = 0;
+		venc_write(core, HENC_SCRATCH_D, mb_type);	/* IE_ME_MB_TYPE */
+		venc_init_ie_me_parameter(ctx);
+	}
 
 	core->hw_status = cmd;
 	reinit_completion(&core->done);
 	core->done_pending = true;
 	venc_write(core, HENC_SCRATCH_0, cmd);	/* ENCODER_STATUS */
 	venc_write(core, HENC_SCRATCH_L, ctx->slice_cfg);	/* FIXED_SLICE_CFG */
+	if (core->ucode_start_pending) {
+		venc_amrisc_start(core);
+		core->ucode_start_pending = false;
+	}
+	if (core->sw_active) {
+		/* The M8 producer defaults to two workers and five pipeline divisions. */
+		u32 batch_rows = max(1u, ctx->sw_layout.mb_rows / 2 / 5) * 2;
+		u32 row, row_bytes = ctx->sw_layout.mb_cols * VENC_SW_MB_BYTES;
+		u32 status, vlc_mask = idr ? 0x0f : 0x00110000;
+
+		ctx->sw_first_read = 0;
+		memset(&ctx->sw_header_first, 0, sizeof(ctx->sw_header_first));
+		/* Each picture has a fresh VLC setup before its first DMA input. */
+		ret = read_poll_timeout(venc_read, status, status == ENCODER_MB_HEADER &&
+					venc_read(core, VLC_INT_CONTROL) == vlc_mask,
+					50, 20000, false, core, HENC_SCRATCH_0);
+		venc_sw_sample_header(core, &ctx->sw_header_before);
+		if (ret)
+			return ret;
+		/* Give the reader time to see each producer update. */
+		for (row = batch_rows; row < ctx->sw_layout.mb_rows; row += batch_rows) {
+			venc_write(core, QDCT_MB_WR_PTR, ctx->mem.dct_start + row * row_bytes);
+			usleep_range(1000, 2000);
+			if (row == batch_rows) {
+				ctx->sw_first_read = venc_read(core, QDCT_MB_RD_PTR) -
+						     ctx->mem.dct_start;
+				venc_sw_sample_header(core, &ctx->sw_header_first);
+			}
+		}
+		venc_write(core, QDCT_MB_WR_PTR, sw_write);
+	}
 
 	return 0;
 }
@@ -818,6 +920,8 @@ static int venc_hw_init(struct venc_ctx *ctx)
 	ret = venc_poweron(core);
 	if (ret)
 		return ret;
+	core->sw_active = false;
+	core->ucode_start_pending = false;
 	venc_buffspec_init(ctx);
 	/* Restoring a session must retain which reference was last reconstructed. */
 	if (ctx->initialized) {
@@ -857,19 +961,59 @@ static int venc_hw_init(struct venc_ctx *ctx)
 	return 0;
 }
 
+static int venc_alloc_buffer(struct venc_ctx *ctx, enum venc_buffer_id id, u32 size)
+{
+	struct device *dev = ctx->core->dev;
+	unsigned long attrs = id == VENC_INPUT ? DMA_ATTR_WRITE_COMBINE : 0;
+	dma_addr_t address;
+	void *buffer;
+
+	if (ctx->sw_mix) {
+		/* Use available buddy blocks, with neither reclaim flag set. */
+		buffer = dma_alloc_noncoherent(dev, size, &address, DMA_BIDIRECTIONAL,
+					       __GFP_NOWARN);
+		if (!buffer)
+			return -ENOMEM;
+		if (!IS_ALIGNED(address, PAGE_SIZE) || (u64)address > (u64)U32_MAX + 1 - size) {
+			dma_free_noncoherent(dev, size, buffer, address, DMA_BIDIRECTIONAL);
+			return -EINVAL;
+		}
+		dma_sync_single_for_device(dev, address, size, DMA_BIDIRECTIONAL);
+	} else {
+		buffer = dma_alloc_attrs(dev, size, &address, GFP_KERNEL, attrs);
+		if (!buffer)
+			return -ENOMEM;
+		if (id == VENC_INPUT)
+			memset(buffer, 0, size);
+	}
+	ctx->buffers[id].vaddr = buffer;
+	ctx->buffers[id].paddr = address;
+	ctx->buffers[id].size = size;
+	return 0;
+}
+
 static void venc_free_buffers(struct venc_ctx *ctx)
 {
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_SIZE(ctx->buffers); i++) {
-		if (ctx->buffers[i].vaddr)
-			dma_free_attrs(ctx->core->dev, ctx->buffers[i].size,
-				       ctx->buffers[i].vaddr, ctx->buffers[i].paddr,
-				       i == VENC_INPUT ? DMA_ATTR_WRITE_COMBINE : 0);
+		if (ctx->buffers[i].vaddr) {
+			if (ctx->sw_mix)
+				dma_free_noncoherent(ctx->core->dev, ctx->buffers[i].size,
+						     ctx->buffers[i].vaddr, ctx->buffers[i].paddr,
+						     DMA_BIDIRECTIONAL);
+			else
+				dma_free_attrs(ctx->core->dev, ctx->buffers[i].size,
+					       ctx->buffers[i].vaddr, ctx->buffers[i].paddr,
+					       i == VENC_INPUT ? DMA_ATTR_WRITE_COMBINE : 0);
+		}
 		ctx->buffers[i].vaddr = NULL;
 		ctx->buffers[i].paddr = 0;
 		ctx->buffers[i].size = 0;
 	}
+	vfree(ctx->sw_prev_y);
+	ctx->sw_prev_y = NULL;
+	ctx->sw_prev_y_ready = false;
 }
 
 static int venc_alloc_buffers(struct venc_ctx *ctx)
@@ -881,33 +1025,49 @@ static int venc_alloc_buffers(struct venc_ctx *ctx)
 		[VENC_INTRA_PRED] = 0x80000,
 		/* MFDIN supplies raw input independently of the QDCT ring. */
 		[VENC_QDCT] = PAGE_SIZE,
+		[VENC_SW_QP] = 0x8000,
 	};
 	unsigned int i;
+	int ret;
 
 	for (i = VENC_REF0; i < ARRAY_SIZE(ctx->buffers); i++) {
+		u32 size = sizes[i];
+
 		/* JPEG uses the firmware workspace and bitstream buffer. */
 		if (ctx->dst_fmt == V4L2_PIX_FMT_JPEG &&
 		    i != VENC_WORKSPACE && i != VENC_STREAM)
 			continue;
-		ctx->buffers[i].size = sizes[i];
+		if (i == VENC_SW_QP && !ctx->sw_mix)
+			continue;
+		if (i == VENC_QDCT && ctx->sw_mix)
+			size = PAGE_ALIGN(ctx->sw_layout.ring_bytes + VENC_SW_RING_ALIGN);
 		if (i == VENC_REF0 || i == VENC_REF1)
 			/* Reference canvases are NV12, independent of input format. */
-			ctx->buffers[i].size = PAGE_ALIGN(ALIGN(ctx->coded_width, 32) *
-					ALIGN(ctx->height, 16) * 3 / 2);
+			size = PAGE_ALIGN(ALIGN(ctx->coded_width, 32) *
+					  ALIGN(ctx->height, 16) * 3 / 2);
 		else if (i == VENC_INTER_BITS || i == VENC_INTRA_BITS)
 			/* LMEM DMA writes 4 bytes/MB with each row aligned to 64 bytes. */
-			ctx->buffers[i].size = PAGE_ALIGN(ALIGN(ctx->coded_width / 16 * 4, 64) *
-					DIV_ROUND_UP(ctx->height, 16));
-		ctx->buffers[i].vaddr = dma_alloc_coherent(ctx->core->dev,
-			ctx->buffers[i].size, &ctx->buffers[i].paddr, GFP_KERNEL);
-		if (!ctx->buffers[i].vaddr) {
-			dev_err(ctx->core->dev, "DMA region %u (%u bytes) unavailable\n",
-				i, ctx->buffers[i].size);
+			size = PAGE_ALIGN(ALIGN(ctx->coded_width / 16 * 4, 64) *
+					  DIV_ROUND_UP(ctx->height, 16));
+		ret = venc_alloc_buffer(ctx, i, size);
+		if (ret) {
+			dev_err(ctx->core->dev, "DMA region %u (%u bytes) unavailable (%d)\n",
+				i, size, ret);
 			venc_free_buffers(ctx);
-			return -ENOMEM;
+			return ret;
 		}
 	}
 
+	if (ctx->sw_mix) {
+		u32 end, write;
+
+		if (venc_sw_dma_range(ctx->buffers[VENC_QDCT].paddr,
+				      ctx->buffers[VENC_QDCT].size,
+				      ctx->sw_layout.ring_bytes, &end, &write)) {
+			venc_free_buffers(ctx);
+			return -EINVAL;
+		}
+	}
 	return 0;
 }
 
@@ -915,20 +1075,10 @@ static int venc_alloc_staging(struct venc_ctx *ctx)
 {
 	u32 size = PAGE_ALIGN(venc_staging_bytes(ctx->src, ctx->coded_width,
 					       ctx->height));
-	dma_addr_t address;
-	void *buffer;
 
 	if (ctx->buffers[VENC_INPUT].vaddr)
 		return 0;
-	buffer = dma_alloc_attrs(ctx->core->dev, size, &address, GFP_KERNEL,
-				 DMA_ATTR_WRITE_COMBINE);
-	if (!buffer)
-		return -ENOMEM;
-	memset(buffer, 0, size);
-	ctx->buffers[VENC_INPUT].vaddr = buffer;
-	ctx->buffers[VENC_INPUT].paddr = address;
-	ctx->buffers[VENC_INPUT].size = size;
-	return 0;
+	return venc_alloc_buffer(ctx, VENC_INPUT, size);
 }
 
 /*
@@ -1075,6 +1225,19 @@ static int venc_update_sps(struct venc_ctx *ctx)
 	return 0;
 }
 
+static int venc_configure_sw_mix(struct venc_ctx *ctx)
+{
+	ctx->sw_mix = venc_sw_mix && ctx->dst_fmt == V4L2_PIX_FMT_H264 &&
+		      ctx->src->fourcc == V4L2_PIX_FMT_NV12M &&
+		      ctx->coded_width <= 640 && ctx->height <= 360 &&
+		      ctx->rc_enable && ctx->rc_config.bitrate &&
+		      ctx->rc_config.bitrate <= 500000;
+	ctx->sw_reference_ready = false;
+	if (!ctx->sw_mix)
+		return 0;
+	return venc_sw_layout_init(&ctx->sw_layout, ctx->width, ctx->height, ctx->coded_width);
+}
+
 static int venc_hw_start(struct venc_ctx *ctx)
 {
 	struct venc_core *core = ctx->core;
@@ -1084,11 +1247,21 @@ static int venc_hw_start(struct venc_ctx *ctx)
 
 	ctx->coded_width = venc_coded_width(ctx);
 	mutex_lock(ctx->ctrl_handler.lock);
+	ret = venc_configure_sw_mix(ctx);
 	ctx->slice_cfg = venc_slice_cfg(ctx);
 	mutex_unlock(ctx->ctrl_handler.lock);
+	if (ret)
+		return ret;
 	ret = venc_alloc_buffers(ctx);
 	if (ret)
 		return ret;
+	if (ctx->sw_mix) {
+		ctx->sw_prev_y = vmalloc((size_t)ctx->width * ctx->height);
+		if (!ctx->sw_prev_y) {
+			ret = -ENOMEM;
+			goto err_free;
+		}
+	}
 
 	ret = request_firmware(&ctx->fw, fw_name, core->dev);
 	if (ret) {
@@ -1098,6 +1271,17 @@ static int venc_hw_start(struct venc_ctx *ctx)
 	if (ctx->fw->size != VENC_MC_SIZE) {
 		ret = -EINVAL;
 		goto err_firmware;
+	}
+	if (ctx->sw_mix) {
+		ret = request_firmware(&ctx->sw_fw, VENC_SW_FW_NAME, core->dev);
+		if (ret) {
+			dev_err(core->dev, "missing firmware %s\n", VENC_SW_FW_NAME);
+			goto err_firmware;
+		}
+		if (ctx->sw_fw->size != VENC_MC_SIZE) {
+			ret = -EINVAL;
+			goto err_firmware;
+		}
 	}
 
 	for (i = 0; i < 9; i++) {
@@ -1148,7 +1332,9 @@ static int venc_hw_start(struct venc_ctx *ctx)
 			ret = -ENOMEM;
 			goto err_stop_hw;
 		}
+		venc_buffer_for_cpu(ctx, VENC_STREAM, size);
 		memcpy(ctx->sps_pps, venc_stream_vaddr(ctx), size);
+		venc_buffer_for_device(ctx, VENC_STREAM, size);
 		ctx->sps_pps_size = size;
 		ctx->sps_pps_valid = true;
 		ret = venc_update_sps(ctx);
@@ -1177,6 +1363,8 @@ err_canvas:
 	for (i--; i >= 0; i--)
 		meson_canvas_free(core->canvas, ctx->canvas[i]);
 err_firmware:
+	release_firmware(ctx->sw_fw);
+	ctx->sw_fw = NULL;
 	release_firmware(ctx->fw);
 	ctx->fw = NULL;
 err_free:
@@ -1197,6 +1385,8 @@ static void venc_session_release(struct venc_ctx *ctx)
 	kfree(ctx->sps_pps);
 	ctx->sps_pps = NULL;
 	ctx->sps_pps_valid = false;
+	release_firmware(ctx->sw_fw);
+	ctx->sw_fw = NULL;
 	release_firmware(ctx->fw);
 	ctx->fw = NULL;
 	venc_free_buffers(ctx);
@@ -1263,7 +1453,10 @@ static void venc_light_reset(struct venc_ctx *ctx)
 	struct venc_core *core = ctx->core;
 	int ret;
 
+	WRITE_ONCE(core->done_pending, false);
+	venc_write(core, HCODEC_ASSIST_MBOX2_MASK, 0);
 	venc_amrisc_stop(core);
+	synchronize_irq(core->irq);
 	venc_poweroff(core);
 	mdelay(30);
 	ret = venc_hw_init(ctx);
@@ -1277,6 +1470,200 @@ static void venc_light_reset(struct venc_ctx *ctx)
 /* ---------------------------------------------------------------------
  * Frame processing
  */
+
+static void venc_log_sw_header(struct venc_core *core, const char *phase,
+			       const struct venc_sw_header_state *state)
+{
+	dev_err(core->dev, "SW_MIX stall: header %s qdct=%08x pause=%08x vlc_irq=%08x input=%08x mb=%08x pending=%08x\n",
+		phase, state->qdct, state->pause, state->vlc_irq, state->vlc_input,
+		state->vlc_info, state->pending);
+}
+
+static void venc_log_sw_stall(struct venc_ctx *ctx)
+{
+	struct venc_core *core = ctx->core;
+	struct venc_sw_header_state stall;
+
+	if (!core->sw_active)
+		return;
+	venc_sw_sample_header(core, &stall);
+	dev_err(core->dev, "SW_MIX stall: pc=%04x status=%u qdct first_read=%u read=%u write=%u bytes=%u pos=%08x\n",
+		venc_read(core, HCODEC_MPC_W), venc_read(core, HENC_SCRATCH_0),
+		ctx->sw_first_read,
+		venc_read(core, QDCT_MB_RD_PTR) - ctx->mem.dct_start,
+		venc_read(core, QDCT_MB_WR_PTR) - ctx->mem.dct_start,
+		venc_read(core, VLC_TOTAL_BYTES), venc_read(core, VLC_PIC_POSITION));
+	dev_err(core->dev, "SW_MIX stall: mcpu req=%08x mask=%08x group=%08x qdct ctrl=%08x mem=%08x level=%08x buff=%08x dct=%08x q=%08x\n",
+		venc_read(core, HCODEC_MCPU_INTR_REQ), venc_read(core, HCODEC_MCPU_INTR_MSK),
+		venc_read(core, HCODEC_MCPU_INTR_GRP), venc_read(core, QDCT_MB_CONTROL),
+		venc_read(core, QDCT_MB_MEM_CTL), venc_read(core, QDCT_MB_LEVEL),
+		venc_read(core, QDCT_MB_BUFF), venc_read(core, QDCT_DCT_STATUS),
+		venc_read(core, QDCT_Q_STATUS));
+	venc_log_sw_header(core, "before-first", &ctx->sw_header_before);
+	venc_log_sw_header(core, "after-first", &ctx->sw_header_first);
+	venc_log_sw_header(core, "timeout", &stall);
+}
+
+static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b);
+static int venc_encode_picture(struct venc_ctx *ctx, bool idr, unsigned long room);
+
+static int venc_reload_mode(struct venc_ctx *ctx, bool sw)
+{
+	struct venc_core *core = ctx->core;
+	int ret;
+
+	WRITE_ONCE(core->done_pending, false);
+	venc_write(core, HCODEC_ASSIST_MBOX2_MASK, 0);
+	venc_amrisc_stop(core);
+	synchronize_irq(core->irq);
+	/* The Meson8b DOS_SW_RESET1 domain is used by HCODEC power-on too. */
+	venc_write(core, DOS_SW_RESET1, 0xffffffff);
+	venc_write(core, DOS_SW_RESET1, 0);
+	udelay(10);
+	venc_write(core, HCODEC_ASSIST_MMC_CTRL1, 0x2);
+	core->sw_active = sw;
+	ret = venc_loadmc(ctx);
+	if (ret) {
+		venc_light_reset(ctx);
+		return ret;
+	}
+	core->ucode_start_pending = true;
+	core->need_reset = true;
+	return 0;
+}
+
+static int venc_switch_to_sw(struct venc_ctx *ctx, struct vb2_buffer *b, bool idr)
+{
+	int ret;
+
+	ret = venc_stage_input(ctx, b);
+	if (ret)
+		return ret;
+	if (ctx->core->sw_active) {
+		ret = venc_reload_mode(ctx, false);
+		if (ret)
+			return ret;
+	}
+
+	/* The vendor prepares intra data and then inter data for each P picture. */
+	ret = venc_encode_picture(ctx, true, VENC_BITSTREAM_SIZE);
+	if (ret < 0)
+		return ret;
+	if (!idr) {
+		ret = venc_encode_picture(ctx, false, VENC_BITSTREAM_SIZE);
+		if (ret < 0)
+			return ret;
+	}
+	return venc_reload_mode(ctx, true);
+}
+
+static int venc_stage_sw_input(struct venc_ctx *ctx, struct vb2_buffer *b, bool idr)
+{
+	struct v4l2_pix_format_mplane pix = { .width = ctx->width, .height = ctx->height };
+	struct venc_sw_frame input = {}, reference = {};
+	struct venc_sw_plane previous_luma = {
+		ctx->sw_prev_y, ctx->width, (size_t)ctx->width * ctx->height,
+	};
+	struct venc_core *core = ctx->core;
+	enum venc_buffer_id ref = VENC_REF0;
+	bool planar;
+	int ret, sync_ret;
+	ktime_t start;
+
+	if (!idr) {
+		u32 canvas = ctx->ref_canvas & 0xff;
+		u32 width = ALIGN(ctx->coded_width, 32);
+		u32 bytes = width * ALIGN(ctx->height, 16);
+
+		if (!ctx->sw_reference_ready ||
+		    (canvas != ctx->canvas[0] && canvas != ctx->canvas[3]))
+			return -EINVAL;
+		ref = canvas == ctx->canvas[0] ? VENC_REF0 : VENC_REF1;
+		if (!ctx->buffers[ref].vaddr || ctx->buffers[ref].size < bytes * 3 / 2)
+			return -EINVAL;
+		reference.y = (struct venc_sw_plane) { ctx->buffers[ref].vaddr, width, bytes };
+		reference.uv = (struct venc_sw_plane) {
+			(u8 *)ctx->buffers[ref].vaddr + bytes, width, bytes / 2,
+		};
+	}
+	if (!core->sw_active || !idr) {
+		ret = venc_switch_to_sw(ctx, b, idr);
+		if (ret)
+			return ret;
+	}
+	ret = venc_input_wait(b);
+	if (ret)
+		return ret;
+	venc_fill_source_fmt(&pix, ctx->src, ctx->src_fourcc);
+	planar = pix.num_planes == 2;
+	input.nv21 = ctx->src->fourcc == V4L2_PIX_FMT_NV21M;
+	input.y.stride = pix.plane_fmt[0].bytesperline;
+	input.y.size = vb2_get_plane_payload(b, 0);
+	if (b->num_planes != pix.num_planes || input.y.size > vb2_plane_size(b, 0))
+		return -EINVAL;
+	input.y.data = venc_input_begin_cpu(b, 0);
+	if (!input.y.data)
+		return -EFAULT;
+	if (planar) {
+		input.uv.stride = pix.plane_fmt[1].bytesperline;
+		input.uv.size = vb2_get_plane_payload(b, 1);
+		if (input.uv.size > vb2_plane_size(b, 1)) {
+			ret = -EINVAL;
+			goto end_y;
+		}
+		input.uv.data = venc_input_begin_cpu(b, 1);
+		if (!input.uv.data) {
+			ret = -EFAULT;
+			goto end_y;
+		}
+	} else {
+		size_t offset = input.y.stride * ctx->height;
+
+		if (input.y.size <= offset) {
+			ret = -EINVAL;
+			goto end_y;
+		}
+		input.uv = (struct venc_sw_plane) {
+			input.y.data + offset, input.y.stride, input.y.size - offset,
+		};
+		input.y.size = offset;
+	}
+	/* Completion and publication have made the previous picture a reference. */
+	dma_rmb();
+	start = ktime_get();
+	if (!idr)
+		venc_buffer_for_cpu(ctx, ref, ctx->buffers[ref].size);
+	venc_buffer_for_cpu(ctx, VENC_QDCT, ctx->buffers[VENC_QDCT].size);
+	ret = venc_sw_pack(&ctx->sw_layout, ctx->buffers[VENC_QDCT].vaddr,
+			   ctx->buffers[VENC_QDCT].size, &input, idr ? NULL : &reference,
+			   ctx->sw_prev_y_ready ? &previous_luma : NULL);
+	venc_buffer_for_device(ctx, VENC_QDCT, ctx->buffers[VENC_QDCT].size);
+	if (!idr)
+		venc_buffer_for_device(ctx, ref, ctx->buffers[ref].size);
+	if (!ret) {
+		u32 row;
+
+		/* Reconstructed pixels remain the prediction source for the residual. */
+		ctx->sw_prev_y_ready = false;
+		for (row = 0; row < ctx->height; row++)
+			memcpy(ctx->sw_prev_y + row * ctx->width,
+			       input.y.data + row * input.y.stride, ctx->width);
+	}
+	if (planar) {
+		sync_ret = venc_input_end_cpu(b, 1);
+		if (!ret)
+			ret = sync_ret;
+	}
+end_y:
+	sync_ret = venc_input_end_cpu(b, 0);
+	if (!ret)
+		ret = sync_ret;
+	if (!ret) {
+		core->copied_frames++;
+		core->copy_ns += ktime_to_ns(ktime_sub(ktime_get(), start));
+	}
+	return ret;
+}
 
 static void venc_copy_rows(u8 *dst, u32 dst_stride, u8 *src, u32 src_stride,
 			  u32 row_bytes, u32 rows, u32 src_size)
@@ -1353,9 +1740,11 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 		if (!src)
 			return -EFAULT;
 		start = ktime_get();
+		venc_buffer_for_cpu(ctx, VENC_INPUT, ctx->buffers[VENC_INPUT].size);
 		venc_copy_rows(dst, width, src, stride, ctx->width, ctx->height, bytes);
 		venc_copy_rows(dst + width * rows, width, src + offset, stride,
 			       ctx->width, ctx->height / 2, bytes - offset);
+		venc_buffer_for_device(ctx, VENC_INPUT, ctx->buffers[VENC_INPUT].size);
 		ret = venc_input_end_cpu(b, 0);
 		if (ret)
 			return ret;
@@ -1406,21 +1795,27 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 	staging = ctx->buffers[VENC_INPUT].paddr;
 	dst = ctx->buffers[VENC_INPUT].vaddr;
 	start = ktime_get();
+	venc_buffer_for_cpu(ctx, VENC_INPUT, ctx->buffers[VENC_INPUT].size);
 	for (i = 0; i < fmt->planes; i++) {
 		width = venc_canvas_bytes(fmt, ctx->coded_width, i);
 		src = venc_input_begin_cpu(b, i);
-		if (!src)
-			return -EFAULT;
+		if (!src) {
+			ret = -EFAULT;
+			break;
+		}
 		venc_copy_rows(dst, width, src, pix.plane_fmt[i].bytesperline,
 			       ctx->width * fmt->halves[i] / 2,
 			       ctx->height / fmt->vsub[i], vb2_plane_size(b, i));
 		ret = venc_input_end_cpu(b, i);
 		if (ret)
-			return ret;
+			break;
 		ctx->input[i] = staging;
 		staging += width * rows / fmt->vsub[i];
 		dst += width * rows / fmt->vsub[i];
 	}
+	venc_buffer_for_device(ctx, VENC_INPUT, ctx->buffers[VENC_INPUT].size);
+	if (ret)
+		return ret;
 	dma_wmb();
 	ctx->core->copied_frames++;
 	ctx->core->copy_ns += ktime_to_ns(ktime_sub(ktime_get(), start));
@@ -1443,6 +1838,8 @@ static void venc_frame_done(struct venc_ctx *ctx, bool idr)
 	tmp = ctx->dblk_canvas;
 	ctx->dblk_canvas = ctx->ref_canvas;
 	ctx->ref_canvas = tmp;
+	ctx->sw_reference_ready = true;
+	ctx->sw_prev_y_ready = !!ctx->sw_prev_y;
 }
 
 static int venc_account_picture(struct venc_ctx *ctx, bool idr, u32 bytes, int result);
@@ -1456,10 +1853,10 @@ static int venc_encode_picture(struct venc_ctx *ctx, bool idr, unsigned long roo
 	int ret;
 
 	ret = venc_start_cmd(ctx, idr ? ENCODER_IDR : ENCODER_NON_IDR);
-	if (ret)
+	if (ret && ret != -ETIMEDOUT)
 		return ret;
-
-	ret = venc_wait_cmd(core, done_code);
+	if (!ret)
+		ret = venc_wait_cmd(core, done_code);
 	/*
 	 * The microcode reports IDR_DONE for P pictures too; like the vendor
 	 * driver, accept either picture done code.
@@ -1476,6 +1873,8 @@ static int venc_encode_picture(struct venc_ctx *ctx, bool idr, unsigned long roo
 		else
 			dev_err(core->dev, "encode %s failed (%d), hw_status %u\n",
 				idr ? "IDR" : "NON_IDR", ret, core->hw_status);
+		if (ret == -ETIMEDOUT)
+			venc_log_sw_stall(ctx);
 		venc_light_reset(ctx);
 		return ret;
 	}
@@ -1502,7 +1901,7 @@ static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
 	s32 ceiling = idr ? ctx->rc.qp_max : venc_rc_p_ceiling(&ctx->rc);
 	int size, ret;
 
-	ret = venc_stage_input(ctx, src);
+	ret = ctx->sw_mix ? venc_stage_sw_input(ctx, src, idr) : venc_stage_input(ctx, src);
 	if (ret)
 		return venc_account_picture(ctx, idr, 0, ret);
 	room = hdr < room ? room - hdr : 0;
@@ -1532,7 +1931,9 @@ static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
 	if (ctx->limit.terminal || !venc_rate_limit_fits(&ctx->limit, hdr + size))
 		return venc_account_picture(ctx, idr, hdr + size, 0);
 
+	venc_buffer_for_cpu(ctx, VENC_STREAM, size);
 	ret = venc_capture_write(dst, ctx->sps_pps, hdr, venc_stream_vaddr(ctx), size);
+	venc_buffer_for_device(ctx, VENC_STREAM, size);
 	if (ret)
 		return venc_account_picture(ctx, idr, 0, ret);
 	ret = venc_account_picture(ctx, idr, hdr + size, 0);
@@ -2699,6 +3100,7 @@ module_platform_driver(meson_venc_driver);
 
 MODULE_DESCRIPTION("Meson8b HCODEC H.264/JPEG V4L2 m2m encoder");
 MODULE_FIRMWARE(VENC_FW_NAME);
+MODULE_FIRMWARE(VENC_SW_FW_NAME);
 MODULE_FIRMWARE(VENC_JPEG_FW_NAME);
 MODULE_AUTHOR("YoungSx");
 MODULE_LICENSE("GPL");

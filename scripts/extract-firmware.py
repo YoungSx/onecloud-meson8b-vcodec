@@ -175,11 +175,12 @@ def main():
     # AVC encoder: MicroCode[] of h264_enc_mix_dump_dblk.h (the vendor M8B
     # FULL-mode default, mix_dump_mc_dblk with enable_dblk=1), zero-padded to
     # one 16K IMEM image (vendor amvenc_loadmc memcpy's MC_SIZE bytes).
-    avc_enc = manifest["avc_enc"]
-    blob = _load_vendor(avc_enc, manifest["commit"]).ljust(16 * 1024, b"\0")
-    if hashlib.sha256(blob).hexdigest() != avc_enc["output_sha256"]:
-        raise ValueError("AVC encoder firmware output checksum or layout mismatch")
-    outputs.append((blob, ROOT / "firmware/meson/venc/meson8b_avc_enc.bin"))
+    for name in ("avc_enc", "avc_sw_mix"):
+        image = manifest[name]
+        blob = _load_vendor(image, manifest["commit"]).ljust(16 * 1024, b"\0")
+        if hashlib.sha256(blob).hexdigest() != image["output_sha256"]:
+            raise ValueError(f"{name} firmware output checksum or layout mismatch")
+        outputs.append((blob, ROOT / f"firmware/meson/venc/meson8b_{name}.bin"))
 
     # MPEG-4 part 2: vmpeg4_mc_5[] (the vendor MPEG4_5 variant used for
     # DivX/Xvid content), zero-padded to one 16K IMEM image.

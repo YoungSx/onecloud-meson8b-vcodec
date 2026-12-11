@@ -65,6 +65,7 @@ def checked_package(package):
     firmware_files = {n for n in files if n.startswith('firmware/')}
     optional_fw = {
         'firmware/' + SHARED_OVERLAY_FILE,
+        'firmware/meson/venc/meson8b_avc_sw_mix.bin',
         'firmware/meson/vdec/meson8b_h263.bin',
         'firmware/meson/vdec/meson8b_jpeg.bin',
         'firmware/meson/vdec/meson8b_mpeg4_3.bin',

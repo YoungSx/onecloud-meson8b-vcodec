@@ -24,10 +24,12 @@
 #include "hcodec_regs.h"
 #include "rate-control.h"
 #include "rate-limit.h"
+#include "sw-mix.h"
 
 #define VENC_BITSTREAM_SIZE	0x100000
 #define VENC_MC_SIZE		(4096 * 4)
 #define VENC_FW_NAME		"meson/venc/meson8b_avc_enc.bin"
+#define VENC_SW_FW_NAME		"meson/venc/meson8b_avc_sw_mix.bin"
 #define VENC_JPEG_FW_NAME	"meson/venc/meson8b_jpeg_enc.bin"
 
 struct venc_core {
@@ -59,6 +61,7 @@ struct venc_core {
 	u32 hw_status;
 	bool need_reset;
 	bool running;
+	bool sw_active, ucode_start_pending;
 	bool done_pending;
 	struct completion done;
 	struct mutex lock;
@@ -84,7 +87,11 @@ struct venc_format {
 enum venc_buffer_id {
 	VENC_INPUT, VENC_REF0, VENC_REF1, VENC_WORKSPACE, VENC_STREAM,
 	VENC_INTER_BITS, VENC_INTER_MV, VENC_INTRA_BITS, VENC_INTRA_PRED,
-	VENC_QDCT, VENC_BUFFER_COUNT,
+	VENC_QDCT, VENC_SW_QP, VENC_BUFFER_COUNT,
+};
+
+struct venc_sw_header_state {
+	u32 qdct, pause, vlc_irq, vlc_input, vlc_info, pending;
 };
 
 struct venc_ctx {
@@ -140,7 +147,13 @@ struct venc_ctx {
 		dma_addr_t paddr;
 		u32 size;
 	} buffers[VENC_BUFFER_COUNT];
-	const struct firmware *fw;
+	const struct firmware *fw, *sw_fw;
+	struct venc_sw_layout sw_layout;
+	u8 *sw_prev_y;
+	bool sw_prev_y_ready;
+	struct venc_sw_header_state sw_header_before, sw_header_first;
+	u32 sw_first_read;
+	bool sw_mix, sw_reference_ready;
 
 	struct {
 		u32 dct_start, dct_end;
