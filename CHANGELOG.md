@@ -7,6 +7,23 @@ changed.
 
 ## Unreleased
 
+## v0.6.40 — 2026-12-11
+
+- Reuse H.264 per-picture analysis buffers and allocate HEVC motion vectors
+  for the reference slots in use. Preserve addresses published to hardware
+  until the session stops.
+- Stage compressed MMAP input in one DMA workspace for the shared GE2D
+  CAPTURE path, with source-change and fatal-queue shutdown checks.
+- Avoid an empty LAST on matching initial HEVC CAPTURE negotiation and
+  report the compressed OUTPUT minimum size through format negotiation.
+- Recover modules belonging to an interrupted systemd load and make
+  installation rollback and firmware journal updates durable.
+- Reclaim shared-transcode worker groups when their launchers exit and
+  bind offline validation to the input and HLS segment hashes.
+- Record the default v0.6.39 power-cycle recovery and retain the pending
+  shared-stream reliability, full 1080p throughput and independent boot
+  recovery acceptance.
+
 ## v0.6.39 — 2026-12-11
 
 - Select SW_MIX for low-rate H.264 NV12 sessions. Gate macroblock DMA on
