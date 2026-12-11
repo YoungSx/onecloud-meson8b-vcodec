@@ -6279,3 +6279,56 @@ OneCloud S805 / 5.15.79-meson，运行包源 `f97942e`，SHA-256
 共享长片、复杂内容的低目标饱和以及严格 CBR 仍有独立验收条件。
 [发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.38) ·
 [#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)
+
+## 12-11 H.264 300 kbps 与复杂 P 帧的 FULL 模式边界
+
+OneCloud S805 / 5.15.79-meson，在役 v0.6.38（`f97942e`）。NV12
+输入由工作机的 `encode-test` 生成，帧率为 30000/1001。成功组均经
+V4L2 核对 PTS、LAST/EOS，并用原版 FFmpeg 检查逐帧全平面。完整码率按
+裸 H.264 字节和媒体时长计算。
+
+| 320×240 静态，12 帧 | 实测 kbps | 最低 Y/U/V PSNR dB |
+| --- | ---: | --- |
+| GOP 12，目标 300 kbps | 175.3 | 40.21/48.86/46.41 |
+| GOP 2，目标 300 kbps | 508.4 | 32.83/43.01/39.26 |
+| GOP 2，固定 I/P QP 51/32 | 835.0 | 22.90/40.07/37.53 |
+
+末组六幅 IDR 的 1,800 个宏块均采用 4×4 帧内预测，非残差宏块语法占
+124,674 bit，已超整段 120,120 bit 的目标预算。FULL 模式强制 16×16
+后首幅 IDR 的硬件命令以 `ETIMEDOUT` 结束，CAPTURE 载荷为零。
+
+640×360 运动样片在固定 I/P QP32 下取前 6 帧。原模块五幅 P 的
+CAVLC 宏块语法中约 65.1% 为非残差开销，已知二维平移在内部块中
+命中 83/3990。保留原 IE 管线和参考选择时，各组 6/6 通过。
+
+| 设置 | 五幅 P 按各自媒体时长计 kbps |
+| --- | ---: |
+| v0.6.38 默认设置 | 1281.2 |
+| 半像素位 | 1281.2，整段与原版逐字节一致 |
+| 子像素位 | 1293.0 |
+| 半像素与子像素位 | 1289.9 |
+
+包含备用 IE 管线、参考选择及阈值的完整设置在首个 P 帧超时。
+16×16、完整运动搜索、半像素及隔离双位候选的模块 SHA-256 分别为
+`f28d8cb57b7ba85a4e715aa68b0b405eb42fd78df38c44bdcd7ec60f787e45fe`、
+`02d11b3cc250b5bc9679e335dc3aa7e9a26291da6c5951933305407132a1facd`、
+`23c61b68c9cb15832101b0ceccdf0c161d0851cc5ad2b290aff57e8299bc06bf`、
+`428a771b6d9acb199807162060d7a9c4fdff78e375a4d8ea5cfa7038b4946645`。
+
+300 kbps 加 2 KiB CPB 在首幅返回 `EIO`，交付零字节。500 kbps 加
+14 KiB CPB 在第三幅返回 `EIO`，先交付的 2 幅与无预算对照的对应
+前缀逐字节一致，独立解码通过。两者均记录一次预算违规并进入终态，
+重开会话完整交付 6 幅。试验仅串行临时替换编码模块，回退 v0.6.38 后
+核对模块标识、启动标识、三处系统文件页、五项服务、三项 HTTP、
+帧池和 ext4 错误计数。校验原件保存在工作区外。
+
+工作机使用原版 FFmpeg/libx264，对同一静态 GOP 2 及 60 帧运动 GOP 30
+分别得到 290.0 与 497.7 kbps，最低 Y PSNR 分别为 40.41 和 42.04 dB。
+厂商的 SW_MIX 有独立的 3040 字微码和 864 字节宏块记录。按厂商发布
+写指针的算法，320×240 基础输入环需要 260,096 字节和独立 QP 表，
+当前 FULL 使用的 QDCT 环为 4 KiB。SW_MIX 接入还需验证宏块和 QP 的
+DMA 发布、模式切换与参考画布交接。GOP 2 的 300 kbps、复杂 P 帧低
+目标及严格 CBR 继续由 #24 跟踪。
+[厂商 SW_MIX 选择](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/encoder.c#L321) ·
+[厂商宏块提交](https://github.com/khadas/libencoder/blob/bfee62dad4f7ebb6d1705df8522da871dcad861e/amvenc_264/bjunion_enc/enc/m8_enc/m8venclib.cpp#L2751) ·
+[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24)

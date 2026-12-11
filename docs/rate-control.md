@@ -233,6 +233,20 @@ container and network overhead. Each run contains 60 pictures. Non-noise
 inputs pass 30 dB per plane; noise fails that quality gate. Rejecting CBR and
 recovering normal encoding do not implement strict CBR.
 
+v0.6.38 实机用同一 320×240 静态样片和 300 kbps 目标对照 GOP 12 与
+GOP 2，分别得到 175.3 与 508.4 kbps。GOP 2 固定 I/P QP 为 51/32 时，
+六幅 IDR 的非残差宏块语法已超过整段预算。640×360 运动片的实测
+P 帧码量主要来自非残差语法，隔离测试的运动搜索精度设置均未降低码率。
+显式 CPB 超限返回 `EIO`，新会话恢复交付。见
+[FULL 模式实机记录](validation-records.md#12-11-h264-300-kbps-与复杂-p-帧的-full-模式边界)。
+
+On v0.6.38, the same 320×240 static input at a 300 kbps target produced
+175.3 kbps with GOP 12 and 508.4 kbps with GOP 2. With GOP 2 at fixed
+I/P QPs 51/32, the six IDRs' non-residual macroblock syntax alone exceeded
+the clip budget. Non-residual syntax also dominated the 640×360 motion
+sample's P pictures. The tested motion search settings gave no rate reduction.
+Explicit CPB exhaustion returned `EIO` and a fresh session encoded normally.
+
 OpenList 默认 `warn` 跟踪目标并报告实测 HLS 偏差。官方 V4L2 路径的
 `downscale` 在峰值/缓冲留空时按试编码平均码率选择尺寸，不宣称 CPB
 保证。显式强制预算须使用原生支持相应选项的编码器；不为此 fork FFmpeg。
