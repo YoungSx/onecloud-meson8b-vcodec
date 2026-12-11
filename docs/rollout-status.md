@@ -16,6 +16,15 @@ DMA-BUF 和 ext4 状态均复核通过。保留完整 v0.6.38 运行包和原安
 [正式发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.39) ·
 [SW_MIX 验收](validation-records.md#12-11-sw_mix-低码率验收)
 
+12-11 用户重新上电后，16:09 UTC 确认同一 v0.6.39 自动加载，服务在启动后
+22.86 秒进入 active。包清单、已加载三个模块的 build ID、默认 NEON、空帧池、
+DMA-BUF 归零、根分区可写和 ext4 错误为零均通过。两轮系统文件页与业务核对
+通过，随后原版 FFmpeg 小尺寸硬解 12/12 的全平面散列和相对 PTS 与主机参考
+一致。此前 31 帧候选视频链在网络失联后结束状态未确认，媒体与诊断在 tmpfs
+中随掉电消失，持久 journal 未找到该次试验记录。自动回退和异常重启验收
+继续开放。
+[重新上电复核](validation-records.md#12-11-失联后重新上电复核)
+
 **此前在役 v0.6.38**（源 `f97942e0211d9962791e2915012747325db6e68b`）。
 12-11 05:41 UTC 接受热部署，运行包 SHA-256 为
 `6640d1b0e52c3603b2c6018835844abcfea8b1f3105e9e809b82eda0ec077f74`。

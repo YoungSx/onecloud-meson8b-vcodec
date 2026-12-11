@@ -6543,3 +6543,27 @@ FFmpeg，但下一次编码入队均在 IRQ 后。该空档累计 1.170 秒、�
 见 [FFmpeg n8.1.3](https://github.com/FFmpeg/FFmpeg/blob/n8.1.3/libavcodec/v4l2_m2m_enc.c#L287)。
 采样后的模块、启动标识、系统文件页和业务通过核对。完整 60 秒 1.3× 验收
 继续由 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) 跟踪。
+
+## 12-11 失联后重新上电复核
+
+15:50 UTC 启动隔离 GStreamer 1.24.2 的 31 帧视频链后，SSH 和终端服务
+失联。试验设置了进程超时、退出回调和独立恢复定时器。状态未取回，无法
+确认试验和恢复任务的实际结束结果。用户断电后重新上电，tmpfs 试验目录
+消失，指定旧启动及试验 unit 的持久 journal 查询没有记录，pstore 为空。
+本次证据不足以确定失联原因。
+
+16:09 UTC 首次复核仍在役 v0.6.39，源码为 `dea8171`，编解码 unit 在
+启动后 22.86 秒进入 active。完整包清单、已加载 runtime/decoder/encoder
+的 build ID 与安装包匹配。默认 NEON、帧池和 DMA-BUF 归零，根分区可写，
+ext4 错误计数为零。两轮五服务、三个业务 HTTP 和三处 containerd/tailscaled
+缓存读取与 O_DIRECT 页面均通过。随后原版 FFmpeg 7.0.2 默认硬解小尺寸
+H.264 的 12/12 幅完整 Y/U/V 散列及相对 PTS 与独立软解一致，测后服务和
+启动标识保持一致。该记录支持在役 v0.6.39 的本次上电与短内容验收。
+
+主机审计发现，忽略目录中的试验恢复脚本在恢复模块前收集 trace，收集或
+删除失败会因 `set -e` 提前退出。已修正为记录诊断结果后继续模块恢复。
+实际脚本的主机回放覆盖 trace 导出失败、删除失败及正常路径，旧版前两组
+没有执行模块恢复，修正后三组都恢复并写入成功标记。缺少本次旧启动日志，
+无法判定该缺陷是否实际触发。原脚本、修正版本和取回的证据校验归档。
+[#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6) ·
+[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34)
