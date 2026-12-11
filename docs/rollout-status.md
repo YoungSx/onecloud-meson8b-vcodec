@@ -1,6 +1,24 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役 v0.6.39**（源 `dea8171a319335138ace236b358de370fe0108ac`）。
+**当前在役 v0.6.40**（源 `e808e3262789e74176a1cc6eb1676a242381dedf`）。
+12-11 19:17 UTC 接受热部署，19:18 UTC 发布正式版。main 和 tag Release CI
+全部通过。正式运行包 SHA-256 为
+`b8998b102ea7674789e5937416671e3c68f36667c4b9a43f4ea5897c4a7432bc`。
+正式模块安装前、安装后各通过 H.264 硬解/硬转码 12/12、两路 NV12 编码
+各 12/12、JPEG 4/4、HEVC 裁剪原点切换 24/24。主机独立核对完整画面、
+相对 PTS、关键帧和质量。静态 GOP 2 为 296.9 kbps，12 帧运动 GOP 6
+为 708.9 kbps，其短段码率边界保留。
+
+新版 systemd unit 按 InvocationID 记录三个模块的加载归属，安装后记录、
+加载模块 build ID 和完整包清单相符。默认 NEON、帧池/DMA-BUF 归零、固件
+和原安装 state、启动文件、业务容器与三项 HTTP 均通过核对。完整 v0.6.39
+回退包及旧 unit/state 已设备外校验归档，设备保留回退运行目录。曾实际执行
+热回退，最后接受后撤销独立计时器。共享持续余量、完整 1080p 1.3× 和
+独立启动失败恢复继续验收。
+[正式发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.40) ·
+[正式包验收](validation-records.md#v0640-正式发行包与热部署)
+
+**此前在役 v0.6.39**（源 `dea8171a319335138ace236b358de370fe0108ac`）。
 12-11 11:07 UTC 接受热部署。标签运行包 SHA-256 为
 `a22eb7ddacc4b420973de79e65d000abcc95b6dac59b6c4867a7e6c48754e2c1`，
 实际编码模块为
