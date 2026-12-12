@@ -261,11 +261,17 @@ static u32 esparser_vififo_get_free_space(struct amvdec_session *sess)
 int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len)
 {
 	struct device *dev = core->dev;
-	u32 span = ESPARSER_PAD_SPAN(len);
+	u32 span;
 	void *eos_vaddr;
 	dma_addr_t eos_paddr;
 	int pad_size;
 	int ret;
+
+	if (!data || !len)
+		return -EINVAL;
+	if (check_add_overflow(max_t(u32, len, SZ_4K),
+			       (u32)SEARCH_PATTERN_LEN, &span))
+		return -EOVERFLOW;
 
 	eos_vaddr = dma_alloc_coherent(dev, span, &eos_paddr, GFP_KERNEL);
 	if (!eos_vaddr)

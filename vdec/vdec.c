@@ -1357,10 +1357,10 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 		else
 			codec_ops->drain(sess);
 	} else if (codec_ops->eos_sequence) {
-		u32 len;
+		u32 len = 0;
 		const u8 *data = codec_ops->eos_sequence(sess, &len);
 
-		ret = esparser_queue_eos(sess->core, data, len);
+		ret = data && len ? esparser_queue_eos(sess->core, data, len) : -EINVAL;
 		if (ret) {
 			amvdec_abort(sess);
 		} else {

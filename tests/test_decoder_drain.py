@@ -9,6 +9,83 @@ ROOT = pathlib.Path(__file__).parents[1]
 
 
 class DecoderDrainTests(unittest.TestCase):
+    def test_eos_rejects_invalid_payload_before_dma(self):
+        source = (ROOT / "vdec/esparser.c").read_text()
+        start = source.index("int esparser_queue_eos(")
+        end = source.index("\nstatic u32 esparser_get_offset(", start)
+        code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint8_t u8;
+typedef uint32_t u32;
+typedef uintptr_t dma_addr_t;
+#define GFP_KERNEL 0
+#define SZ_4K 4096u
+#define SEARCH_PATTERN_LEN 512u
+#define max_t(t,a,b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+#define check_add_overflow(a,b,p) __builtin_add_overflow((a),(b),(p))
+#define dev_err(...) ((void)0)
+#include "esparser-padding.h"
+struct device { int unused; };
+struct amvdec_core { struct device *dev; };
+static unsigned attempts,allocations,frees,writes,barriers;
+static int fail_alloc,write_result;
+static size_t allocated_span;
+static u8 *allocated_data;
+static void *dma_alloc_coherent(struct device *dev,size_t size,dma_addr_t *dma,int flags) {
+ assert(dev&&flags==GFP_KERNEL);attempts++;
+ if(fail_alloc)return NULL;
+ allocations++;allocated_span=size;*dma=0x10000;
+ return allocated_data=calloc(1,size);
+}
+static void dma_free_coherent(struct device *dev,size_t size,void *data,dma_addr_t dma) {
+ assert(dev&&size==allocated_span&&data==allocated_data&&dma==0x10000);
+ frees++;free(data);allocated_data=NULL;
+}
+static void dma_wmb(void) {barriers++;}
+static int esparser_write_data(struct amvdec_core *core,dma_addr_t dma,u32 size) {
+ assert(core&&dma==0x10000&&allocated_data&&size+512==allocated_span);
+ assert(allocated_data[size+2]==1&&allocated_data[size+3]==0xff);
+ writes++;return write_result;
+}
+'''
+        code += source[start:end]
+        code += r'''
+int main(void) {
+ struct device dev={0};struct amvdec_core core={.dev=&dev};u8 data[8192]={1,2,3};
+ assert(esparser_queue_eos(&core,NULL,4)==-EINVAL);
+ assert(esparser_queue_eos(&core,data,0)==-EINVAL);
+ assert(esparser_queue_eos(&core,data,UINT32_MAX)==-EOVERFLOW);
+ assert(esparser_queue_eos(&core,data,UINT32_MAX-511)==-EOVERFLOW);
+ assert(!attempts&&!writes&&!barriers&&!frees);
+ fail_alloc=1;
+ assert(esparser_queue_eos(&core,data,4)==-ENOMEM);
+ assert(attempts==1&&!allocations&&!writes&&!frees);
+ fail_alloc=0;
+ int results[]={0,-EINTR,1};
+ for(unsigned i=0;i<3;i++){
+  write_result=results[i];
+  assert(esparser_queue_eos(&core,data,4)==(i==0?-ETIMEDOUT:i==1?-EINTR:0));
+  assert(allocations==i+1&&frees==allocations&&barriers==allocations&&writes==allocations);
+ }
+ assert(!esparser_queue_eos(&core,data,sizeof(data)));
+ assert(allocated_span==sizeof(data)+512&&allocations==4&&frees==4);
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            (path / "test.c").write_text(code)
+            subprocess.run([
+                "cc", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                "-fno-pie", "-no-pie", "-I", str(ROOT / "vdec"),
+                str(path / "test.c"), "-o", str(path / "test"),
+            ], check=True)
+            subprocess.run([str(path / "test")], check=True)
+
     def test_terminator_failure_aborts_without_flush(self):
         for codec in ("mpeg12", "mpeg4", "vc1", "mjpeg"):
             with self.subTest(codec=codec):
@@ -270,6 +347,7 @@ static struct vb2_queue src_vq,dst_vq;
 static bool capture_fits=true;
 static int source_resumes,dq_result;
 static int aborted,waited,result,queued,blocked,custom_calls,resumed,cleared_last,restarted;
+static int invalid_sequence,eos_calls;
 static pthread_barrier_t submitting;
 static bool last_input_submitted=true,fail_feed;static int race;
 static void mutex_lock(pthread_mutex_t *p){assert(!pthread_mutex_lock(p));if(format_after_lock){session.fmt_out=format_after_lock;format_after_lock=0;}}
@@ -325,8 +403,14 @@ static void *concurrent_streamoff(void *unused){
  pthread_barrier_wait(&submitting);
  mutex_lock(&session.lock);session.priv=0;session.streamon_out=session.streamon_cap=0;mutex_unlock(&session.lock);return 0;
 }
-static const u8 *sequence(struct amvdec_session *s,u32 *len) {(void)s;static const u8 eos[4];*len=4;return eos;}
-static int esparser_queue_eos(struct core *c,const u8 *data,u32 len) {(void)c;(void)data;assert(len==4&&last_input_submitted);return result;}
+static const u8 *sequence(struct amvdec_session *s,u32 *len) {
+ (void)s;static const u8 eos[4];
+ if(invalid_sequence==1){*len=4;return 0;}
+ if(invalid_sequence==2){*len=0;return eos;}
+ if(invalid_sequence==3)return eos;
+ *len=4;return eos;
+}
+static int esparser_queue_eos(struct core *c,const u8 *data,u32 len) {(void)c;assert(data&&len==4&&last_input_submitted);eos_calls++;return result;}
 """
         body += source[start:end]
         body += source[source.index("static int vdec_dqbuf("):
@@ -377,6 +461,16 @@ int main(void) {
     assert(!vdec_decoder_cmd(&f,0,&cmd));
     assert(session.fmt_out==&next_format&&custom_calls==2&&waited==prior_waited+1);
     assert(session.stop_requested&&!session.should_stop);
+    /* A failed codec seal must never submit a synthetic terminator to DMA. */
+    int prior_eos_calls=eos_calls,prior_bad_sequence_aborted=aborted;
+    prior_waited=waited;
+    for(invalid_sequence=1;invalid_sequence<=3;invalid_sequence++){
+      session.stop_requested=false;
+      assert(vdec_decoder_cmd(&f,0,&cmd)==-EINVAL);
+      assert(eos_calls==prior_eos_calls&&waited==prior_waited);
+      assert(aborted==prior_bad_sequence_aborted+invalid_sequence);
+    }
+    invalid_sequence=0;
     /* START may arrive before the client drains the source-change LAST. */
     cmd.cmd=V4L2_DEC_CMD_START;session.status=STATUS_NEEDS_RESUME;
     session.stop_requested=false;capture_fits=false;
