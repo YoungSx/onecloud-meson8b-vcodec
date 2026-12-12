@@ -205,3 +205,13 @@ picture 的识别使用帧号、PPS、帧/场、参考属性、POC 和 IDR 信�
 仅提交一次 POC，并与官方 FFmpeg 的显示顺序匹配；畸形头部另作 sanitizer
 检查。参数集代际、冗余 slice、Annex-B 分片累积和 VIFIFO 元数据寿命仍由
 后续接入负责，当前模块尚未由 decoder 调用。
+
+`vdec/h264-annexb.h` 在固定 8 KiB 前缀内处理跨提交的 start code 与头部，
+不保留 slice 像素负载。输入片段带各自的 VIFIFO 起始偏移，图片事件绑定
+首个 slice 的 NAL 头偏移；提交间隙与 32-bit 回绕不改变 POC。多 slice
+只提交一次状态，AUD/参数集等访问单元边界防止误合并，冗余 slice 不推进
+primary picture 状态。IDR/MMCO5 事件带独立顺序代际，互补 IDR 场共享代际。
+回调必须复制事件；拒绝事件不提交 POC 历史，错误保持到会话重置。
+主机回归以 1 字节至整块切分同一多 slice 输入，核对图片、POC、代际和
+实际 NAL 偏移，并检查错误、重复提交及资源上限。这仍是未接入 decoder 的
+输入状态模块，尚未处理硬件提交失败后的元数据回收或固件图片交付。

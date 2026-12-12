@@ -14696,8 +14696,213 @@
 +}
 +#endif
 --- /dev/null
++++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-annexb.h
+@@ -0,0 +1,202 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#ifndef MESON8B_H264_ANNEXB_H
++#define MESON8B_H264_ANNEXB_H
++
++#include "h264-order.h"
++
++#define H264_ORDER_PREFIX_MAX 8192
++
++struct h264_order_event {
++	struct h264_poc_result poc;
++	u64 epoch;
++	u32 offset, field;
++	bool idr, mmco5, no_prior;
++};
++
++/* Zero-initialize on the heap for each session. Reset after a feeding error.
++ * Only the header prefix is retained, never the compressed slice payload.
++ */
++struct h264_annexb {
++	struct h264_order_parameters parameters;
++	struct h264_poc_history history;
++	struct h264_order_picture last;
++	u8 prefix[H264_ORDER_PREFIX_MAX];
++	u64 epoch;
++	u32 length, zeros, nal_offset, next_attempt;
++	int error;
++	bool started, done, have_last, boundary, idr_paired, ended;
++};
++
++typedef int (*h264_order_emit)(void *opaque, const struct h264_order_event *event);
++
++static inline int h264_annexb_picture(struct h264_annexb *s,
++				      const struct h264_order_picture *picture,
++				      h264_order_emit emit, void *opaque)
++{
++	struct h264_poc_history history = s->history;
++	struct h264_order_event event = {
++		.epoch = s->epoch, .offset = s->nal_offset, .field = picture->poc.field,
++		.idr = picture->idr, .mmco5 = picture->mmco5, .no_prior = picture->no_prior,
++	};
++	bool idr_pair;
++	int ret;
++
++	if (picture->redundant)
++		return 0;
++	if (s->have_last && !s->boundary && h264_order_same_picture(&s->last, picture)) {
++		if (s->last.mmco5 != picture->mmco5 || s->last.no_prior != picture->no_prior)
++			return -EINVAL;
++		return 0;
++	}
++	/* Complementary IDR fields share a display epoch, unlike consecutive IDRs. */
++	idr_pair = s->have_last && !s->idr_paired && s->last.idr && picture->idr &&
++		   s->last.poc.field && picture->poc.field &&
++		   s->last.poc.field != picture->poc.field &&
++		   s->last.idr_id == picture->idr_id && s->last.pps == picture->pps &&
++		   s->last.poc.frame_num == picture->poc.frame_num;
++	if ((picture->idr && !idr_pair) || picture->mmco5) {
++		if (event.epoch == (u64)-1)
++			return -ERANGE;
++		event.epoch++;
++	}
++	ret = h264_poc_advance(&s->parameters.sps[picture->sps].poc, &picture->poc,
++			       picture->idr, picture->mmco5, &history, &event.poc);
++	if (ret)
++		return ret;
++	ret = emit(opaque, &event);
++	if (ret)
++		return ret < 0 ? ret : -EINVAL;
++	s->history = history;
++	s->last = *picture;
++	s->epoch = event.epoch;
++	s->have_last = true;
++	s->boundary = false;
++	s->idr_paired = idr_pair;
++	return 0;
++}
++
++static inline int h264_annexb_parse(struct h264_annexb *s, bool final,
++				    h264_order_emit emit, void *opaque)
++{
++	struct h264_order_picture picture;
++	u32 type;
++	int ret;
++
++	if (s->done)
++		return 0;
++	if (!s->length)
++		return final ? -EINVAL : 0;
++	type = s->prefix[0] & 31;
++	/* 7.4.1.2.3: these NALs after VCL start a new access unit. */
++	if (type == 6 || type == 7 || type == 8 || type == 9 ||
++	    (type >= 14 && type <= 18) || type == 10 || type == 11)
++		s->boundary = true;
++	if (type != 7 && type != 8 && type != 1 && type != 2 && type != 5) {
++		if (s->prefix[0] & 0x80)
++			return -EINVAL;
++		s->done = true;
++		return 0;
++	}
++	if (s->length < 2 && !final)
++		return 0;
++	ret = h264_order_nal(&s->parameters, s->prefix, s->length, &picture);
++	if (ret == -ENODATA && !final)
++		return 0;
++	if (ret < 0)
++		return ret;
++	if (ret > 0) {
++		ret = h264_annexb_picture(s, &picture, emit, opaque);
++		if (ret)
++			return ret;
++	}
++	s->done = true;
++	return 0;
++}
++
++static inline int h264_annexb_byte(struct h264_annexb *s, u8 byte,
++				   h264_order_emit emit, void *opaque)
++{
++	int ret;
++
++	if (s->done)
++		return 0;
++	if (s->length == H264_ORDER_PREFIX_MAX)
++		return -E2BIG;
++	s->prefix[s->length++] = byte;
++	if (s->length >= s->next_attempt) {
++		ret = h264_annexb_parse(s, false, emit, opaque);
++		if (ret)
++			return ret;
++		s->next_attempt = s->length * 2;
++	}
++	return 0;
++}
++
++/* offset is the VIFIFO location of data[0], including gaps between submissions.
++ * On error consumption is uncertain; the error stays latched until reset.
++ * Callbacks must copy the event. A rejected event never commits POC history.
++ */
++static inline int h264_annexb_feed(struct h264_annexb *s, const u8 *data, u32 size,
++				   u32 offset, bool end,
++				   h264_order_emit emit, void *opaque)
++{
++	u32 i;
++	int ret = 0;
++
++	if (!s || (!data && size) || !emit)
++		return -EINVAL;
++	if (s->error)
++		return s->error;
++	if (s->ended)
++		return !size && end ? 0 : -EINVAL;
++	for (i = 0; i < size; i++) {
++		u8 byte = data[i];
++
++		if (!byte) {
++			if (s->zeros < H264_ORDER_PREFIX_MAX + 3)
++				s->zeros++;
++			continue;
++		}
++		if (byte == 1 && s->zeros >= 2) {
++			if (s->started) {
++				ret = h264_annexb_parse(s, true, emit, opaque);
++				if (ret)
++					goto fail;
++			}
++			s->started = true;
++			s->done = false;
++			s->length = 0;
++			s->next_attempt = 8;
++			s->zeros = 0;
++			continue;
++		}
++		if (!s->started) {
++			ret = -EINVAL;
++			goto fail;
++		}
++		if (!s->length)
++			s->nal_offset = offset + i;
++		while (s->zeros) {
++			ret = h264_annexb_byte(s, 0, emit, opaque);
++			if (ret)
++				goto fail;
++			s->zeros--;
++		}
++		ret = h264_annexb_byte(s, byte, emit, opaque);
++		if (ret)
++			goto fail;
++	}
++	if (s->started)
++		ret = h264_annexb_parse(s, end, emit, opaque);
++	else if (end)
++		ret = -EINVAL;
++	if (!ret) {
++		s->ended = end;
++		return 0;
++	}
++fail:
++	s->error = ret;
++	return ret;
++}
++
++#endif
+--- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-order.h
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,428 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON8B_H264_ORDER_H
 +#define MESON8B_H264_ORDER_H
@@ -15089,18 +15294,19 @@
 +{
 +	struct h264_order_bits b;
 +	u32 type;
++	int ret = 0;
 +
 +	if (!p || !data || !picture || size < 2 || data[0] & 0x80)
 +		return -EINVAL;
 +	type = data[0] & 31;
 +	b = (struct h264_order_bits){ .data = data + 1, .size = size - 1 };
 +	if (type == 7)
-+		return h264_order_sps_parse(p, &b);
-+	if (type == 8)
-+		return h264_order_pps_parse(p, &b);
-+	if (type == 1 || type == 2 || type == 5)
-+		return h264_order_slice_parse(p, &b, data[0], picture);
-+	return 0;
++		ret = h264_order_sps_parse(p, &b);
++	else if (type == 8)
++		ret = h264_order_pps_parse(p, &b);
++	else if (type == 1 || type == 2 || type == 5)
++		ret = h264_order_slice_parse(p, &b, data[0], picture);
++	return b.error ? b.error : ret;
 +}
 +
 +/* 7.4.1.2.4, within the same parameter-set generation. first_mb and slice_type

@@ -389,18 +389,19 @@ static inline int h264_order_nal(struct h264_order_parameters *p, const u8 *data
 {
 	struct h264_order_bits b;
 	u32 type;
+	int ret = 0;
 
 	if (!p || !data || !picture || size < 2 || data[0] & 0x80)
 		return -EINVAL;
 	type = data[0] & 31;
 	b = (struct h264_order_bits){ .data = data + 1, .size = size - 1 };
 	if (type == 7)
-		return h264_order_sps_parse(p, &b);
-	if (type == 8)
-		return h264_order_pps_parse(p, &b);
-	if (type == 1 || type == 2 || type == 5)
-		return h264_order_slice_parse(p, &b, data[0], picture);
-	return 0;
+		ret = h264_order_sps_parse(p, &b);
+	else if (type == 8)
+		ret = h264_order_pps_parse(p, &b);
+	else if (type == 1 || type == 2 || type == 5)
+		ret = h264_order_slice_parse(p, &b, data[0], picture);
+	return b.error ? b.error : ret;
 }
 
 /* 7.4.1.2.4, within the same parameter-set generation. first_mb and slice_type
