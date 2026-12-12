@@ -83,7 +83,7 @@ struct dma_buf {struct dma_resv *resv;};
 struct vb2_buffer {u32 size;u64 timestamp;struct {u32 data_offset;struct dma_buf *dbuf;}planes[1];};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 flags,field,sequence;int timecode;};
 struct amvdec_session;
-struct amvdec_codec_ops {bool owns_timestamps;int (*inspect_input)(struct amvdec_session *,struct vb2_buffer *,u32);int (*publish_input)(struct amvdec_session *,struct vb2_buffer *,u32);int (*prepare_input_size)(struct amvdec_session *,struct vb2_buffer *);u32 (*num_pending_bufs)(struct amvdec_session *);};
+struct amvdec_codec_ops {bool owns_timestamps,owns_input_accounting;int (*inspect_input)(struct amvdec_session *,struct vb2_buffer *,u32);int (*publish_input)(struct amvdec_session *,struct vb2_buffer *,u32);int (*prepare_input_size)(struct amvdec_session *,struct vb2_buffer *);u32 (*num_pending_bufs)(struct amvdec_session *);};
 struct amvdec_format {u32 pixfmt;struct amvdec_codec_ops *codec_ops;};
 struct amvdec_core {void *dev;};
 struct amvdec_session {struct amvdec_core *core;struct amvdec_format *fmt_out;void *m2m_ctx;u32 sequence_out,vififo_size;int esparser_queued_bufs;};
@@ -91,6 +91,9 @@ static int ts_result,pad_result,eos_result,eos_calls,aborted,kicks,removed,taken
 static int begin_error,end_error,begins,ends,inspect_error;
 static bool cpu_access,imported,published,staged,metadata_visible,dma_prepared,expect_metadata;
 static int metadata_publishes,publish_error,dma_error;
+static int input_pictures=1,expected_count_at_kick=-1,completion_pictures;
+static bool complete_during_publish;
+static struct amvdec_session *input_session;
 static unsigned msecs_to_jiffies(unsigned ms){assert(ms==1000);return 100;}
 static long dma_resv_wait_timeout(struct dma_resv *r,bool all,bool intr,unsigned timeout){
  assert(r&&!all&&intr&&timeout==100&&!cpu_access);r->waits++;return r->result;
@@ -123,6 +126,10 @@ static int publish_input(struct amvdec_session *s,struct vb2_buffer *b,u32 offse
  (void)s;assert(dma_prepared&&!cpu_access&&staged&&offset==0x80&&amvdec_input_size(b)==32);
  struct vb2_v4l2_buffer *v=(void*)b;assert(v->flags==0x44&&v->field==7&&v->sequence==19&&v->timecode==23);
  metadata_publishes++;if(publish_error)return publish_error;
+ if(s->fmt_out->codec_ops->owns_input_accounting){
+  s->esparser_queued_bufs+=input_pictures;
+  if(complete_during_publish){assert(s->esparser_queued_bufs>=completion_pictures);s->esparser_queued_bufs-=completion_pictures;}
+ }
  metadata_visible=true;staged=false;return 0;
 }
 static int amvdec_add_ts(struct amvdec_session *s,struct vb2_v4l2_buffer *b,u32 offset){(void)s;(void)b;assert(offset==0x80);return ts_result;}
@@ -130,7 +137,9 @@ static void amvdec_remove_ts(struct amvdec_session *s,u64 ts){(void)s;(void)ts;r
 static u32 vp9_update_header(struct amvdec_core *c,struct vb2_buffer *b){(void)c;return b->size;}
 static int esparser_pad_start_code(struct amvdec_core *c,struct vb2_buffer *b,u32 size){(void)c;(void)b;assert((!imported||cpu_access)&&size==32);return pad_result;}
 static int esparser_queue_eos(struct amvdec_core *c,const u8 *d,u32 len){(void)c;assert(d&&len==2);eos_calls++;return eos_result;}
-static int esparser_write_data(struct amvdec_core *c,dma_addr_t p,u32 size){(void)c;assert(published&&!cpu_access&&p==0x1000+expected_data_offset&&size==48);if(expect_metadata)assert(metadata_visible&&!staged);published=false;kicks++;return 1;}
+static int esparser_write_data(struct amvdec_core *c,dma_addr_t p,u32 size){(void)c;assert(published&&!cpu_access&&p==0x1000+expected_data_offset&&size==48);if(expect_metadata)assert(metadata_visible&&!staged);
+ if(expected_count_at_kick>=0){assert(input_session&&input_session->esparser_queued_bufs==expected_count_at_kick);assert(input_session->esparser_queued_bufs>=completion_pictures);input_session->esparser_queued_bufs-=completion_pictures;}
+ published=false;kicks++;return 1;}
 ''' + prepare_body + body + r'''
 int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvdec_format f={4,&ops};struct amvdec_core c={0};struct amvdec_session s={.core=&c,.fmt_out=&f,.vififo_size=4*SZ_1M};struct vb2_v4l2_buffer b={.vb2_buf={.size=16,.timestamp=10}};
  pad_result=16;ts_result=-ENOMEM;assert(esparser_queue(&s,&b)==-ENOMEM&&prepared==1&&aborted==1&&error==1&&!kicks&&!removed&&!s.esparser_queued_bufs);
@@ -256,6 +265,32 @@ int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvde
  publish_error=0;expect_metadata=true;b.vb2_buf.size=16;
  assert(!esparser_queue(&s,&b)&&metadata_publishes==3&&metadata_visible&&!staged&&kicks==old_kicks+1);
  assert(!b.flags&&b.field==V4L2_FIELD_NONE);
+ /* The codec counts pictures, rather than OUTPUT fragments or header buffers. */
+ ops.owns_timestamps=true;ops.owns_input_accounting=true;input_session=&s;
+ const int pictures[]={0,3,1,0,2};
+ for(unsigned i=0;i<sizeof(pictures)/sizeof(pictures[0]);i++){
+  b.flags=0x44;b.field=7;b.sequence=19;b.timecode=23;b.vb2_buf.size=16;
+  metadata_visible=false;input_pictures=pictures[i];completion_pictures=input_pictures;
+  old_count=s.esparser_queued_bufs;expected_count_at_kick=old_count+input_pictures;
+  assert(!esparser_queue(&s,&b)&&s.esparser_queued_bufs==old_count);
+ }
+ /* A previous, already-running fetch may complete as soon as new metadata is
+  * published. Charge new pictures inside the publication lock before exposing.
+  */
+ b.flags=0x44;b.field=7;b.sequence=19;b.timecode=23;b.vb2_buf.size=16;
+ input_pictures=2;completion_pictures=2;complete_during_publish=true;
+ s.esparser_queued_bufs=2;
+ old_count=s.esparser_queued_bufs;expected_count_at_kick=old_count;
+ assert(!esparser_queue(&s,&b)&&s.esparser_queued_bufs==old_count-2);
+ complete_during_publish=false;expected_count_at_kick=-1;completion_pictures=0;
+ /* Invalid callback ownership cannot silently undercount a codec's inputs. */
+ ops.owns_timestamps=false;b.vb2_buf.size=16;
+ old_taken=taken;old_error=error;old_abort=aborted;old_kicks=kicks;
+ assert(esparser_queue(&s,&b)==-EINVAL&&taken==old_taken+1&&error==old_error+1);
+ assert(aborted==old_abort+1&&kicks==old_kicks);
+ ops.owns_timestamps=true;ops.publish_input=0;old_taken=taken;old_error=error;old_abort=aborted;
+ assert(esparser_queue(&s,&b)==-EINVAL&&taken==old_taken+1&&error==old_error+1);
+ assert(aborted==old_abort+1&&kicks==old_kicks);
  return 0;}
 '''
         with tempfile.TemporaryDirectory() as directory:

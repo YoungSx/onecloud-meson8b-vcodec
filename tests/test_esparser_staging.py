@@ -100,7 +100,7 @@ struct amvdec_vb2_buffer { struct vb2_v4l2_buffer vb; };
 struct amvdec_session;
 struct amvdec_codec_ops {
     int (*publish_input)(struct amvdec_session *, struct vb2_buffer *, u32);
-    bool owns_timestamps;
+    bool owns_timestamps, owns_input_accounting;
     int (*prepare_input_size)(struct amvdec_session *, struct vb2_buffer *);
     int (*inspect_input)(struct amvdec_session *, struct vb2_buffer *, u32);
     u32 (*num_pending_bufs)(struct amvdec_session *);

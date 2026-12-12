@@ -13436,7 +13436,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/esparser.c
-@@ -0,0 +1,675 @@
+@@ -0,0 +1,684 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -13880,6 +13880,14 @@
 +	u32 offset;
 +	int pad_size;
 +
++	if (codec_ops->owns_input_accounting &&
++	    (!codec_ops->owns_timestamps || !codec_ops->publish_input)) {
++		v4l2_m2m_src_buf_remove_by_buf(sess->m2m_ctx, vbuf);
++		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
++		amvdec_abort(sess);
++		return -EINVAL;
++	}
++
 +	/*
 +	 * When max ref frame is held by VP9, this should be -= 3 to prevent a
 +	 * shortage of CAPTURE buffers on the decoder side.
@@ -13967,7 +13975,8 @@
 +
 +	/* Publish before the kick; the decoder can finish during the wait. */
 +	dma_wmb();
-+	atomic_inc(&sess->esparser_queued_bufs);
++	if (!codec_ops->owns_input_accounting)
++		atomic_inc(&sess->esparser_queued_bufs);
 +	ret = esparser_write_data(core, phy, payload_size + pad_size);
 +
 +	if (ret <= 0) {
@@ -20117,7 +20126,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,441 @@
+@@ -0,0 +1,444 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -20359,6 +20368,8 @@
 + * @prepare_input_size: read-only preparation before FIFO admission; returns a byte count
 + *		      or upper bound, or -EAGAIN to retain OUTPUT for a retry
 + * @owns_timestamps: codec tracks input timestamps and completion accounting itself
++ * @owns_input_accounting: publish_input charges decoded-picture input counts before
++ *			  exposing metadata; requires owns_timestamps and publish_input
 + * @picture_done: optional pool completion handler for codec-specific display events
 + * @can_recycle: optional call to know if the codec is ready to recycle
 + *		 a dst buffer
@@ -20386,6 +20397,7 @@
 +	int (*prepare_input_size)(struct amvdec_session *sess, struct vb2_buffer *vb);
 +	bool firmware_eos;
 +	bool owns_timestamps;
++	bool owns_input_accounting;
 +	void (*picture_done)(struct amvdec_session *sess, u32 slot, u32 offset, u32 field);
 +	void (*tail_done)(struct amvdec_session *sess, u32 slot, bool nonreference);
 +	int (*can_recycle)(struct amvdec_core *core);

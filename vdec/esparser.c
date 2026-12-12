@@ -441,6 +441,14 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 	u32 offset;
 	int pad_size;
 
+	if (codec_ops->owns_input_accounting &&
+	    (!codec_ops->owns_timestamps || !codec_ops->publish_input)) {
+		v4l2_m2m_src_buf_remove_by_buf(sess->m2m_ctx, vbuf);
+		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
+		amvdec_abort(sess);
+		return -EINVAL;
+	}
+
 	/*
 	 * When max ref frame is held by VP9, this should be -= 3 to prevent a
 	 * shortage of CAPTURE buffers on the decoder side.
@@ -528,7 +536,8 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 
 	/* Publish before the kick; the decoder can finish during the wait. */
 	dma_wmb();
-	atomic_inc(&sess->esparser_queued_bufs);
+	if (!codec_ops->owns_input_accounting)
+		atomic_inc(&sess->esparser_queued_bufs);
 	ret = esparser_write_data(core, phy, payload_size + pad_size);
 
 	if (ret <= 0) {

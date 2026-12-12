@@ -239,6 +239,8 @@ struct amvdec_ops {
  * @prepare_input_size: read-only preparation before FIFO admission; returns a byte count
  *		      or upper bound, or -EAGAIN to retain OUTPUT for a retry
  * @owns_timestamps: codec tracks input timestamps and completion accounting itself
+ * @owns_input_accounting: publish_input charges decoded-picture input counts before
+ *			  exposing metadata; requires owns_timestamps and publish_input
  * @picture_done: optional pool completion handler for codec-specific display events
  * @can_recycle: optional call to know if the codec is ready to recycle
  *		 a dst buffer
@@ -266,6 +268,7 @@ struct amvdec_codec_ops {
 	int (*prepare_input_size)(struct amvdec_session *sess, struct vb2_buffer *vb);
 	bool firmware_eos;
 	bool owns_timestamps;
+	bool owns_input_accounting;
 	void (*picture_done)(struct amvdec_session *sess, u32 slot, u32 offset, u32 field);
 	void (*tail_done)(struct amvdec_session *sess, u32 slot, bool nonreference);
 	int (*can_recycle)(struct amvdec_core *core);
