@@ -868,6 +868,71 @@ static void vdec_restart_legacy_decoder(struct amvdec_session *sess)
 	WRITE_ONCE(sess->recycle_paused, false);
 }
 
+/* Recreate codec/firmware state after an injected EOS picture. The queue
+ * lock serializes feeding; IRQ and pool work stop before canvases are freed.
+ * Userspace CAPTURE buffers and VIFIFO storage retain their ownership.
+ */
+static int vdec_restart_after_eos(struct amvdec_session *sess)
+{
+	struct amvdec_core *core = sess->core;
+	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
+	int ret;
+
+	disable_irq(core->vdec_irq);
+	if (codec_ops->quiesce)
+		codec_ops->quiesce(sess);
+	cancel_work_sync(&sess->pool.work);
+	WRITE_ONCE(sess->recycle_paused, true);
+	mutex_lock(&sess->bufs_recycle_lock);
+	vdec_reset_bufs_recycle(sess);
+	mutex_unlock(&sess->bufs_recycle_lock);
+	vdec_poweroff(sess);
+	esparser_free_staging(sess);
+	vdec_free_canvas(sess);
+	amvdec_pool_free(sess);
+	vdec_reset_timestamps(sess);
+	kfree(sess->priv);
+	sess->priv = NULL;
+	sess->last_offset = 0;
+	sess->wrap_count = 0;
+	atomic_set(&sess->esparser_queued_bufs, 0);
+	sess->dpb_size = 0;
+	sess->status = STATUS_INIT;
+	sess->keyframe_found = 0;
+	sess->reference_width = 0;
+	sess->reference_height = 0;
+	sess->crop_left = 0;
+	sess->crop_top = 0;
+	sess->resume_requested = false;
+	sess->resume_without_last = false;
+	sess->should_stop = 0;
+	WRITE_ONCE(sess->stop_requested, false);
+	ret = vdec_poweron(sess);
+	if (!ret) {
+		sess->sequence_cap = 0;
+		sess->sequence_out = 0;
+		sess->session_generation++;
+		WRITE_ONCE(sess->recycle_paused, false);
+		wake_up_interruptible(&sess->recycle_wq);
+	} else {
+		WRITE_ONCE(core->cur_sess, NULL);
+		if (vdec_codec_needs_recycle(sess)) {
+			kthread_stop(sess->recycle_thread);
+			sess->recycle_thread = NULL;
+		}
+		if (sess->vififo_vaddr) {
+			dma_free_coherent(core->dev, sess->vififo_size, sess->vififo_vaddr,
+					  sess->vififo_paddr);
+			sess->vififo_vaddr = NULL;
+		}
+		kfree(sess->priv);
+		sess->priv = NULL;
+		sess->status = STATUS_STOPPED;
+	}
+	enable_irq(core->vdec_irq);
+	return ret;
+}
+
 static int
 vdec_querycap(struct file *file, void *fh, struct v4l2_capability *cap)
 {
@@ -1300,8 +1365,15 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 		vb2_clear_last_buffer_dequeued(dst_vq);
 		sess->should_stop = 0;
 		WRITE_ONCE(sess->stop_requested, false);
-		if (stopped)
+		if (stopped && codec_ops->restart_after_eos) {
+			ret = vdec_restart_after_eos(sess);
+			if (ret) {
+				amvdec_abort(sess);
+				goto unlock;
+			}
+		} else if (stopped) {
 			vdec_restart_legacy_decoder(sess);
+		}
 		schedule_work(&sess->esparser_queue_work);
 		goto unlock;
 	}

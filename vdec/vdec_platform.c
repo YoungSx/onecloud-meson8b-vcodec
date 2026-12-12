@@ -40,7 +40,7 @@ static const struct amvdec_format vdec_formats_meson8b[] = {
 		.max_width = 1920,
 		.max_height = 1080,
 		.vdec_ops = &vdec_1_ops,
-		.codec_ops = &codec_h264_ops,
+		.codec_ops = &codec_h264_meson8b_ops,
 		.firmware_path = "meson/vdec/meson8b_h264.bin",
 		/* SWAP64 exposes the vendor two-plane output in NV12 byte order. */
 		.pixfmts_cap = { V4L2_PIX_FMT_NV12M, 0 },

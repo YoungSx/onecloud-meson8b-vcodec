@@ -305,6 +305,14 @@ int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len)
 	return 0;
 }
 
+u32 esparser_peek_offset(struct amvdec_session *sess)
+{
+	u32 offset = amvdec_read_parser(sess->core, PARSER_VIDEO_WP) - sess->vififo_paddr;
+	u32 wraps = sess->wrap_count + (offset < sess->last_offset);
+
+	return offset + wraps * sess->vififo_size;
+}
+
 static u32 esparser_get_offset(struct amvdec_session *sess)
 {
 	struct amvdec_core *core = sess->core;

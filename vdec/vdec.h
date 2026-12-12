@@ -225,6 +225,7 @@ struct amvdec_ops {
  * struct amvdec_codec_ops - codec operations
  *
  * @start: mandatory call when the codec needs to initialize
+ * @restart_after_eos: recreate firmware state on START after an injected EOS picture
  * @quiesce: optional call to join asynchronous codec work before hardware stop
  * @stop: mandatory resource cleanup after hardware stop
  * @load_extended_firmware: optional call to load additional firmware bits
@@ -254,6 +255,7 @@ struct amvdec_ops {
  * @threaded_isr: mandatory call for the threaded ISR
  */
 struct amvdec_codec_ops {
+	bool restart_after_eos;
 	int (*start)(struct amvdec_session *sess);
 	int (*stop)(struct amvdec_session *sess);
 	void (*quiesce)(struct amvdec_session *sess);

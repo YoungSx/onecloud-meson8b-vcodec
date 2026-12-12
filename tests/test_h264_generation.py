@@ -30,10 +30,12 @@ typedef uint32_t u32;typedef uintptr_t dma_addr_t;
 enum {AV_SCRATCH_7,AV_SCRATCH_8,AV_SCRATCH_9,AV_SCRATCH_0,AV_SCRATCH_1,AV_SCRATCH_4,ANC0_CANVAS_ADDR};
 struct list_head {struct list_head *next,*prev;};
 struct amvdec_buffer {struct list_head list;u32 fw_idx;};
-struct codec_h264 {u32 mb_width,mb_height,max_refs,ref_size;void *ref_vaddr;dma_addr_t ref_paddr;};
+struct codec_h264_input {bool canvas_ready;};
+struct codec_h264 {struct codec_h264_input *input;u32 mb_width,mb_height,max_refs,ref_size;void *ref_vaddr;dma_addr_t ref_paddr;};
 struct platform {int revision;};struct amvdec_core {struct platform *platform;void *dev;};
 struct amvdec_session {struct amvdec_core *core;void *priv;bool recycle_paused;u32 recycle_pending,num_dst_bufs;struct list_head bufs_recycle;int bufs_recycle_lock,recycle_wq;};
 static int locked,clears,wakes,configured,alloc_fail,aborts;
+static int codec_h264_source_resume(struct amvdec_session*s){(void)s;return 0;}
 #define mutex_lock(p) ((void)(p),assert(!locked),locked=1)
 #define mutex_unlock(p) ((void)(p),assert(locked),locked=0)
 #define list_for_each_entry_safe(p,n,h,m) for(p=container_of((h)->next,__typeof__(*p),m),n=container_of(p->m.next,__typeof__(*p),m);&p->m!=(h);p=n,n=container_of(p->m.next,__typeof__(*p),m))

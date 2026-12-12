@@ -10,9 +10,11 @@ struct h264_order_event {
 	struct h264_poc_result poc;
 	u64 epoch, cookie;
 	u32 offset, au_offset, slice_offset, field;
+	u32 frame_num, pps, idr_id, second_au_offset;
+	bool reference;
+	u32 reorder, refs, width, height, reference_width, reference_height, crop_left, crop_top;
 	bool idr, mmco5, no_prior;
 };
-
 /* Zero-initialize on the heap for each session. Reset after a feeding error.
  * Only the header prefix is retained, never the compressed slice payload.
  */
@@ -43,10 +45,21 @@ static inline int h264_annexb_picture(struct h264_annexb *s,
 		.au_offset = s->au_pending ? s->au_start : s->nal_start,
 		.slice_offset = s->nal_start,
 		.idr = picture->idr, .mmco5 = picture->mmco5, .no_prior = picture->no_prior,
+		.frame_num = picture->poc.frame_num, .pps = picture->pps,
+		.idr_id = picture->idr_id, .reference = picture->poc.reference,
 	};
+	const struct h264_order_sps *sps = &s->parameters.sps[picture->sps];
 	bool idr_pair;
 	int ret;
 
+	event.reorder = sps->reorder;
+	event.refs = sps->refs;
+	event.width = sps->width;
+	event.height = sps->height;
+	event.reference_width = sps->mb_width * 16;
+	event.reference_height = sps->mb_height * 16;
+	event.crop_left = sps->crop_left;
+	event.crop_top = sps->crop_top;
 	if (picture->redundant)
 		return 0;
 	if (s->have_last && !s->boundary && h264_order_same_picture(&s->last, picture)) {

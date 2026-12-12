@@ -482,6 +482,9 @@ static u32 amvdec_pool_luma(struct amvdec_session *sess)
 	/* Each planar MJPEG chroma stride must remain a multiple of 32. */
 	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MJPEG)
 		return ALIGN(ALIGN(sess->width, 64) * ALIGN(sess->height, 32), SZ_64K);
+	if (sess->reference_width && sess->reference_height &&
+	    sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264)
+		return amvdec_get_output_size_wh(sess->reference_width, sess->reference_height);
 	if (sess->reference_width && sess->reference_height)
 		return ALIGN(ALIGN(sess->reference_width, 64) *
 			     ALIGN(sess->reference_height, 64), SZ_64K);
@@ -807,6 +810,23 @@ void amvdec_pool_end(struct amvdec_session *sess, enum amvdec_pool_end end)
 	sess->pool.end = end;
 	mutex_unlock(&sess->pool.lock);
 	queue_work(system_unbound_wq, &sess->pool.work);
+}
+
+/* A codec output boundary may suppress pictures still waiting for CAPTURE. */
+void amvdec_pool_discard_pending(struct amvdec_session *sess)
+{
+	struct amvdec_frame_pool *pool = &sess->pool;
+	int slot;
+
+	mutex_lock(&pool->delivery_lock);
+	mutex_lock(&pool->lock);
+	while ((slot = meson8b_pool_peek(&pool->state)) >= 0) {
+		amvdec_picture_free_repeats(&pool->picture[slot]);
+		meson8b_pool_pop(&pool->state);
+		amvdec_recycle(sess, slot);
+	}
+	mutex_unlock(&pool->lock);
+	mutex_unlock(&pool->delivery_lock);
 }
 
 /*

@@ -11,7 +11,7 @@ struct h264_metadata_entry {
 	struct h264_order_event event;
 	u64 id;
 	u32 end, firmware_offset, slot;
-	bool active, ready, held, closed;
+	bool active, ready, held, closed, discarded;
 };
 
 /* Caller-provided bounded storage, serialized with input/IRQ/delivery ownership. */
@@ -97,6 +97,54 @@ static inline int h264_metadata_add(struct h264_metadata *q,
 	q->have_last = true;
 	q->count++;
 	return 0;
+}
+
+/* Adjacent PAFF coalescing: adjacent complementary fields share one
+ * CAPTURE picture and first input stamp. Never retire an incomplete pair.
+ */
+static inline int h264_metadata_pair(struct h264_metadata *q, const struct h264_order_event *event)
+{
+	struct h264_metadata_entry *previous = NULL;
+	u32 i, span;
+
+	if (!q || !event || !q->entries)
+		return -EINVAL;
+	if (q->sealed)
+		return -EPIPE;
+	for (i = 0; i < q->capacity; i++)
+		if (q->entries[i].active && q->entries[i].id == q->last_id) {
+			previous = &q->entries[i];
+			break;
+		}
+	if (!previous || !previous->event.field || previous->event.field == 3)
+		return 0;
+	if (!event->field || event->field == previous->event.field ||
+	    event->epoch != previous->event.epoch ||
+	    event->frame_num != previous->event.frame_num || event->pps != previous->event.pps ||
+	    event->reference != previous->event.reference ||
+	    event->width != previous->event.width || event->height != previous->event.height ||
+	    event->reference_width != previous->event.reference_width ||
+	    event->reference_height != previous->event.reference_height ||
+	    event->reorder != previous->event.reorder ||
+	    (event->idr && (!previous->event.idr || event->idr_id != previous->event.idr_id)))
+		return -EINVAL;
+	span = event->offset - previous->event.au_offset;
+	if (span >= q->max_span ||
+	    event->au_offset - previous->event.au_offset <=
+		previous->event.offset - previous->event.au_offset ||
+	    previous->held)
+		return -EINVAL;
+	if (event->field == 1)
+		previous->event.poc.top = event->poc.top;
+	else
+		previous->event.poc.bottom = event->poc.bottom;
+	previous->event.poc.picture = previous->event.poc.top < previous->event.poc.bottom
+					  ? previous->event.poc.top
+					  : previous->event.poc.bottom;
+	previous->event.field = 3;
+	previous->event.second_au_offset = event->au_offset;
+	previous->end = event->offset + 1;
+	return 1;
 }
 
 /* Extend only the current AU to the submitted input watermark, before DMA kick. */

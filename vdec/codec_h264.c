@@ -8,6 +8,9 @@
 #include <media/videobuf2-dma-contig.h>
 #include <linux/iopoll.h>
 #include <linux/moduleparam.h>
+#include <linux/mm.h>
+#include "vdec-input.h"
+#include "esparser.h"
 
 #include "vdec_helpers.h"
 #include "dos_regs.h"
@@ -134,11 +137,23 @@ static const u8 eos_sequence[SZ_4K] = {
 	0x00, 0x00, 0x01, 0x0ff,
 };
 
+static int codec_h264_input_seal(struct amvdec_session *sess);
+static void codec_h264_mark_eos_injected(struct amvdec_session *sess);
+
 static const u8 *codec_h264_eos_sequence(struct amvdec_session *sess, u32 *len)
 {
+	if (amvdec_has_pool(sess) && codec_h264_input_seal(sess)) {
+		*len = 0;
+		amvdec_abort(sess);
+		return NULL;
+	}
+	if (amvdec_has_pool(sess))
+		codec_h264_mark_eos_injected(sess);
 	*len = ARRAY_SIZE(eos_sequence);
 	return eos_sequence;
 }
+
+struct codec_h264_input;
 
 struct codec_h264 {
 	/* H.264 decoder requires an extended firmware */
@@ -161,7 +176,18 @@ struct codec_h264 {
 	u32 mb_width;
 	u32 mb_height;
 	u32 max_refs;
+	struct codec_h264_input *input;
 };
+
+#include "h264-output.h"
+static void codec_h264_mark_eos_injected(struct amvdec_session *sess)
+{
+	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
+
+	mutex_lock(&input->lock);
+	input->eos_injected = true;
+	mutex_unlock(&input->lock);
+}
 
 static int codec_h264_can_recycle(struct amvdec_core *core)
 {
@@ -277,12 +303,18 @@ static int codec_h264_stop(struct amvdec_session *sess)
 	if (h264->sei_vaddr)
 		dma_free_coherent(core->dev, SIZE_SEI,
 				  h264->sei_vaddr, h264->sei_paddr);
+	if (h264->input) {
+		codec_h264_input_cancel(sess);
+		kvfree(h264->input->entries);
+		kvfree(h264->input->tx);
+		kvfree(h264->input);
+		h264->input = NULL;
+	}
 
 	return 0;
 }
 
-static int codec_h264_load_extended_firmware(struct amvdec_session *sess,
-					     const u8 *data, u32 len)
+static int codec_h264_load_extended_firmware(struct amvdec_session *sess, const u8 *data, u32 len)
 {
 	struct codec_h264 *h264;
 	struct amvdec_core *core = sess->core;
@@ -294,18 +326,39 @@ static int codec_h264_load_extended_firmware(struct amvdec_session *sess,
 	if (!h264)
 		return -ENOMEM;
 
-	h264->ext_fw_vaddr = dma_alloc_coherent(core->dev, SIZE_EXT_FW,
-						&h264->ext_fw_paddr,
-						GFP_KERNEL);
-	if (!h264->ext_fw_vaddr) {
-		kfree(h264);
-		return -ENOMEM;
+	if (amvdec_has_pool(sess)) {
+		h264->input = kvzalloc(sizeof(*h264->input), GFP_KERNEL);
+		if (!h264->input)
+			goto free_h264;
+		h264->input->tx = kvzalloc(sizeof(*h264->input->tx), GFP_KERNEL);
+		h264->input->entries =
+			kvcalloc(H264_METADATA_MAX, sizeof(*h264->input->entries), GFP_KERNEL);
+		if (!h264->input->tx || !h264->input->entries)
+			goto free_input;
+		mutex_init(&h264->input->lock);
+		h264_metadata_init(&h264->input->q, h264->input->entries,
+				   H264_METADATA_MAX, MESON8B_POOL_MAX, SZ_4M);
 	}
+
+	h264->ext_fw_vaddr =
+		dma_alloc_coherent(core->dev, SIZE_EXT_FW, &h264->ext_fw_paddr, GFP_KERNEL);
+	if (!h264->ext_fw_vaddr)
+		goto free_input;
 
 	memcpy(h264->ext_fw_vaddr, data, SIZE_EXT_FW);
 	sess->priv = h264;
 
 	return 0;
+
+free_input:
+	if (h264->input) {
+		kvfree(h264->input->entries);
+		kvfree(h264->input->tx);
+		kvfree(h264->input);
+	}
+free_h264:
+	kfree(h264);
+	return -ENOMEM;
 }
 
 static void codec_h264_set_par(struct amvdec_session *sess)
@@ -341,8 +394,17 @@ static void codec_h264_resume(struct amvdec_session *sess)
 	struct amvdec_buffer *pending, *next;
 	int ret;
 
-	if (core->platform->revision == VDEC_REVISION_MESON8B &&
-	    READ_ONCE(sess->recycle_paused)) {
+	if (h264->input && h264->input->canvas_ready && !READ_ONCE(sess->recycle_paused)) {
+		if (codec_h264_source_resume(sess)) {
+			amvdec_abort(sess);
+			return;
+		}
+		amvdec_write_dos(core, AV_SCRATCH_0,
+				 (h264->max_refs << 24) | (sess->num_dst_bufs << 16) |
+				     ((h264->max_refs - 1) << 8));
+		return;
+	}
+	if (core->platform->revision == VDEC_REVISION_MESON8B && READ_ONCE(sess->recycle_paused)) {
 		/* Old slot numbers must not free pictures in the new buffer table. */
 		mutex_lock(&sess->bufs_recycle_lock);
 		list_for_each_entry_safe(pending, next, &sess->bufs_recycle, list) {
@@ -356,29 +418,28 @@ static void codec_h264_resume(struct amvdec_session *sess)
 		mutex_unlock(&sess->bufs_recycle_lock);
 	}
 
-	ret = amvdec_set_canvases(sess,
-				  (u32[]){ ANC0_CANVAS_ADDR, 0 },
-				  (u32[]){ 24, 0 });
+	ret = amvdec_set_canvases(sess, (u32[]){ANC0_CANVAS_ADDR, 0}, (u32[]){24, 0});
 	if (ret) {
 		dev_err(core->dev, "Failed to configure H.264 canvases: %d\n", ret);
 		amvdec_abort(sess);
 		return;
 	}
 
-	dev_dbg(core->dev, "max_refs = %u; actual_dpb_size = %u\n",
-		h264->max_refs, sess->num_dst_bufs);
+	dev_dbg(core->dev, "max_refs = %u; actual_dpb_size = %u\n", h264->max_refs,
+		sess->num_dst_bufs);
 
 	/* Align to a multiple of 4 macroblocks */
 	mb_width = ALIGN(h264->mb_width, 4);
 	mb_height = ALIGN(h264->mb_height, 4);
 	mb_total = mb_width * mb_height;
 
-	if (h264->ref_vaddr)
-		dma_free_coherent(core->dev, h264->ref_size,
-				  h264->ref_vaddr, h264->ref_paddr);
+	if (h264->ref_vaddr) {
+		dma_free_coherent(core->dev, h264->ref_size, h264->ref_vaddr, h264->ref_paddr);
+		h264->ref_vaddr = NULL;
+	}
 	h264->ref_size = mb_total * MB_MV_SIZE * h264->max_refs;
-	h264->ref_vaddr = dma_alloc_coherent(core->dev, h264->ref_size,
-					     &h264->ref_paddr, GFP_KERNEL);
+	h264->ref_vaddr =
+	    dma_alloc_coherent(core->dev, h264->ref_size, &h264->ref_paddr, GFP_KERNEL);
 	if (!h264->ref_vaddr) {
 		amvdec_abort(sess);
 		return;
@@ -391,9 +452,15 @@ static void codec_h264_resume(struct amvdec_session *sess)
 
 	WRITE_ONCE(sess->recycle_paused, false);
 	wake_up_interruptible(&sess->recycle_wq);
-	amvdec_write_dos(core, AV_SCRATCH_0, (h264->max_refs << 24) |
-					     (sess->num_dst_bufs << 16) |
-					     ((h264->max_refs - 1) << 8));
+	if (h264->input)
+		h264->input->canvas_ready = true;
+	if (h264->input && codec_h264_source_resume(sess)) {
+		amvdec_abort(sess);
+		return;
+	}
+	amvdec_write_dos(core, AV_SCRATCH_0,
+			 (h264->max_refs << 24) | (sess->num_dst_bufs << 16) |
+			     ((h264->max_refs - 1) << 8));
 }
 
 /*
@@ -405,8 +472,25 @@ static void codec_h264_src_change(struct amvdec_session *sess)
 	struct codec_h264 *h264 = sess->priv;
 	u32 parsed_info, mb_total, dpb_size;
 	u32 crop_infor, crop_bottom, crop_right;
+	u64 boundary = 0;
+	u32 i;
+	int ret;
 	u32 frame_width, frame_height;
+	struct amvdec_geometry geo = {};
 
+	if (h264->input) {
+		struct codec_h264_input *input = h264->input;
+
+		bool injected;
+
+		mutex_lock(&input->lock);
+		injected = input->q.sealed && input->eos_injected;
+		mutex_unlock(&input->lock);
+		if (injected) {
+			amvdec_write_dos(core, AV_SCRATCH_0, 0);
+			return;
+		} /* Ignore dummy geometry, acknowledge firmware. */
+	}
 	sess->keyframe_found = 1;
 
 	parsed_info = amvdec_read_dos(core, AV_SCRATCH_1);
@@ -436,8 +520,7 @@ static void codec_h264_src_change(struct amvdec_session *sess)
 	crop_infor = amvdec_read_dos(core, AV_SCRATCH_6);
 	crop_bottom = (crop_infor & 0xff);
 	crop_right = (crop_infor >> 16) & 0xff;
-	if (crop_right >= h264->mb_width * 16 ||
-	    crop_bottom >= h264->mb_height * 16) {
+	if (crop_right >= h264->mb_width * 16 || crop_bottom >= h264->mb_height * 16) {
 		amvdec_abort(sess);
 		return;
 	}
@@ -445,18 +528,93 @@ static void codec_h264_src_change(struct amvdec_session *sess)
 	frame_width = h264->mb_width * 16 - crop_right;
 	frame_height = h264->mb_height * 16 - crop_bottom;
 
-	dev_dbg(core->dev, "frame: %ux%u; crop: %u %u\n",
-		frame_width, frame_height, crop_right, crop_bottom);
+	dev_dbg(core->dev, "frame: %ux%u; crop: %u %u\n", frame_width, frame_height, crop_right,
+		crop_bottom);
 
-	if (core->platform->revision == VDEC_REVISION_MESON8B) {
+	codec_h264_set_par(sess);
+	if (amvdec_has_pool(sess) && h264->input) {
+		struct codec_h264_input *input = h264->input;
+
+		mutex_lock(&input->lock);
+		for (i = 0; i < input->q.capacity; i++) {
+			struct h264_metadata_entry *e = &input->entries[i];
+
+			if (!e->active || e->event.width != frame_width ||
+			    e->event.height != frame_height || e->event.refs + 1 != h264->max_refs)
+				continue;
+			if (!boundary || e->id < boundary) {
+				boundary = e->id;
+				geo = (struct amvdec_geometry) {
+					.width = frame_width, .height = frame_height,
+					.reference_width = e->event.reference_width,
+					.reference_height = e->event.reference_height,
+					.crop_left = e->event.crop_left,
+					.crop_top = e->event.crop_top,
+				};
+			}
+		}
+		if (!boundary) {
+			boundary = input->q.serial + 1;
+			for (i = 0; i < 32; i++) {
+				struct h264_order_sps *sp;
+
+				sp = &input->tx->live.parser.parameters.sps[i];
+
+				if (sp->valid && sp->width == frame_width &&
+				    sp->height == frame_height && sp->refs + 1 == h264->max_refs) {
+					geo = (struct amvdec_geometry) {
+						.width = frame_width, .height = frame_height,
+						.reference_width = sp->mb_width * 16,
+						.reference_height = sp->mb_height * 16,
+						.crop_left = sp->crop_left,
+						.crop_top = sp->crop_top,
+					};
+					break;
+				}
+			}
+		}
+		mutex_unlock(&input->lock);
+
+		if (sess->streamon_cap && input->canvas_ready &&
+		    (sess->width != frame_width || sess->height != frame_height ||
+		     sess->dpb_size != dpb_size || sess->reference_width != geo.reference_width ||
+		     sess->reference_height != geo.reference_height ||
+		     sess->crop_left != geo.crop_left || sess->crop_top != geo.crop_top)) {
+			input->source_width = frame_width;
+			input->source_height = frame_height;
+			input->source_dpb = dpb_size;
+			input->source_geo = geo;
+			input->source_id = boundary;
+			input->source_waiting = true;
+			mutex_lock(&sess->bufs_recycle_lock);
+			WRITE_ONCE(sess->recycle_paused, true);
+			mutex_unlock(&sess->bufs_recycle_lock);
+			ret = codec_h264_source_continue(sess);
+			if (ret && ret != -EAGAIN)
+				amvdec_abort(sess);
+			return;
+		}
+	}
+	if (h264->input && !h264->input->canvas_ready) {
+		sess->reference_width = geo.reference_width;
+		sess->reference_height = geo.reference_height;
+		sess->crop_left = geo.crop_left;
+		sess->crop_top = geo.crop_top;
+	}
+	if (core->platform->revision == VDEC_REVISION_MESON8B &&
+	    (!h264->input || !h264->input->canvas_ready)) {
 		mutex_lock(&sess->bufs_recycle_lock);
 		WRITE_ONCE(sess->recycle_paused, true);
 		mutex_unlock(&sess->bufs_recycle_lock);
 	}
-	codec_h264_set_par(sess);
-	if (amvdec_has_pool(sess) && sess->streamon_cap &&
-	    (sess->width != frame_width || sess->height != frame_height))
-		amvdec_pool_end(sess, AMVDEC_POOL_RESTART);
+	if (h264->input && sess->status == STATUS_INIT && sess->streamon_cap &&
+	    sess->width == frame_width && sess->height == frame_height) {
+		sess->resume_without_last = true;
+		sess->dpb_size = dpb_size;
+		codec_h264_resume(sess);
+		sess->status = STATUS_RUNNING;
+		return;
+	}
 	amvdec_src_change(sess, frame_width, frame_height, dpb_size);
 }
 
@@ -610,6 +768,26 @@ static irqreturn_t codec_h264_isr(struct amvdec_session *sess)
 
 	return IRQ_WAKE_THREAD;
 }
+
+struct amvdec_codec_ops codec_h264_meson8b_ops = {
+	.restart_after_eos = true,
+	.start = codec_h264_start,
+	.stop = codec_h264_stop,
+	.load_extended_firmware = codec_h264_load_extended_firmware,
+	.isr = codec_h264_isr,
+	.threaded_isr = codec_h264_threaded_isr,
+	.can_recycle = codec_h264_can_recycle,
+	.recycle = codec_h264_recycle,
+	.eos_sequence = codec_h264_eos_sequence,
+	.resume = codec_h264_resume,
+	.picture_done = codec_h264_picture_done,
+	.quiesce = codec_h264_quiesce,
+	.prepare_input_size = codec_h264_input_prepare,
+	.inspect_input = codec_h264_input_inspect,
+	.publish_input = codec_h264_input_publish,
+	.owns_timestamps = true,
+	.owns_input_accounting = true,
+};
 
 struct amvdec_codec_ops codec_h264_ops = {
 	.start = codec_h264_start,

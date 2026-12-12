@@ -10,5 +10,6 @@
 #include "vdec.h"
 
 extern struct amvdec_codec_ops codec_h264_ops;
+extern struct amvdec_codec_ops codec_h264_meson8b_ops;
 
 #endif

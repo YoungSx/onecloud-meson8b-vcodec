@@ -131,6 +131,14 @@ class CmaBudgetTests(unittest.TestCase):
                          allocations['retained_capture'] + allocations['encoder_input_staging'])
         self.assertEqual(overlap['headroom_bytes'], 64 * CMA.MIB - overlap['total_bytes'])
 
+    def test_h264_crop_keeps_full_reference_canvas_allocation(self):
+        plan = CMA.budget('h264', (318, 190), (160, 96), coded=(320, 192),
+                          dpb_slots=4, h264_mv_refs=2)
+        self.assertEqual(plan['allocations_bytes']['decoder_reference_surfaces'],
+                         4 * CMA.surface_bytes((320, 192)))
+        self.assertEqual(plan['allocations_bytes']['decoder_capture'],
+                         5 * CMA.surface_bytes((160, 96)))
+
     def test_invalid_decoder_and_allocation_geometry(self):
         for options in ({'dpb_slots': 25}, {'h264_mv_refs': 0}, {'capture_buffers': 0},
                         {'decoder_input_buffers': 5}, {'coded': (1280, 720)},

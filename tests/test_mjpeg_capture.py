@@ -28,6 +28,7 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t d
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define SZ_64K 65536
 #define V4L2_PIX_FMT_MJPEG 1
+#define V4L2_PIX_FMT_H264 3
 #define DMA_FROM_DEVICE 0
 #define MESON_CANVAS_WRAP_NONE 0
 #define MESON_CANVAS_BLKMODE_LINEAR 0

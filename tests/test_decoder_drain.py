@@ -12,7 +12,7 @@ class DecoderDrainTests(unittest.TestCase):
     def test_eos_rejects_invalid_payload_before_dma(self):
         source = (ROOT / "vdec/esparser.c").read_text()
         start = source.index("int esparser_queue_eos(")
-        end = source.index("\nstatic u32 esparser_get_offset(", start)
+        end = source.index("\nu32 esparser_peek_offset(", start)
         code = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -330,6 +330,7 @@ struct vb2_queue {bool last_buffer_dequeued,error;};
 struct amvdec_session;
 struct amvdec_codec_ops {
     bool firmware_eos;
+    bool restart_after_eos;
     void (*drain)(struct amvdec_session *);
     const u8 *(*eos_sequence)(struct amvdec_session *,u32 *);
 };
@@ -358,6 +359,7 @@ static int v4l2_m2m_ioctl_try_decoder_cmd(struct file *f,void *h,struct v4l2_dec
 static void v4l2_m2m_clear_state(void *c) {(void)c;}
 static bool v4l2_m2m_has_stopped(void *c) {(void)c;return session.should_stop || session.stop_requested;}
 static void vdec_restart_legacy_decoder(struct amvdec_session *s) {assert(pthread_mutex_trylock(&s->lock)==EBUSY);restarted++;}
+static int vdec_restart_after_eos(struct amvdec_session *s) {assert(pthread_mutex_trylock(&s->lock)==EBUSY);restarted++;return 0;}
 static struct vb2_queue *v4l2_m2m_get_src_vq(void *c) {(void)c;return &src_vq;}
 static struct vb2_queue *v4l2_m2m_get_dst_vq(void *c) {(void)c;return &dst_vq;}
 static void vb2_clear_last_buffer_dequeued(void *q) {assert(q==&dst_vq);dst_vq.last_buffer_dequeued=false;cleared_last++;}

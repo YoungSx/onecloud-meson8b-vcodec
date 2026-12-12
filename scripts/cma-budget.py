@@ -54,12 +54,12 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
     if staged_output_bytes is not None and staged_output_bytes <= 0:
         raise ValueError('staged OUTPUT fetch size must be positive')
 
-    # The H.264 pool uses visible geometry; the HEVC pool uses coded references.
+    # Reference canvases use coded geometry; CAPTURE keeps its independent size.
     if decoder == 'h264' and 1 <= h264_mv_refs <= dpb_slots <= 24:
         decoder_workspace = 0x1ee000 + 20 * KIB  # workspace and extended firmware
         mbs = align(coded[0], 64) // 16 * (align(coded[1], 64) // 16)
         decoder_motion = align(mbs * 96 * h264_mv_refs, PAGE)
-        decoder_frames = surface_bytes(source) * dpb_slots
+        decoder_frames = surface_bytes(coded) * dpb_slots
     elif decoder == 'hevc' and 1 <= dpb_slots <= 16 and not h264_mv_refs:
         decoder_workspace = 0x170000  # codec_hevc.c SIZE_WORKSPACE
         decoder_motion = 0x40000 * dpb_slots  # MPRED_MV_BUF_SIZE per slot

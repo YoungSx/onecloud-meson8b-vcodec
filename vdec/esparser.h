@@ -14,6 +14,7 @@
 int esparser_init(struct platform_device *pdev, struct amvdec_core *core);
 int esparser_power_up(struct amvdec_session *sess);
 void esparser_free_staging(struct amvdec_session *sess);
+u32 esparser_peek_offset(struct amvdec_session *sess);
 
 /**
  * esparser_queue_eos() - write End Of Stream sequence to the ESPARSER

@@ -141,6 +141,34 @@ int main(void){u8 data[8192],copy[8192];struct vb2_buffer b={.data=data,.capacit
 '''
         self.run_c(code)
 
+    def test_parser_offset_peek_preserves_accounting_until_submission(self):
+        source = (ROOT / 'vdec/esparser.c').read_text()
+        start = source.index('u32 esparser_peek_offset(')
+        end = source.index('static int esparser_prepare_input(', start)
+        code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+typedef uint32_t u32;
+#define PARSER_VIDEO_WP 1
+struct amvdec_core {u32 wp;};
+struct amvdec_session {struct amvdec_core *core;u32 vififo_paddr,vififo_size,last_offset,wrap_count;};
+static u32 amvdec_read_parser(struct amvdec_core *c,u32 reg){assert(reg==PARSER_VIDEO_WP);return c->wp;}
+''' + source[start:end] + r'''
+int main(void){
+ struct amvdec_core c={.wp=0x10000040};
+ struct amvdec_session s={.core=&c,.vififo_paddr=0x10000000,.vififo_size=4096,.last_offset=4000,.wrap_count=7};
+ for(unsigned i=0;i<3;i++)assert(esparser_peek_offset(&s)==8*4096+64&&s.last_offset==4000&&s.wrap_count==7);
+ assert(esparser_get_offset(&s)==8*4096+64&&s.last_offset==64&&s.wrap_count==8);
+ assert(esparser_peek_offset(&s)==8*4096+64&&s.wrap_count==8);
+ c.wp=0x10000fc0;assert(esparser_get_offset(&s)==8*4096+4032);
+ c.wp=0x10000000;assert(esparser_peek_offset(&s)==9*4096&&s.wrap_count==8);
+ assert(esparser_get_offset(&s)==9*4096&&s.wrap_count==9&&!s.last_offset);
+ return 0;
+}
+'''
+        self.run_c(code)
+
     @staticmethod
     def run_c(code):
         with tempfile.TemporaryDirectory() as directory:

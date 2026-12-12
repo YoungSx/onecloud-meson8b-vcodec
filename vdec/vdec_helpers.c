@@ -263,8 +263,8 @@ static int amvdec_set_pool_canvases(struct amvdec_session *sess,
 				    u32 reg_base[], u32 reg_num[])
 {
 	const struct amvdec_format *fmt_out = sess->fmt_out;
-	u32 width = ALIGN(sess->width, 32);
-	u32 height = ALIGN(sess->height, 32);
+	u32 width = ALIGN(sess->reference_width ? sess->reference_width : sess->width, 32);
+	u32 height = ALIGN(sess->reference_height ? sess->reference_height : sess->height, 32);
 	u32 count = clamp(sess->dpb_size, fmt_out->min_buffers,
 			  fmt_out->max_buffers);
 	u32 reg_num_cur = 0, reg_base_cur = 0, i;
