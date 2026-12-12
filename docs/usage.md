@@ -299,6 +299,12 @@ HLS 带宽；接入边界见[通用性说明](portability.md)。故障、空输�
 
 ## 共享缓冲与官方 FFmpeg HLS
 
+共享入口先扫描完整输入的 SPS 与压缩帧跨度，超出 64 MiB CMA 预算及
+8 MiB 预留时拒绝启动。运行包的官方 FFmpeg 构建启用上游
+`trace_headers`、`filter_units`，无需修改 FFmpeg 源码。工作机可先运行
+`python3 scripts/cma-budget.py hevc --input input.mp4 --capture 1280x720`
+检查预算，再按下面流程做有界实机验收。
+
 运行包附带 `scripts/shared-transcode.py`，使用标准 GStreamer V4L2 元素共享
 视频 DMA-BUF，官方原版 FFmpeg 编码音频并封装 HLS。输入为本地 MP4 的
 单路 H.264/HEVC 和可选单路 AAC，默认输出同尺寸 H.264。该入口需要原版

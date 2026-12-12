@@ -23,7 +23,7 @@ for module in "${modules[@]}"; do
 done
 cp -a "$root/firmware/meson" "$dest/firmware/"
 install -m 755 "$root/scripts/runtime-device.py" "$root/scripts/install-autoload.sh" "$root/scripts/remove-autoload.sh" "$dest/scripts/"
-install -m 755 "$root/scripts/shared-transcode.py" "$dest/scripts/"
+install -m 755 "$root/scripts/shared-transcode.py" "$root/scripts/cma-budget.py" "$dest/scripts/"
 cp -a "$root/systemd" "$dest/systemd"
 install -m 644 "$root/README.md" "$root/README.zh-CN.md" "$root/CHANGELOG.md" "$dest/"
 cp -a "$root/docs" "$dest/docs"

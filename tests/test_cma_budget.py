@@ -1,9 +1,11 @@
 """Account for shared, separately allocated and retained S805 DMA buffers."""
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('cma_budget', ROOT / 'scripts/cma-budget.py')
@@ -12,6 +14,94 @@ SPEC.loader.exec_module(CMA)
 
 
 class CmaBudgetTests(unittest.TestCase):
+    @staticmethod
+    def trace(fields):
+        return '[trace_headers @ 0x123] Sequence Parameter Set\n' + ''.join(
+            f'[trace_headers @ 0x123] {i} {name} 1 = {value}\n'
+            for i, (name, value) in enumerate(fields.items()))
+
+    def hevc_fields(self, **updates):
+        fields = {'chroma_format_idc': 1, 'bit_depth_luma_minus8': 0,
+                  'bit_depth_chroma_minus8': 0, 'pic_width_in_luma_samples': 1920,
+                  'pic_height_in_luma_samples': 1088, 'conf_win_bottom_offset': 4,
+                  'sps_max_sub_layers_minus1': 0,
+                  'sps_max_dec_pic_buffering_minus1[0]': 6,
+                  'sps_max_num_reorder_pics[0]': 2}
+        return fields | updates
+
+    def test_real_upstream_h264_scan_matches_packet_count_and_input_hash(self):
+        source = ROOT / 'samples/h264-320x240-smoke.mp4'
+        plan = CMA.input_budget('ffmpeg', 'h264', source, (160, 120))
+        self.assertEqual(plan['input_sha256'], CMA.input_sha256(source))
+        self.assertEqual(plan['parameter_sets'][0]['source'], (320, 240))
+        self.assertEqual(plan['parameter_sets'][0]['dpb_slots'], 4)
+        self.assertEqual(plan['parameter_sets'][0]['h264_mv_refs'], 2)
+        probe = subprocess.run(['ffprobe', '-v', 'error', '-count_packets',
+                                '-select_streams', 'v:0', '-show_entries',
+                                'stream=nb_read_packets', '-of', 'json', str(source)],
+                               capture_output=True, text=True, check=True, timeout=10)
+        self.assertEqual(plan['video_packets'], int(json.loads(probe.stdout)['streams'][0]['nb_read_packets']))
+        self.assertTrue(plan['admissible'])
+
+    def test_real_hevc_scan_uses_sps_geometry_and_driver_extra_slot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'test.mp4'
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                            'testsrc2=size=320x192:rate=30', '-frames:v', '6',
+                            '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params',
+                            'pools=1:frame-threads=1:ref=2:bframes=2:log-level=error', str(source)],
+                           check=True, capture_output=True, timeout=15)
+            plan = CMA.input_budget('ffmpeg', 'hevc', source, (160, 96))
+            self.assertEqual(plan['video_packets'], 6)
+            self.assertEqual(plan['parameter_sets'][0]['source'], (320, 192))
+            self.assertEqual(plan['parameter_sets'][0]['coded'], (320, 192))
+            self.assertEqual(plan['parameter_sets'][0]['dpb_slots'], 6)
+            self.assertTrue(plan['admissible'])
+
+    def test_high_dpb_and_coded_crop_transition_charge_retained_capture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.mp4'
+            source.write_bytes(b'bound input')
+            first = self.hevc_fields()
+            moved = self.hevc_fields(conf_win_left_offset=16, conf_win_right_offset=0)
+            first['conf_win_right_offset'] = 16
+            trace = self.trace(first) + self.trace(moved)
+            scan = subprocess.CompletedProcess([], 0, '0,0,0,1,10000,abc\n', trace)
+            with patch.object(CMA.subprocess, 'run', return_value=scan):
+                plan = CMA.input_budget('ffmpeg', 'hevc', source, (1280, 720))
+            self.assertEqual(len(plan['parameter_sets']), 2)
+            self.assertEqual(plan['parameter_sets'][0]['source'], (1888, 1080))
+            self.assertEqual(plan['parameter_sets'][1]['origin'], (32, 0))
+            self.assertEqual(plan['plans'][0]['allocations_bytes']['retained_capture'],
+                             5 * CMA.surface_bytes((1280, 720)))
+            high = self.trace(self.hevc_fields(**{'sps_max_dec_pic_buffering_minus1[0]': 15}))
+            with patch.object(CMA.subprocess, 'run', return_value=
+                              subprocess.CompletedProcess([], 0, '0,0,0,1,10000,abc\n', high)):
+                plan = CMA.input_budget('ffmpeg', 'hevc', source, (1280, 720))
+            self.assertEqual(plan['parameter_sets'][0]['dpb_slots'], 16)
+            self.assertFalse(plan['admissible'])
+
+    def test_bad_sps_probe_errors_and_changed_input_are_rejected(self):
+        fields = self.hevc_fields()
+        for broken in [fields | {'chroma_format_idc': 2},
+                       fields | {'bit_depth_luma_minus8': 2},
+                       fields | {'conf_win_left_offset': -1},
+                       fields | {'sps_max_num_reorder_pics[0]': 7},
+                       {k:v for k,v in fields.items() if k!='pic_width_in_luma_samples'}]:
+            with self.subTest(fields=broken), self.assertRaises(ValueError):
+                CMA.parameter_sets(self.trace(broken), 'hevc')
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.mp4';source.write_bytes(b'input')
+            scan = subprocess.CompletedProcess([], 0, '0,0,0,1,10000,abc\n', self.trace(fields))
+            with patch.object(CMA.subprocess, 'run', return_value=scan), \
+                    patch.object(CMA, 'input_sha256', side_effect=['before','after']):
+                with self.assertRaisesRegex(ValueError, 'changed'):
+                    CMA.input_budget('ffmpeg','hevc',source,(1280,720))
+            scan.stderr += '\nInvalid NAL unit size\n'
+            with patch.object(CMA.subprocess, 'run', return_value=scan):
+                with self.assertRaisesRegex(ValueError, 'reported errors'):
+                    CMA.input_budget('ffmpeg','hevc',source,(1280,720))
+
     def test_1080p_share_or_allocate_independent_encoder_queue(self):
         size = 1920, 1080
         for count in (4, 5, 6, 24):

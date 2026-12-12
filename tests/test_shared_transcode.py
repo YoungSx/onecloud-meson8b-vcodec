@@ -23,6 +23,26 @@ spec.loader.exec_module(shared)
 
 
 class SharedTranscodeTests(unittest.TestCase):
+    def test_budget_rejection_precedes_video_devices_processes_and_staging(self):
+        data = {'streams':[{'codec_type':'video','codec_name':'hevc','width':1920,'height':1080,
+                            'avg_frame_rate':'30/1','nb_read_packets':'3'}],
+                'format':{'format_name':'mov,mp4','duration':'0.1'}}
+        with tempfile.TemporaryDirectory() as directory:
+            source=Path(directory)/'input.mp4';source.write_bytes(b'input')
+            output=Path(directory)/'hls'
+            with patch.object(sys,'argv',['shared-transcode.py',str(source),str(output)]), \
+                    patch.object(shared.Path,'read_text',autospec=True,
+                                 side_effect=lambda p,*a,**kw: '5' if p.name=='capture_buffers' else 'Y'), \
+                    patch.object(shared,'probe',return_value=data), \
+                    patch.dict(shared.CMA,{'input_budget':lambda *a,**kw:{
+                        'parameter_sets':[{'source':(1920,1080)}],'video_packets':3,'admissible':False}}), \
+                    patch.object(shared,'video_device') as device, \
+                    patch.object(shared,'run_pipeline') as pipeline:
+                with self.assertRaisesRegex(ValueError,'CMA budget'):
+                    shared.main()
+                device.assert_not_called();pipeline.assert_not_called()
+            self.assertEqual(list(Path(directory).iterdir()),[source])
+
     def test_probe_rejects_reported_errors_even_with_a_zero_exit_status(self):
         data = {'streams': [], 'format': {}}
         for stderr in ['', 'invalid NAL unit size\n']:
@@ -89,7 +109,7 @@ class SharedTranscodeTests(unittest.TestCase):
                 (staging / 'index.m3u8').write_text('#EXTM3U\nsegment-000.ts\n')
 
             def read_parameter(path, *args, **kwargs):
-                return '5' if path.name == 'capture_buffers' else 'Y'
+                return {'capture_buffers': '5', 'h264_extra_buffers': '2'}.get(path.name, 'Y')
 
             handler = shared.signal.getsignal(shared.signal.SIGTERM)
             try:
@@ -98,6 +118,9 @@ class SharedTranscodeTests(unittest.TestCase):
                         patch.object(shared.Path, 'read_text', autospec=True,
                                      side_effect=read_parameter), \
                         patch.object(shared, 'run_pipeline', side_effect=pipeline), \
+                        patch.dict(shared.CMA, {'input_budget': lambda *a, **kw: {
+                            'parameter_sets': [{'source': (1920, 1080)}],
+                            'video_packets': 3, 'admissible': True}}), \
                         patch.object(shared, 'probe', side_effect=[data,
                                      subprocess.CalledProcessError(-6, ['ffprobe'],
                                                                    stderr='allocator failure')]):

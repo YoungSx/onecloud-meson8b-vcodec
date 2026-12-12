@@ -221,6 +221,23 @@ GE2D 将解码参考面的可见图像写入缩小后的 NV12M CAPTURE 池，编
 失败和超时会停止两端进程，媒体保留在独立的 `-failed-*/media` 目录供诊断。
 取消会停止两端进程并清理本次临时输出。
 
+共享入口在打开视频设备前使用官方 FFmpeg 的 `trace_headers` 和
+`filter_units` 扫描完整压缩输入。预算覆盖所有 SPS 的编码尺寸、显示窗口、
+参考槽最大值、最大 Annex-B 图像的取数跨度，以及源变化时可能仍被持有的
+五个旧 CAPTURE 缓冲。默认留出 8 MiB 余量，超预算时拒绝启动；输出帧数
+和初始尺寸还须与 ffprobe 的独立元数据匹配。该检查不替代实际分配与回收。
+工作机可先生成同一预算：
+
+```sh
+python3 scripts/cma-budget.py hevc --input input.mp4 --capture 1280x720
+```
+
+静态预算与 Linux `CmaFree` 的空闲页统计不同；可迁移页面也会占用 CMA
+区域。实机须同时记录分配峰值、保留缓冲寿命和额外 DMA 请求能否满足。
+`tests/cma-reserve.c` 可在 Meson DRM 上持有 1–8 MiB 有界预留，不映射或
+显示图像，用于验证另一个 DMA 消费者存在时的资源余量。测试结束或收到
+退出信号后销毁句柄，不能仅由预算通过推断持续共享链验收完成。
+
 运行包的 `runtime-device.py load --shared-capture` 加载上述共享配置。默认
 服务加载 NEON，原版 FFmpeg 的普通 V4L2 命令使用既有缓存 MMAP 入口。
 直接 V4L2 客户端可继续通过 selection 和格式协商调用硬件 CAPTURE 缩放。用法见

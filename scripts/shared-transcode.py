@@ -9,10 +9,13 @@ import json
 import math
 import os
 from pathlib import Path
+import runpy
 import signal
 import subprocess
 import tempfile
 import time
+
+CMA = runpy.run_path(str(Path(__file__).with_name('cma-budget.py')))
 
 
 def probe(ffprobe, path):
@@ -245,13 +248,22 @@ def main():
     if Path('/sys/module/meson_vdec/parameters/capture_buffers').read_text().strip() != '5':
         raise ValueError('shared transcoding requires the fixed five-buffer CAPTURE pool')
     video, audio, rate, frames, duration = source_info(probe(args.ffprobe, args.input))
+    if (video['codec_name'] == 'h264' and
+            Path('/sys/module/meson_vdec/parameters/h264_extra_buffers').read_text().strip() != '2'):
+        raise ValueError('shared budgeting requires the default two H.264 extra reference slots')
     source_size = video['width'], video['height']
-    output_size = args.size if args.size != source_size else None
+    output_size = args.size
     expected_video = video
     if output_size:
         if any(dst > src or dst * 4 < src for src, dst in zip(source_size, output_size)):
             raise ValueError('GE2D supports up to 4:1 downscaling per axis')
         expected_video = dict(video, width=output_size[0], height=output_size[1])
+    plan = CMA['input_budget'](args.ffmpeg, video['codec_name'], args.input, output_size)
+    if (source_size not in {tuple(item['source']) for item in plan['parameter_sets']} or
+            plan['video_packets'] != frames):
+        raise ValueError('budget scan differs from input metadata')
+    if not plan['admissible']:
+        raise ValueError('shared chain exceeds its CMA budget with the reserved margin')
     video_device('meson-video-decoder')
     video_device('meson-video-encoder')
     gst = gst_command(args, video, audio, rate, output_size)

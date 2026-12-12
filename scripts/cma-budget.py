@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Account for DMA allocations in a Meson8b continuous NV12M transcode."""
 import argparse
+import hashlib
 import json
+from pathlib import Path
+import re
+import subprocess
 
 KIB = 1024
 MIB = 1024 * KIB
@@ -10,6 +14,14 @@ PAGE = 4 * KIB
 
 def align(value, alignment):
     return (value + alignment - 1) // alignment * alignment
+
+
+def input_sha256(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for block in iter(lambda: source.read(MIB), b''):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def surface_bytes(size, stride_alignment=32):
@@ -90,6 +102,133 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
             'headroom_bytes': capacity - total, 'fits_cma': total <= capacity}
 
 
+def parameter_sets(trace, decoder):
+    """Use upstream trace_headers fields without implementing another SPS parser."""
+    sets, current = [], None
+    for line in trace.splitlines():
+        match = re.match(r'\[trace_headers @ [^]]+\]\s*(.*)', line)
+        if not match:
+            continue
+        text = match[1]
+        if text == 'Sequence Parameter Set':
+            current = {}
+            sets.append(current)
+        elif current is not None:
+            field = re.fullmatch(r'\d+\s+(\w+(?:\[\d+\])?)\s+[01]+\s+=\s+(-?\d+)', text)
+            if field:
+                current[field[1]] = int(field[2])
+            elif text in ('Picture Parameter Set', 'Video Parameter Set',
+                          'Slice Header', 'Slice Segment Header', 'Access Unit Delimiter'):
+                current = None
+    result = []
+    for fields in sets:
+        try:
+            if decoder == 'h264':
+                if (fields.get('chroma_format_idc', 1) != 1 or
+                        fields.get('bit_depth_luma_minus8', 0) or
+                        fields.get('bit_depth_chroma_minus8', 0)):
+                    raise ValueError('shared H.264 requires 8-bit 4:2:0')
+                progressive = fields['frame_mbs_only_flag']
+                if progressive not in (0, 1):
+                    raise ValueError('invalid H.264 frame structure')
+                coded = (16 * (fields['pic_width_in_mbs_minus1'] + 1),
+                         16 * (fields['pic_height_in_map_units_minus1'] + 1) * (2 - progressive))
+                left, right, top, bottom = (fields.get('frame_crop_' + name + '_offset', 0)
+                                           for name in ('left', 'right', 'top', 'bottom'))
+                if min(left, right, top, bottom) < 0:
+                    raise ValueError('invalid H.264 crop')
+                if left or top:
+                    raise ValueError('H.264 firmware does not expose a left/top SPS crop')
+                source = (coded[0] - 2 * (left + right),
+                          coded[1] - 2 * (2 - progressive) * (top + bottom))
+                references = fields['max_num_ref_frames'] + 1
+                slots = references + 2
+                origin = (0, 0)
+            elif decoder == 'hevc':
+                if (fields['chroma_format_idc'] != 1 or fields['bit_depth_luma_minus8'] or
+                        fields['bit_depth_chroma_minus8']):
+                    raise ValueError('shared HEVC requires Main 8-bit 4:2:0')
+                coded = fields['pic_width_in_luma_samples'], fields['pic_height_in_luma_samples']
+                crop = [fields.get('conf_win_' + name + '_offset', 0)
+                        for name in ('left', 'right', 'top', 'bottom')]
+                if min(crop) < 0:
+                    raise ValueError('invalid HEVC crop')
+                source = coded[0] - 2 * sum(crop[:2]), coded[1] - 2 * sum(crop[2:])
+                origin = 2 * crop[0], 2 * crop[2]
+                layer = fields['sps_max_sub_layers_minus1']
+                dpb = fields[f'sps_max_dec_pic_buffering_minus1[{layer}]'] + 1
+                reorder = fields[f'sps_max_num_reorder_pics[{layer}]']
+                if not 1 <= dpb <= 16 or not 0 <= reorder < dpb:
+                    raise ValueError('invalid HEVC DPB/reorder requirement')
+                slots, references = min(16, max(dpb, reorder + 1) + 1), 0
+            else:
+                raise ValueError('shared budget requires H.264 or HEVC')
+        except KeyError as error:
+            raise ValueError('incomplete SPS trace: ' + str(error)) from error
+        for size in (source, coded):
+            check_size(size)
+        item = {'source': source, 'coded': coded, 'dpb_slots': slots,
+                'h264_mv_refs': references, 'origin': origin}
+        if item not in result:
+            result.append(item)
+    if not result:
+        raise ValueError('input contains no verified SPS')
+    return result
+
+
+def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib=8):
+    if cma_mib <= 0 or not 0 <= reserve_mib < cma_mib:
+        raise ValueError('invalid CMA capacity or reserve')
+    if decoder not in ('h264', 'hevc'):
+        raise ValueError('shared budget requires H.264 or HEVC')
+    before = input_sha256(path)
+    annexb = decoder + '_mp4toannexb'
+    sps_type = 7 if decoder == 'h264' else 33
+    command = [ffmpeg, '-nostdin', '-v', 'verbose', '-i', str(path),
+               '-map', '0:v:0', '-c:v', 'copy', '-bsf:v', annexb,
+               '-f', 'framehash', 'pipe:1',
+               '-map', '0:v:0', '-c:v', 'copy', '-bsf:v',
+               f'{annexb},filter_units=pass_types={sps_type},trace_headers', '-f', 'null', '-']
+    scan = subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
+    if re.search(r'\b(error|invalid|failed)\b', scan.stderr, re.IGNORECASE):
+        raise ValueError('upstream SPS scan reported errors')
+    parameters = parameter_sets(scan.stderr, decoder)
+    sizes = []
+    for line in scan.stdout.splitlines():
+        if not line or line.startswith('#'):
+            continue
+        parts = line.split(',')
+        if len(parts) != 6 or int(parts[0]) != 0 or int(parts[4]) <= 0:
+            raise ValueError('invalid compressed packet size trace')
+        sizes.append(int(parts[4]))
+    if not sizes:
+        raise ValueError('input contains no compressed video packets')
+    after = input_sha256(path)
+    if before != after:
+        raise ValueError('input changed during budget scan')
+    fetch = max(max(sizes), 4096) + 512
+    plans = []
+    for item in parameters:
+        output = capture or item['source']
+        retained = ()
+        if len(parameters) > 1:
+            # Standard renegotiation can retain all five old exported pictures.
+            largest = capture or max((p['source'] for p in parameters), key=surface_bytes)
+            retained = ((5, largest),)
+        plans.append(budget(decoder, item['source'], output,
+                            coded=item['coded'], dpb_slots=max(p['dpb_slots'] for p in parameters),
+                            h264_mv_refs=max(p['h264_mv_refs'] for p in parameters),
+                            staged_output_bytes=fetch, encoder_staging=True,
+                            retained=retained, cma_mib=cma_mib))
+    total = max(p['total_bytes'] for p in plans) + 2 * PAGE  # transient drain buffer
+    capacity = cma_mib * MIB
+    return {'input_sha256': before, 'decoder': decoder, 'parameter_sets': parameters,
+            'capture': capture, 'video_packets': len(sizes), 'staged_output_bytes': fetch,
+            'plans': plans, 'total_bytes': total, 'cma_bytes': capacity,
+            'reserve_bytes': reserve_mib * MIB, 'headroom_bytes': capacity - total,
+            'admissible': total + reserve_mib * MIB <= capacity}
+
+
 def dimensions(text):
     try:
         width, height = map(int, text.split('x'))
@@ -110,10 +249,13 @@ def retained_capture(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('decoder', choices=('h264', 'hevc'))
-    parser.add_argument('source', type=dimensions, help='visible decoded WIDTHxHEIGHT')
+    parser.add_argument('source', nargs='?', type=dimensions, help='visible decoded WIDTHxHEIGHT')
+    parser.add_argument('--input', type=Path, help='scan a complete input with upstream FFmpeg')
+    parser.add_argument('--ffmpeg', default='ffmpeg')
+    parser.add_argument('--reserve-mib', type=int, default=8)
     parser.add_argument('--coded', type=dimensions, help='coded decoder dimensions if different')
     parser.add_argument('--capture', type=dimensions, help='NV12M CAPTURE and encoder dimensions')
-    parser.add_argument('--dpb-slots', type=int, required=True,
+    parser.add_argument('--dpb-slots', type=int,
                         help='allocated decoder frame pool slots (use the session maximum after HEVC shrink)')
     parser.add_argument('--h264-mv-refs', type=int, default=0, help='H.264 firmware reference count for MV storage')
     parser.add_argument('--capture-buffers', type=int, default=5)
@@ -127,6 +269,22 @@ def main():
                         default=[], metavar='COUNT@WIDTHxHEIGHT', help='old CAPTURE surfaces still referenced during reconfiguration')
     parser.add_argument('--cma-mib', type=int, default=64)
     args = parser.parse_args()
+    if args.input is not None:
+        if (args.source is not None or args.dpb_slots is not None or args.coded is not None or
+                args.h264_mv_refs or args.retained or args.encoder_mmap_buffers or
+                args.encoder_staging or args.staged_output_bytes is not None or
+                args.capture_buffers != 5 or args.decoder_input_buffers != 2 or
+                args.decoder_input_kib != 1024):
+            parser.error('--input uses stream geometry and the fixed shared-queue allocation')
+        try:
+            print(json.dumps(input_budget(args.ffmpeg, args.decoder, args.input, args.capture,
+                                          cma_mib=args.cma_mib, reserve_mib=args.reserve_mib), indent=2))
+            return
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
+    if args.source is None or args.dpb_slots is None:
+        parser.error('manual budgeting requires source dimensions and --dpb-slots')
+    del args.input, args.ffmpeg, args.reserve_mib
     if args.capture is None:
         args.capture = args.source
     try:
