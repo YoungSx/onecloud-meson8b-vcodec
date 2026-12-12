@@ -8,8 +8,8 @@
 
 struct h264_order_event {
 	struct h264_poc_result poc;
-	u64 epoch;
-	u32 offset, field;
+	u64 epoch, cookie;
+	u32 offset, au_offset, slice_offset, field;
 	bool idr, mmco5, no_prior;
 };
 
@@ -21,10 +21,12 @@ struct h264_annexb {
 	struct h264_poc_history history;
 	struct h264_order_picture last;
 	u8 prefix[H264_ORDER_PREFIX_MAX];
-	u64 epoch;
-	u32 length, zeros, nal_offset, next_attempt;
+	u64 epoch, nal_cookie;
+	u64 zero_cookie[3];
+	u32 length, zeros, nal_offset, nal_start, au_start, next_attempt;
+	u32 zero_offset[3];
 	int error;
-	bool started, done, have_last, boundary, idr_paired, ended;
+	bool started, done, have_last, boundary, idr_paired, ended, au_pending;
 };
 
 typedef int (*h264_order_emit)(void *opaque, const struct h264_order_event *event);
@@ -36,6 +38,9 @@ static inline int h264_annexb_picture(struct h264_annexb *s,
 	struct h264_poc_history history = s->history;
 	struct h264_order_event event = {
 		.epoch = s->epoch, .offset = s->nal_offset, .field = picture->poc.field,
+		.cookie = s->nal_cookie,
+		.au_offset = s->au_pending ? s->au_start : s->nal_start,
+		.slice_offset = s->nal_start,
 		.idr = picture->idr, .mmco5 = picture->mmco5, .no_prior = picture->no_prior,
 	};
 	bool idr_pair;
@@ -72,6 +77,7 @@ static inline int h264_annexb_picture(struct h264_annexb *s,
 	s->have_last = true;
 	s->boundary = false;
 	s->idr_paired = idr_pair;
+	s->au_pending = false;
 	return 0;
 }
 
@@ -89,8 +95,15 @@ static inline int h264_annexb_parse(struct h264_annexb *s, bool final,
 	type = s->prefix[0] & 31;
 	/* 7.4.1.2.3: these NALs after VCL start a new access unit. */
 	if (type == 6 || type == 7 || type == 8 || type == 9 ||
-	    (type >= 14 && type <= 18) || type == 10 || type == 11)
+	    (type >= 14 && type <= 18)) {
 		s->boundary = true;
+		if (!s->au_pending)
+			s->au_start = s->nal_start;
+		s->au_pending = true;
+	} else if (type == 10 || type == 11) {
+		s->boundary = true;
+		s->au_pending = false;
+	}
 	if (type != 7 && type != 8 && type != 1 && type != 2 && type != 5) {
 		if (s->prefix[0] & 0x80)
 			return -EINVAL;
@@ -133,11 +146,13 @@ static inline int h264_annexb_byte(struct h264_annexb *s, u8 byte,
 }
 
 /* offset is the VIFIFO location of data[0], including gaps between submissions.
+ * cookie identifies the input buffer containing the slice start-code's start;
+ * it is copied, never sorted, and zero is valid.
  * On error consumption is uncertain; the error stays latched until reset.
  * Callbacks must copy the event. A rejected event never commits POC history.
  */
 static inline int h264_annexb_feed(struct h264_annexb *s, const u8 *data, u32 size,
-				   u32 offset, bool end,
+				   u32 offset, u64 cookie, bool end,
 				   h264_order_emit emit, void *opaque)
 {
 	u32 i;
@@ -153,6 +168,12 @@ static inline int h264_annexb_feed(struct h264_annexb *s, const u8 *data, u32 si
 		u8 byte = data[i];
 
 		if (!byte) {
+			s->zero_offset[0] = s->zero_offset[1];
+			s->zero_offset[1] = s->zero_offset[2];
+			s->zero_offset[2] = offset + i;
+			s->zero_cookie[0] = s->zero_cookie[1];
+			s->zero_cookie[1] = s->zero_cookie[2];
+			s->zero_cookie[2] = cookie;
 			if (s->zeros < H264_ORDER_PREFIX_MAX + 3)
 				s->zeros++;
 			continue;
@@ -166,6 +187,8 @@ static inline int h264_annexb_feed(struct h264_annexb *s, const u8 *data, u32 si
 			s->started = true;
 			s->done = false;
 			s->length = 0;
+			s->nal_start = s->zero_offset[s->zeros >= 3 ? 0 : 1];
+			s->nal_cookie = s->zero_cookie[s->zeros >= 3 ? 0 : 1];
 			s->next_attempt = 8;
 			s->zeros = 0;
 			continue;

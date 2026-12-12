@@ -38,6 +38,20 @@ class H264AnnexbTests(unittest.TestCase):
                              if data[m.end()] & 31 in (1, 5)]
             self.assertEqual(len(slice_offsets), 36 * 3)
             picture_offsets = slice_offsets[::3]
+            nals = list(re.finditer(b'\x00\x00\x01', data))
+            starts = {m.end(): m.start() - (m.start() > 0 and data[m.start() - 1] == 0)
+                      for m in nals}
+            au_starts = []
+            pending = None
+            pictures = set(picture_offsets)
+            for m in nals:
+                pos = m.end()
+                kind = data[pos] & 31
+                if kind in (6, 7, 8, 9) and pending is None:
+                    pending = starts[pos]
+                if pos in pictures:
+                    au_starts.append(starts[pos] if pending is None else pending)
+                    pending = None
             canonical = None
             for chunk in (1, 2, 3, 5, 7, 11, 64, 4096, 1000000):
                 result = subprocess.run([str(binary), str(raw), str(chunk)], check=True,
@@ -49,6 +63,13 @@ class H264AnnexbTests(unittest.TestCase):
                 self.assertEqual(len(set(offsets)), 36)
                 self.assertEqual(offsets, [(0xfffff000 + pos + pos // chunk * 512) & 0xffffffff
                                            for pos in picture_offsets])
+                physical = lambda pos: (0xfffff000 + pos + pos // chunk * 512) & 0xffffffff
+                self.assertEqual([row[4] for row in rows], list(map(physical, au_starts)))
+                self.assertEqual([row[5] for row in rows],
+                                 [physical(starts[pos]) for pos in picture_offsets])
+                self.assertEqual([row[6] for row in rows],
+                                 [(1 << 64) - 1 - starts[pos] // chunk
+                                  for pos in picture_offsets])
                 if canonical is None:
                     canonical = [row[:3] for row in rows]
                 self.assertEqual([row[:3] for row in rows], canonical)
@@ -78,7 +99,9 @@ static u32 chunk_size;
 static int emit(void *opaque,const struct h264_order_event *event)
 {
  (void)opaque;
- printf("%u %llu %d %u\n",count++,(unsigned long long)event->epoch,event->poc.picture,event->offset);
+ printf("%u %llu %d %u %u %u %llu\n",count++,(unsigned long long)event->epoch,
+        event->poc.picture,event->offset,event->au_offset,event->slice_offset,
+        (unsigned long long)event->cookie);
  return 0;
 }
 int main(int argc,char **argv)
@@ -90,12 +113,12 @@ int main(int argc,char **argv)
  for(u32 pos=0;pos<(u32)size;){
   u32 n=(u32)size-pos;if(n>chunk_size)n=chunk_size;
   u32 offset=0xfffff000u+pos+(pos/chunk_size)*512u;
-  assert(!h264_annexb_feed(s,data+pos,n,offset,pos+n==(u32)size,emit,NULL));
+  assert(!h264_annexb_feed(s,data+pos,n,offset,(u64)-1-pos/chunk_size,pos+n==(u32)size,emit,NULL));
   pos+=n;
  }
  assert(count==36&&s->ended&&!s->error);
- assert(!h264_annexb_feed(s,NULL,0,0,true,emit,NULL));
- assert(h264_annexb_feed(s,data,1,0,false,emit,NULL)==-EINVAL);
+ assert(!h264_annexb_feed(s,NULL,0,0,0,true,emit,NULL));
+ assert(h264_annexb_feed(s,data,1,0,0,false,emit,NULL)==-EINVAL);
  free(s);free(data);return 0;
 }
 '''
@@ -109,14 +132,14 @@ static int reject(void *opaque,const struct h264_order_event *event)
 static int accepted;
 static int accept(void *opaque,const struct h264_order_event *event)
 {
- (void)opaque;(void)event;accepted++;return 0;
+ (void)opaque;assert(event->cookie==0);accepted++;return 0;
 }
 static int nal(struct h264_annexb *s,const u8 *data,unsigned size,h264_order_emit callback)
 {
  const u8 prefix[]={0,0,0,1};
- int ret=h264_annexb_feed(s,prefix,sizeof(prefix),100,false,callback,NULL);
+ int ret=h264_annexb_feed(s,prefix,sizeof(prefix),100,0,false,callback,NULL);
  if(ret)return ret;
- return h264_annexb_feed(s,data,size,104,false,callback,NULL);
+ return h264_annexb_feed(s,data,size,104,0,false,callback,NULL);
 }
 int main(void)
 {
@@ -139,13 +162,13 @@ int main(void)
  assert(!nal(s,frame,sizeof(frame),accept)&&accepted==3);
  u8 *payload=malloc(1024*1024);assert(payload);memset(payload,0x55,1024*1024);
  u32 retained=s->length;
- assert(!h264_annexb_feed(s,payload,1024*1024,200,false,accept,NULL));
+ assert(!h264_annexb_feed(s,payload,1024*1024,200,0,false,accept,NULL));
  assert(accepted==3&&s->length==retained&&retained<H264_ORDER_PREFIX_MAX);
  free(payload);
- assert(!h264_annexb_feed(s,NULL,0,0,true,accept,NULL));
+ assert(!h264_annexb_feed(s,NULL,0,0,0,true,accept,NULL));
  memset(s,0,sizeof(*s));const u8 truncated[]={0,0,1,0x67};
- assert(h264_annexb_feed(s,truncated,sizeof(truncated),0,true,accept,NULL)<0);
- int error=s->error;assert(error&&h264_annexb_feed(s,NULL,0,0,true,accept,NULL)==error);
+ assert(h264_annexb_feed(s,truncated,sizeof(truncated),0,0,true,accept,NULL)<0);
+ int error=s->error;assert(error&&h264_annexb_feed(s,NULL,0,0,0,true,accept,NULL)==error);
  /* IDR field pairs share an epoch; the next pair starts a new epoch. */
  memset(s,0,sizeof(*s));assert(sizeof(*s)<65536);accepted=0;
  s->parameters.sps[0].poc=(struct h264_poc_sps){.type=0,.log_frame=4,.log_poc=4};
@@ -172,7 +195,7 @@ int main(void)
  /* Oversized header prefixes fail without writing past the fixed allocation. */
  memset(s,0,sizeof(*s));s->started=true;s->length=H264_ORDER_PREFIX_MAX;
  const u8 byte=0x40;
- assert(h264_annexb_feed(s,&byte,1,0,false,accept,NULL)==-E2BIG);
+ assert(h264_annexb_feed(s,&byte,1,0,0,false,accept,NULL)==-E2BIG);
  free(s);return 0;
 }
 '''
