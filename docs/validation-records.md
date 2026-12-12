@@ -6678,3 +6678,32 @@ GNU build ID 和替换该编译器文本后，完整 ELF 逐字节相同；驱�
 8 秒窗口。本轮未验证整机冷启动、硬件复位或内核挂死恢复，单内核在用户态
 加载器之前的失败仍缺独立入口。#6/#34 与共享持续余量、完整应用收益继续开放。
 [发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.41)
+
+## 12-12 标准共享 caps 与当前模块缩放复验
+
+OneCloud S805、Linux 5.15.79-meson、64 MiB CMA，在役 v0.6.41
+（源 `0faa5b5`）保持默认 NEON。客户端 `03b3aae` 限定固件实际输出的
+Baseline / Level 4.0；`32710a5` 在解码前规范等价的 BT.601 transfer
+标签，避免原版 GStreamer 1.24.2 的 level 遍历提前失败与 caps 交集为空。
+工具仍为原版 GStreamer / FFmpeg 7.0.2。当前工作区 361 项检查通过。
+
+临时共享加载使用在役正式模块，其 SHA-256 为：
+
+- decoder：`8035224035d0aa2e849ceb2c79ed9f853c669ee9a99832bc087fe8d6c30787cf`
+- encoder：`b1fef9a046f71302be4c39c24ce8138fbf8b6b4f7b57c4e8cc97b96bacf6fa04`
+- GE2D：`bb825d3e6296eff83fb1aee8662aca62d3e64c5b242100e58a15abfcc9b3f82d`
+- runtime：`2574654bf22b5f296c566246b98e573ac1ba0b05e85562519b63646228904f54`
+
+HEVC 320×192→160×96 的两秒标准共享 HLS 交付 60/60，独立逐帧最低
+Y/U/V PSNR 为 31.55/40.04/39.11 dB，相对 PTS 无偏差。解码 GE2D 与
+编码直接处理均为 60，CPU 帧复制为零。H.264/HEVC 1080p→1280×720、
+768×576、480×272 及两种取消重开共 72/72，全平面/PTS、旧导出通过；
+HEVC 编码几何与裁剪原点变化各以早晚 START 复用 CAPTURE，共 96/96，
+原始与编码画面、PTS、旧 LAST 与最终 EOS 通过。
+
+三组均同时持有额外 8 MiB Meson DRM 分配，CMA 峰值包含该预留，分别为
+18.29/42.96/18.57 MiB；37/276/127 笔分配全部释放，无分配失败或 trace
+丢失。各组独立热恢复后模块、原启动标识、五服务、三 HTTP、ext4 和已知
+系统文件页的缓存/O_DIRECT 检查通过，帧池归零。原件已在本地完成 SHA-256
+归档，无永久公开附件。当前模块的缓存/fence/故障矩阵、标准动态共享 HLS
+及同输入完整应用收益仍待补齐；本记录不关闭 #14/#32，不启用生产默认 GE2D。
