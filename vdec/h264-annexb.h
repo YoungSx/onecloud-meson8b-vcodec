@@ -18,6 +18,7 @@ struct h264_order_event {
  */
 struct h264_annexb {
 	struct h264_order_parameters parameters;
+	struct h264_order_sps scratch;
 	struct h264_poc_history history;
 	struct h264_order_picture last;
 	u8 prefix[H264_ORDER_PREFIX_MAX];
@@ -112,7 +113,7 @@ static inline int h264_annexb_parse(struct h264_annexb *s, bool final,
 	}
 	if (s->length < 2 && !final)
 		return 0;
-	ret = h264_order_nal(&s->parameters, s->prefix, s->length, &picture);
+	ret = h264_order_nal(&s->parameters, s->prefix, s->length, &picture, &s->scratch);
 	if (ret == -ENODATA && !final)
 		return 0;
 	if (ret < 0)

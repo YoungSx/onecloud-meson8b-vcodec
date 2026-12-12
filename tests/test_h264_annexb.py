@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -10,6 +11,29 @@ from test_h264_order import ROOT, SYNTAX, compile_c
 
 
 class H264AnnexbTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('arm-linux-gnueabihf-gcc-11'),
+                         'needs the ARM cross toolchain')
+    def test_arm32_parser_consumer_keeps_small_stack_frames(self):
+        code = STREAM[:STREAM.index('static unsigned count;')] + r'''
+int consume(struct h264_annexb *s, const u8 *data, u32 size, u32 offset,
+            u64 cookie, bool end, h264_order_emit emit, void *opaque)
+{
+ return h264_annexb_feed(s, data, size, offset, cookie, end, emit, opaque);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'consume.c').write_text(code)
+            subprocess.run(['arm-linux-gnueabihf-gcc-11', '-O2', '-ffreestanding',
+                            '-Wall', '-Wextra', '-Werror', '-Wframe-larger-than=512',
+                            '-fstack-usage', '-I', str(ROOT / 'vdec'),
+                            '-c', str(root / 'consume.c'), '-o', str(root / 'consume.o')],
+                           check=True)
+            usage = (root / 'consume.su').read_text().splitlines()
+            self.assertTrue(usage)
+            for row in usage:
+                self.assertLessEqual(int(row.split('\t')[1]), 512, row)
+
     def test_fragmentation_preserves_real_pictures_and_vififo_offsets(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

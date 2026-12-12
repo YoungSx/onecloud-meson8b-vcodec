@@ -85,6 +85,7 @@ SYNTAX = r'''
 #include <string.h>
 typedef uint8_t u8;typedef uint32_t u32;typedef int32_t s32;typedef int64_t s64;
 #include "h264-order.h"
+static struct h264_order_sps workspace;
 static const u8 sps[]={103,66,0,30,208,169,144,140,20,49,128};
 static const u8 pps[]={104,218,159,32};
 static const u8 bottom[]={97,231,156,155};
@@ -95,7 +96,7 @@ static void identity_test(void)
  const u8 legacy_sps[]={103,144,0,30,145,157,2,131,56};
  struct h264_order_parameters *parameters=calloc(1,sizeof(*parameters));
  struct h264_order_picture picture={0};
- assert(parameters&&!h264_order_nal(parameters,legacy_sps,sizeof(legacy_sps),&picture));
+ assert(parameters&&!h264_order_nal(parameters,legacy_sps,sizeof(legacy_sps),&picture,&workspace));
  assert(parameters->sps[0].valid&&parameters->sps[0].chroma==3);
  free(parameters);
  const u8 escaped[]={0,0,3,1},invalid[]={0,0,3,4};
@@ -125,14 +126,14 @@ int main(void){
  identity_test();
  struct h264_order_parameters *p=calloc(1,sizeof(*p)),*before=malloc(sizeof(*p));assert(p&&before);
  struct h264_order_picture pic={0};
- assert(!h264_order_nal(p,sps,sizeof(sps),&pic));assert(p->sps[0].poc.type==1&&p->sps[0].poc.cycle_len==2&&p->sps[0].poc.nonref_offset==-2&&!p->sps[0].frame_only);
- assert(!h264_order_nal(p,pps,sizeof(pps),&pic));
- assert(h264_order_nal(p,bottom,sizeof(bottom),&pic)==1&&pic.poc.field==2&&pic.poc.delta[0]==-3&&pic.mmco5);
- assert(h264_order_nal(p,frame,sizeof(frame),&pic)==1&&pic.poc.field==0&&pic.poc.delta[1]==4&&!pic.mmco5);
+ assert(!h264_order_nal(p,sps,sizeof(sps),&pic,&workspace));assert(p->sps[0].poc.type==1&&p->sps[0].poc.cycle_len==2&&p->sps[0].poc.nonref_offset==-2&&!p->sps[0].frame_only);
+ assert(!h264_order_nal(p,pps,sizeof(pps),&pic,&workspace));
+ assert(h264_order_nal(p,bottom,sizeof(bottom),&pic,&workspace)==1&&pic.poc.field==2&&pic.poc.delta[0]==-3&&pic.mmco5);
+ assert(h264_order_nal(p,frame,sizeof(frame),&pic,&workspace)==1&&pic.poc.field==0&&pic.poc.delta[1]==4&&!pic.mmco5);
  const u8 *nal[]={sps,pps,bottom,frame};unsigned sizes[]={sizeof(sps),sizeof(pps),sizeof(bottom),sizeof(frame)},cases=0;
  for(unsigned n=0;n<4;n++)for(unsigned length=1;length<=sizes[n];length++)for(unsigned bit=0;bit<length*8;bit++){
   u8 mutated[256];memcpy(mutated,nal[n],length);mutated[bit/8]^=1<<(bit%8);memcpy(before,p,sizeof(*p));
-  struct h264_order_picture old=pic;int ret=h264_order_nal(p,mutated,length,&pic);
+  struct h264_order_picture old=pic;int ret=h264_order_nal(p,mutated,length,&pic,&workspace);
   if(ret<0){assert(!memcmp(before,p,sizeof(*p)));assert(!memcmp(&old,&pic,sizeof(pic)));}
   memcpy(p,before,sizeof(*p));pic=old;cases++;
  }
@@ -142,7 +143,7 @@ int main(void){
   for(unsigned i=0;i<length;i++){random_state^=random_state<<13;random_state^=random_state>>17;random_state^=random_state<<5;mutated[i]=random_state;}
   mutated[0]=(run%3==0?0x67:run%3==1?0x68:0x61);
   memcpy(before,p,sizeof(*p));struct h264_order_picture old=pic;
-  int ret=h264_order_nal(p,mutated,length,&pic);
+  int ret=h264_order_nal(p,mutated,length,&pic,&workspace);
   if(ret<0){assert(!memcmp(before,p,sizeof(*p)));assert(!memcmp(&old,&pic,sizeof(pic)));}
   memcpy(p,before,sizeof(*p));pic=old;
  }
@@ -162,6 +163,7 @@ RUNNER = r'''
 #include <string.h>
 typedef uint8_t u8;typedef uint32_t u32;typedef int32_t s32;typedef int64_t s64;
 #include "h264-order.h"
+static struct h264_order_sps workspace;
 static struct h264_order_parameters parameters;
 static struct h264_poc_history history;
 static struct h264_order_picture last;
@@ -170,7 +172,7 @@ static bool have_last;
 static void process(const u8 *nal,unsigned size)
 {
  struct h264_order_picture picture;
- int ret=h264_order_nal(&parameters,nal,size,&picture);assert(ret>=0);
+ int ret=h264_order_nal(&parameters,nal,size,&picture,&workspace);assert(ret>=0);
  if(!ret)return;
  slices++;
  if(picture.redundant)return;

@@ -100,29 +100,30 @@ static inline void h264_order_scaling(struct h264_order_bits *b, u32 count)
 }
 
 static inline int h264_order_sps_parse(struct h264_order_parameters *p,
-				       struct h264_order_bits *b)
+				       struct h264_order_bits *b,
+				       struct h264_order_sps *s)
 {
-	struct h264_order_sps s = {};
 	u32 profile = h264_order_get(b, 8), i, value;
 
+	__builtin_memset(s, 0, sizeof(*s));
 	h264_order_get(b, 16);
-	s.id = h264_order_ue(b);
-	s.chroma = 1;
-	if (s.id >= 32)
+	s->id = h264_order_ue(b);
+	s->chroma = 1;
+	if (s->id >= 32)
 		return -EINVAL;
 	switch (profile) {
 	case 100: case 110: case 122: case 244: case 44: case 83: case 86:
 	case 118: case 128: case 138: case 139: case 134: case 135: case 144:
-		s.chroma = h264_order_ue(b);
-		if (s.chroma > 3)
+		s->chroma = h264_order_ue(b);
+		if (s->chroma > 3)
 			return -EINVAL;
-		if (s.chroma == 3)
-			s.separate = h264_order_get(b, 1);
+		if (s->chroma == 3)
+			s->separate = h264_order_get(b, 1);
 		if (h264_order_ue(b) > 6 || h264_order_ue(b) > 6)
 			return -EINVAL;
 		h264_order_get(b, 1);
 		if (h264_order_get(b, 1)) {
-			for (i = 0; i < (s.chroma == 3 ? 12u : 8u); i++) {
+			for (i = 0; i < (s->chroma == 3 ? 12u : 8u); i++) {
 				if (h264_order_get(b, 1))
 					h264_order_scaling(b, i < 6 ? 16 : 64);
 			}
@@ -136,38 +137,38 @@ static inline int h264_order_sps_parse(struct h264_order_parameters *p,
 	value = h264_order_ue(b);
 	if (value > 12)
 		return -EINVAL;
-	s.poc.log_frame = value + 4;
-	s.poc.type = h264_order_ue(b);
-	if (s.poc.type > 2)
+	s->poc.log_frame = value + 4;
+	s->poc.type = h264_order_ue(b);
+	if (s->poc.type > 2)
 		return -EINVAL;
-	if (!s.poc.type) {
+	if (!s->poc.type) {
 		value = h264_order_ue(b);
 		if (value > 12)
 			return -EINVAL;
-		s.poc.log_poc = value + 4;
+		s->poc.log_poc = value + 4;
 	}
-	if (s.poc.type == 1) {
-		s.delta_zero = h264_order_get(b, 1);
-		s.poc.nonref_offset = h264_order_se(b);
-		s.poc.top_bottom_offset = h264_order_se(b);
-		s.poc.cycle_len = h264_order_ue(b);
-		if (s.poc.cycle_len > 255)
+	if (s->poc.type == 1) {
+		s->delta_zero = h264_order_get(b, 1);
+		s->poc.nonref_offset = h264_order_se(b);
+		s->poc.top_bottom_offset = h264_order_se(b);
+		s->poc.cycle_len = h264_order_ue(b);
+		if (s->poc.cycle_len > 255)
 			return -EINVAL;
-		for (i = 0; i < s.poc.cycle_len; i++)
-			s.poc.offset[i] = h264_order_se(b);
+		for (i = 0; i < s->poc.cycle_len; i++)
+			s->poc.offset[i] = h264_order_se(b);
 	}
 	h264_order_ue(b); /* max_num_ref_frames */
 	h264_order_get(b, 1);
 	h264_order_ue(b);
 	h264_order_ue(b);
-	s.frame_only = h264_order_get(b, 1);
-	if (!s.frame_only)
+	s->frame_only = h264_order_get(b, 1);
+	if (!s->frame_only)
 		h264_order_get(b, 1);
 	h264_order_get(b, 1);
 	if (b->error)
 		return b->error;
-	s.valid = true;
-	p->sps[s.id] = s;
+	s->valid = true;
+	p->sps[s->id] = *s;
 	return 0;
 }
 
@@ -383,20 +384,23 @@ static inline int h264_order_slice_parse(const struct h264_order_parameters *p,
 /* Supplemental POC prefix parsing, not a full H.264 bitstream validator.
  * A negative return leaves parameters and picture unchanged. The caller must
  * supply one NAL without its start code and preserve parameter-set lifetimes.
+ * scratch is separate caller-owned workspace; it may change on error and must
+ * not alias any parameter-set entry. Keep it outside the kernel stack.
  */
 static inline int h264_order_nal(struct h264_order_parameters *p, const u8 *data, u32 size,
-				 struct h264_order_picture *picture)
+				 struct h264_order_picture *picture,
+				 struct h264_order_sps *scratch)
 {
 	struct h264_order_bits b;
 	u32 type;
 	int ret = 0;
 
-	if (!p || !data || !picture || size < 2 || data[0] & 0x80)
+	if (!p || !data || !picture || !scratch || size < 2 || data[0] & 0x80)
 		return -EINVAL;
 	type = data[0] & 31;
 	b = (struct h264_order_bits){ .data = data + 1, .size = size - 1 };
 	if (type == 7)
-		ret = h264_order_sps_parse(p, &b);
+		ret = h264_order_sps_parse(p, &b, scratch);
 	else if (type == 8)
 		ret = h264_order_pps_parse(p, &b);
 	else if (type == 1 || type == 2 || type == 5)
