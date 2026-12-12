@@ -21,7 +21,8 @@ CMA = runpy.run_path(str(Path(__file__).with_name('cma-budget.py')))
 def probe(ffprobe, path):
     result = subprocess.run(
         [ffprobe, '-v', 'error', '-count_packets', '-show_streams',
-         '-show_format', '-of', 'json', str(path)],
+         '-show_format', '-show_packets', '-show_entries', 'packet=stream_index,pts',
+         '-of', 'json', str(path)],
         check=True, capture_output=True, text=True, timeout=60)
     if result.stderr.strip():
         raise ValueError('media probe reported errors: ' + result.stderr[-2000:])
@@ -214,6 +215,29 @@ def validate_output(data, expected_video, expected_frames, audio):
         raise ValueError('output must contain stereo 48 kHz AAC audio packets')
 
 
+def validate_timestamps(source, output):
+    timelines = []
+    for data in (source, output):
+        video, = [s for s in data['streams'] if s['codec_type'] == 'video']
+        tick = Fraction(video['time_base'])
+        if tick <= 0:
+            raise ValueError('invalid video timestamp time base')
+        timestamps = [int(p['pts']) * tick for p in data['packets']
+                      if p['stream_index'] == video['index']]
+        if not timestamps:
+            raise ValueError('video has no presentation timestamps')
+        timelines.append(timestamps)
+    # Input B pictures arrive in coded order; the Baseline output has no B pictures.
+    expected, actual = sorted(timelines[0]), timelines[1]
+    if len(expected) != len(actual):
+        raise ValueError('video timestamp count differs from input')
+    if any(right <= left for left, right in zip(actual, actual[1:])):
+        raise ValueError('output video timestamps are not strictly increasing')
+    if any(abs((a - actual[0]) - (e - expected[0])) > tick
+           for e, a in zip(expected, actual)):
+        raise ValueError('output video timestamps differ from input')
+
+
 def publish(staging, output):
     # Linux renameat2 closes the destination-exists race without overwriting.
     libc = ctypes.CDLL(None, use_errno=True)
@@ -251,7 +275,8 @@ def main():
             raise ValueError('load the shared capture configuration before transcoding')
     if Path('/sys/module/meson_vdec/parameters/capture_buffers').read_text().strip() != '5':
         raise ValueError('shared transcoding requires the fixed five-buffer CAPTURE pool')
-    video, audio, rate, frames, duration = source_info(probe(args.ffprobe, args.input))
+    input_data = probe(args.ffprobe, args.input)
+    video, audio, rate, frames, duration = source_info(input_data)
     if (video['codec_name'] == 'h264' and
             Path('/sys/module/meson_vdec/parameters/h264_extra_buffers').read_text().strip() != '2'):
         raise ValueError('shared budgeting requires the default two H.264 extra reference slots')
@@ -277,7 +302,9 @@ def main():
         staging = Path(temporary)
         try:
             run_pipeline(gst, ffmpeg_command(args, audio, staging), max(60, duration * 4 + 30))
-            validate_output(probe(args.ffprobe, staging / 'index.m3u8'), expected_video, frames, audio)
+            output_data = probe(args.ffprobe, staging / 'index.m3u8')
+            validate_output(output_data, expected_video, frames, audio)
+            validate_timestamps(input_data, output_data)
             publish(staging, args.output)
         except Exception as error:
             failed = Path(tempfile.mkdtemp(prefix=staging.name + '-failed-',

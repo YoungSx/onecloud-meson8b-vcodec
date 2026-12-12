@@ -23,6 +23,33 @@ spec.loader.exec_module(shared)
 
 
 class SharedTranscodeTests(unittest.TestCase):
+    def test_video_timeline_preserves_reordering_offsets_and_ts_rounding(self):
+        def timeline(tick, pts):
+            return {'streams': [{'index': 0, 'codec_type': 'video', 'time_base': tick}],
+                    'packets': [{'stream_index': 0, 'pts': p} for p in pts] +
+                               [{'stream_index': 1, 'pts': 'N/A'}]}
+        source = timeline('1/30', [0, 3, 1, 2, 4])
+        output = timeline('1/90000', [126000, 129000, 132000, 135000, 138000])
+        shared.validate_timestamps(source, output)
+        rounded = timeline('1/90000', [126000, 129001, 132000, 135001, 138000])
+        shared.validate_timestamps(source, rounded)
+        for pts in ([126000, 129000, 132000, 135000],
+                    [126000, 129000, 132000, 132000, 138000],
+                    [126000, 129000, 135000, 132000, 138000],
+                    [126000, 129000, 132000, 135000, 141000]):
+            with self.subTest(pts=pts), self.assertRaisesRegex(ValueError, 'timestamp'):
+                shared.validate_timestamps(source, timeline('1/90000', pts))
+
+    def test_video_timeline_rejects_ffmpeg_clamped_tail_pts(self):
+        source = {'streams': [{'index': 0, 'codec_type': 'video', 'time_base': '1/30'}],
+                  'packets': [{'stream_index': 0, 'pts': p} for p in range(60)]}
+        timestamps = [126000 + i * 3000 for i in range(60)]
+        timestamps[55], timestamps[56] = timestamps[56], timestamps[56] + 1
+        output = {'streams': [{'index': 0, 'codec_type': 'video', 'time_base': '1/90000'}],
+                  'packets': [{'stream_index': 0, 'pts': p} for p in timestamps]}
+        with self.assertRaisesRegex(ValueError, 'timestamps differ'):
+            shared.validate_timestamps(source, output)
+
     @unittest.skipUnless(find_library('gstreamer-1.0'), 'needs the GStreamer caps library')
     def test_encoder_level_is_a_fixed_string_in_real_gstreamer_caps(self):
         gst = ctypes.CDLL(find_library('gstreamer-1.0'))
