@@ -92,6 +92,9 @@ class H264TimingTests(unittest.TestCase):
                     with self.subTest(capture=capture, batch=batch, seed=seed):
                         self.replay("stream", capture, batch, seed)
 
+    def test_stop_preserves_display_order_with_opaque_gstreamer_tokens(self):
+        self.replay("opaque-tail")
+
     def test_drain_tail_spans_several_irq_batches(self):
         self.replay("split-tail")
 
@@ -114,7 +117,21 @@ class H264TimingTests(unittest.TestCase):
              "/* Conversion in the threaded handler can outlast the inactivity window. */\n"
              "\tWRITE_ONCE(sess->last_irq_jiffies, get_jiffies_64());",
              "", "wait"),
-            ("no-pts-sort", "&& sess->should_stop) {", "&& false) {", "stream"),
+            ("sort-opaque-timestamps",
+             "\t/* V4L2 timestamps may be opaque AU cookies. Keep firmware display order. */",
+             """	/* Regression: numeric cookies do not indicate presentation order. */
+	if (sess->should_stop) {
+		for (i = 1; i < num_frames; i++) {
+			__typeof__(frames[0]) tmp = frames[i];
+			int j = i;
+			while (j && tmp.has_timestamp && frames[j - 1].has_timestamp &&
+			       tmp.timestamp < frames[j - 1].timestamp) {
+				frames[j] = frames[j - 1];
+				j--;
+			}
+			frames[j] = tmp;
+		}
+	}""", "opaque-tail"),
             ("ignore-pending-tail", "atomic_read(&sess->esparser_queued_bufs) <= 1",
              "true", "split-tail"),
             ("early-eos", "\t\tcontainer_of(vbuf, struct amvdec_vb2_buffer, vb)->eos = pic->eos;",

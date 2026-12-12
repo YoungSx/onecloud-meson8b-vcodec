@@ -26,17 +26,20 @@ IRQ 完成数、帧池长度、槽号、PTS、几何、copy/DQBUF 数及 LAST/EO
 
 | 场景 | 断言 |
 | --- | --- |
-| 72 组 300 图片：CAPTURE 1/4/10，IRQ 批次 1/3/6，8 个固定调度种子 | IRQ→copy→CAPTURE→DQBUF 各 300；身份与 PTS 连续；尾部解码序按 PTS 交付；恰好一个 EOS，在 LAST 出队后出现 |
+| 72 组 300 图片：CAPTURE 1/4/10，IRQ 批次 1/3/6，8 个固定调度种子 | IRQ→copy→CAPTURE→DQBUF 各 300；身份与 PTS 连续；尾部保持固件显示序并复制对应 AU 时间戳；恰好一个 EOS，在 LAST 出队后出现 |
+| STOP 尾批的 timestamp 是原版 GStreamer 帧编号，含有效零值 | 保留固件显示序及每幅对应的 opaque cookie；不得按 cookie 数值排序 |
 | 转换期间另一个 3 图片 IRQ 批次到达 | 6 图片全交付，转换中的槽仍 waiting，不提前回收 |
 | STOP 前交付 6 幅，之后两个 IRQ 批次各报告 3 幅 | 12 幅全部交付，只有最后一幅带 LAST 并在出队后产生 EOS，待处理时间戳归零 |
 | IRQ 线程延迟 250 ms | STOP 等线程完成再等 50 ms 安静窗口；完成等待时图片可以尚未 copy，不能因此丢弃帧池 |
 | 旧尺寸尾图已排队，再收到新尺寸 source change | 旧图保留自己的几何；source-change LAST 重置序列但不产生 EOS |
 | 已排图片、尚未转换时取消，再建立新会话 | 取消丢弃 waiting 图片、错误归还 CAPTURE；重开无旧图/旧 EOS，随后完整 300 图片 |
-| 去掉活跃 IRQ 判断、完成时刻更新、PTS 排序、待处理尾帧检查或提前发送 EOS | 五种单独故障注入都必须触发断言 |
+| 去掉活跃 IRQ 判断、完成时刻更新、待处理尾帧检查，重引入 timestamp 排序或提前发送 EOS | 五种单独故障注入都必须触发断言 |
 
-这里的图片身份是合成值，**不是 H.264 解码像素**。PTS 倒序尾批测试对应
-B 帧交付排序，不模拟固件 DPB、运动补偿或参考帧内容。单线程按步骤调度
-覆盖确定的交错，不证明真实 SMP 锁/内存序、vb2 poll 行为或硅片 DMA。
+这里的图片身份是合成值，**不是 H.264 解码像素**。尾批以固件显示序报告
+非单调码流偏移，分别覆盖显示时间和 opaque cookie，不模拟固件 DPB、
+运动补偿或参考帧内容。原来的逆序固件模型假定 timestamp 可排序，未覆盖
+V4L2 timestamp 仅用于标识 AU 的合法客户端，现已更正这一模型边界。
+单线程按步骤调度覆盖确定的交错，不证明真实 SMP 锁/内存序、vb2 poll 行为或硅片 DMA。
 
 分辨率切换期间，若固件单批报告超过 6 幅，现有丢弃分支不消费时间戳。
 合成重放确认，若这些记录一直留到 STOP，最后一幅会缺少 LAST/EOS。
@@ -56,7 +59,7 @@ LAST/EOS、元数据及source-change序号重置；`dcbc890`修复这些标记�
 | 硬 IRQ 已到，但线程处理未结束，STOP 误判安静 | `a82bc99` 跟踪 `irq_active`，在线程完成时更新时间，并约束等待上限 | 新整链延迟场景检出忽略活跃标记/完成时刻两种退化；原 299/300 没有 IRQ 时序，不能建立因果关系 |
 | 发布 EOS 时 LAST 仍未出队，事件优先的客户端停止取帧 | `3b5adc2` 将 EOS 移到专用 LAST 的 `buf_finish` | 新整链覆盖图片 LAST 与回压；现有 `test_decoder_event_order.py` 覆盖空 flush LAST 和重复 finish。提前发事件注入必失败 |
 | CAPTURE 数量小于固件帧池需求；copy 阻塞 IRQ 或槽过早回收 | `8d0b461` 独立帧池，`b29b466` 异步交付，`e90469f` 分离记账/交付锁 | 新整链覆盖队列回压及 copy 中到达 IRQ；`test_pool.c` 与 `test_pool_copy_lock.py` 覆盖槽持有。尚无当前包真实固件长测证据 |
-| EOS 尾批按解码序返回，B 图 PTS 错排 | `45e8d1b` 在 STOP 时按已有 PTS 排序 | 新尾批覆盖 1/3/6 图片；**该修复早于 11-16 少帧现场**。仓库历史样片为 Constrained Baseline、0 B 帧、1 reference、300 帧，不能把 B 帧排序作为其根因 |
+| 以 timestamp 数值重排尾批，使 opaque cookie 客户端的 B 图错序 | `45e8d1b` 曾在 STOP 时按 timestamp 排序；12-12 主机回归证明该假设不适用于 opaque cookie，候选删除排序 | 新尾批覆盖 1/3/6 图片；**该修复早于 11-16 少帧现场**。仓库历史样片为 Constrained Baseline、0 B 帧、1 reference、300 帧，不能把 B 帧排序作为其根因 |
 | 分辨率切换后旧 recycle 槽号释放新表 | `fd4f2bb` 暂停回收、清 pending 及邮箱，再启用新表 | 现有 `test_h264_generation.py` 执行实际 resume；新整链仅覆盖 source-change LAST/排队几何。新旧表切换的真实固件内容仍需实机 |
 | #23 的 HEVC stop、HCODEC DMA 与 SPS/PPS 长度错误 | 合并后 `16c0d9b`；部署源码为原分支 `3c7d785` | 三项定向测试及有界硬件验收已完成；它们不修改 H.264 解码路径，不作为 #5 修复证明 |
 
@@ -160,3 +163,20 @@ LAST，300/300 帧散列匹配。跟踪无丢失，测试后帧池归零，五�
 取消与重开样片为 `ef2bd32df4d789971020090d75d10d1afe7c211163ba6b6c7feb9ddada586173`。
 原样片已有 300/300 的完整对照，历史 299/300 均未复现，与现有 IRQ/EOS
 修复的因果关系仍未建立。
+
+## 12-12 STOP 尾批的 opaque cookie 回归
+
+原版 GStreamer 1.24.2 的 `gst_v4l2_buffer_pool_qbuf()` 将输入
+帧编号写入 V4L2 `timestamp.tv_sec`，解码器按该编号找回输入 AU；它不是
+显示时间。硬件在显示序交付后，驱动不得按这些 cookie 数值重排。原厂参考
+`hardkernel/linux` 固定提交 `5aed95d` 的 `vh264.c` 同样按 scratch 批次顺序交付。
+
+将已取回 60 幅输入的固件显示尾序 54–59 按 GStreamer cookie 排序，恰好
+得到失败输出的 55、54、58、56、57、59 图像顺序。实际
+`codec_h264_frames_ready()` 主机重放以同一相对顺序、含零的 cookie 和
+CAPTURE 回压复现旧排序的身份断言失败；候选保持固件顺序后通过，重新
+注入数值排序仍须失败。原有 72 组 300 幅和 STOP/取消/源变化回归继续运行。
+
+该证据定位了标准客户端协议错误，不等同于最终驱动二进制实机验收；不能
+据此宣布所有固件尾批或历史少帧通过，也没有解释设备失联。候选暂不加载
+到设备，生产保持默认 NEON。

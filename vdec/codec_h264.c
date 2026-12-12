@@ -486,7 +486,7 @@ static void codec_h264_frames_ready(struct amvdec_session *sess, u32 status)
 		u32 status, offset;
 		u64 timestamp;
 		bool has_timestamp;
-	} frames[6], tmp;
+	} frames[6];
 
 	error_count = amvdec_read_dos(core, AV_SCRATCH_D);
 	num_frames = (status >> 8) & 0xff;
@@ -526,23 +526,7 @@ static void codec_h264_frames_ready(struct amvdec_session *sess, u32 status)
 						 frames[i].has_timestamp,
 						 frames[i].has_timestamp ? frames[i].timestamp : 0);
 	}
-	/* The M8 EOS batch can be in decode order. Preserve presentation order
-	 * using the queued PTS; byte offsets alone would sort B pictures wrongly.
-	 */
-	if (core->platform->revision == VDEC_REVISION_MESON8B && sess->should_stop) {
-		int j;
-
-		for (i = 1; i < num_frames; i++) {
-			tmp = frames[i];
-			j = i;
-			while (j && tmp.has_timestamp && frames[j - 1].has_timestamp &&
-			       tmp.timestamp < frames[j - 1].timestamp) {
-				frames[j] = frames[j - 1];
-				j--;
-			}
-			frames[j] = tmp;
-		}
-	}
+	/* V4L2 timestamps may be opaque AU cookies. Keep firmware display order. */
 	for (i = 0; i < num_frames; i++) {
 		u32 frame_status = frames[i].status;
 		u32 buffer_index = frame_status & BUF_IDX_MASK;

@@ -150,7 +150,8 @@ static u32 registers[0x10000 / 4];
 static u64 now, finish_at;
 static unsigned int firmware, copied, returned, dequeued, events, errors, recycled;
 static unsigned int expected, random_state, last_buffers;
-static bool copy_irq;
+static bool copy_irq, opaque_tokens;
+static const unsigned int display_to_coded[] = { 1, 0, 3, 4, 2, 5 };
 static int traced_pictures;
 
 static bool trace_h264_picture_ready_enabled(void) { return true; }
@@ -165,7 +166,8 @@ static void trace_h264_picture_ready(int minor, int batch_index, u32 slot,
 	assert(status == registers[AV_SCRATCH_1 / 4 + batch_index]);
 	assert(slot == (status & 31));
 	assert(offset == ((((high >> (batch_index % 2 * 16)) & 0xffff) << 16) | low));
-	assert(has_timestamp && timestamp);
+	assert(has_timestamp);
+	(void)timestamp;
 }
 
 static void trace(const char *stage, int identity)
@@ -397,7 +399,8 @@ static void issue(unsigned int first, unsigned int count, bool reverse, bool thr
 {
 	assert(count <= 6);
 	for (unsigned int i = 0; i < count; i++) {
-		u32 offset = 0x12340000u + (first + i) * 256;
+		u32 coded_index = reverse ? first + count - i - 1 : first + i;
+		u32 offset = 0x12340000u + coded_index * 256;
 		u32 reg = (AV_SCRATCH_A + i / 2 * 4) / 4;
 		u32 shift = i % 2 * 16;
 		u32 slot = (first + i) % 6;
@@ -406,7 +409,7 @@ static void issue(unsigned int first, unsigned int count, bool reverse, bool thr
 		registers[reg] = (registers[reg] & ~(0xffffu << shift)) |
 				((offset >> 16) << shift);
 		session.pool.slot[slot] = (struct amvdec_shadow){
-			.identity = reverse ? first + count - i - 1 : first + i,
+			.identity = first + i,
 			.width = session.width, .height = session.height,
 		};
 	}
@@ -453,7 +456,8 @@ static void dequeue(bool requeue)
 	assert(!events);
 	if (v->state == 2 && b->vb2_buf.bytesused[0]) {
 		assert(b->vb2_buf.identity == (int)expected);
-		assert(b->vb2_buf.timestamp == expected * 1000 + 1);
+		assert(b->vb2_buf.timestamp == (opaque_tokens ?
+		       (u64)display_to_coded[expected] * 1000000000 : expected * 1000 + 1));
 		assert(b->vb2_buf.bytesused[0] == b->vb2_buf.width * b->vb2_buf.height);
 		expected++;
 		dequeued++;
@@ -537,7 +541,27 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	init();
-	if (!strcmp(argv[1], "copy-irq")) {
+	if (!strcmp(argv[1], "opaque-tail")) {
+		struct amvdec_timestamp *entry;
+		unsigned int coded = 0;
+
+		opaque_tokens = true;
+		timestamps(6, 0);
+		list_for_each_entry(entry, &session.timestamps, list)
+			entry->ts = (u64)coded++ * 1000000000;
+		queue_many(2);
+		session.should_stop = 1;
+		issue(0, 6, false, false);
+		/* Firmware reports display order; OUTPUT timestamps identify coded AUs. */
+		for (unsigned int i = 0; i < 6; i++) {
+			u32 offset = 0x12340000u + display_to_coded[i] * 256;
+			registers[(AV_SCRATCH_1 + i * 4) / 4] = (offset << 16) | i;
+		}
+		assert(vdec_threaded_isr(0, session.core) == IRQ_HANDLED);
+		pump();
+		assert(dequeued == 6 && copied == 6 && events == 1 && last_buffers == 1);
+		assert(!session.esparser_queued_bufs && list_empty(&session.timestamps));
+	} else if (!strcmp(argv[1], "copy-irq")) {
 		timestamps(6, 0);
 		queue_many(4);
 		issue(0, 3, false, true);
