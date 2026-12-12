@@ -4,6 +4,7 @@
 apply PACKAGE NEW_STATE_DIRECTORY
 rollback STATE_DIRECTORY
 restore-autoload
+reset-autoload
 check PACKAGE
 No boot writes, reboot, automatic service registration or forced module unload.
 """
@@ -380,12 +381,37 @@ def unload_autoload_modules(cookie, sysfs):
             subprocess.run(['rmmod', module], check=True)
 
 
-def load_autoload(package, directory, cookie, sysfs=Path('/sys')):
+def read_autoload_state(directory):
+    path = directory / 'state.json'
+    if any(p.is_symlink() for p in [path, directory / 'state.json.tmp', *path.parents]):
+        raise ValueError('refusing symlink in autoload state')
+    if path.exists() and not path.is_file():
+        raise ValueError('autoload state must be a regular file')
+    try:
+        state = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    if (not isinstance(state, dict) or state.get('version') != 1 or
+            state.get('status') not in ('loading', 'ready') or
+            not isinstance(state.get('cookie'), str) or
+            not re.fullmatch('[0-9a-f]{32}', state['cookie'])):
+        raise ValueError('invalid persistent autoload state; retain and inspect it')
+    return state
+
+
+def load_autoload(package, directory, cookie, sysfs=Path('/sys'), *, state_directory):
     with autoload_cookie_file(directory) as cookie_file:
         check_autoload_invocation(cookie, 'activating')
         previous = read_cookie(cookie_file)
         if previous == cookie:
             raise ValueError('autoload invocation already attempted loading')
+        state = read_autoload_state(state_directory)
+        if state and state['status'] != 'ready':
+            raise ValueError('previous autoload did not finish; codecs remain disabled until reset-autoload')
+        # Persist before any kernel operation so a power cycle cannot repeat a failed load.
+        state = {'version': 1, 'status': 'loading', 'cookie': cookie}
+        sync_parent_directories(state_directory)
+        save_state(state_directory, state)
         overlay_file = checked_overlay(package, False, False)
         for name in MODULE_FILES:
             parameters = subprocess.run(
@@ -399,6 +425,8 @@ def load_autoload(package, directory, cookie, sysfs=Path('/sys')):
         temporary.write_text(cookie + '\n')
         temporary.replace(cookie_file)
         load_modules(package, overlay_file, cookie=cookie, sysfs=sysfs)
+        state['status'] = 'ready'
+        save_state(state_directory, state)
 
 
 def unload_autoload(directory, cookie, sysfs=Path('/sys')):
@@ -408,6 +436,19 @@ def unload_autoload(directory, cookie, sysfs=Path('/sys')):
         check_autoload_invocation(cookie, 'deactivating')
         unload_autoload_modules(cookie, sysfs)
         cookie_file.unlink()
+
+
+def reset_autoload(directory, state_directory):
+    with autoload_cookie_file(directory):
+        effective = subprocess.run(['systemctl', 'show', AUTOLOAD_UNIT, '-p', 'ActiveState'],
+                                   check=True, capture_output=True, text=True, timeout=45)
+        if effective.stdout.strip() not in ('ActiveState=inactive', 'ActiveState=failed'):
+            raise ValueError('stop the codec service before resetting autoload')
+        if loaded() & set(UNLOAD_ORDER):
+            raise ValueError('unload all codec modules before resetting autoload')
+        if read_autoload_state(state_directory) is not None:
+            (state_directory / 'state.json').unlink()
+            sync_directory(state_directory)
 
 
 def main():
@@ -427,9 +468,16 @@ def main():
     sub.add_parser('rollback').add_argument('state', type=Path)
     sub.add_parser('unload')
     sub.add_parser('restore-autoload')
+    sub.add_parser('reset-autoload')
     sub.add_parser('load-autoload').add_argument('package', type=Path)
     sub.add_parser('unload-autoload')
     args = parser.parse_args()
+    if args.command == 'reset-autoload':
+        if os.geteuid():
+            raise ValueError('run as root')
+        reset_autoload(Path('/run/meson8b-vcodec'), Path('/var/lib/meson8b-vcodec'))
+        print('Autoload failure cleared; start the checked package explicitly.')
+        return
     if args.command == 'restore-autoload':
         restore_autoload()
         print('Installed codec service restored and default state verified.')
@@ -442,7 +490,10 @@ def main():
             raise ValueError('systemd runtime directory is required')
         cookie = os.environ.get('INVOCATION_ID', '')
         if args.command == 'load-autoload':
-            load_autoload(args.package.resolve(), directory, cookie)
+            state_directory = Path(os.environ.get('STATE_DIRECTORY', ''))
+            if not state_directory.is_absolute():
+                raise ValueError('systemd persistent state directory is required')
+            load_autoload(args.package.resolve(), directory, cookie, state_directory=state_directory)
         else:
             unload_autoload(directory, cookie)
         return

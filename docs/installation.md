@@ -416,3 +416,37 @@ encoder、decoder、GE2D、runtime顺序卸载并停止原unit。随后校验完
 回退脚本的 trace 导出和临时实例清理须单独记录结果。诊断收集失败后仍执行
 模块恢复和健康核对，避免启用 `set -e` 的脚本在恢复前退出。设备掉电会清除
 tmpfs 中的媒体与诊断文件，恢复后应核对实际保留下来的旧启动记录。
+
+### 自动加载失败后的再次启动保护
+
+后续运行包的 unit 使用 `StateDirectory=meson8b-vcodec`，在
+`/var/lib/meson8b-vcodec/state.json` 保存启动状态。加载器在校验包和操作模块
+之前原子写入并同步 `loading`；三个模块的归属、probe 和设备检查全部成功
+后才写 `ready`。失败或进程被终止时保留 `loading`，`ExecStopPost` 仍只清理
+属于本次调用的模块。
+
+下一次服务启动，包括重新上电后，遇到未完成记录便在读取运行包、加载或
+卸载模块之前返回失败。`/run` 丢失不清除该保护；切换包也不自动清除。
+编解码 unit 只是 `multi-user.target` 的可选依赖，失败不会主动停止网络和
+业务服务。状态目录不可写或状态损坏时同样拒绝加载，保留现场检查。
+
+恢复时先保存状态和 journal，结束客户端并停止 unit，核对旧包与固件备份，
+按现有回退流程选择已验证的运行包。确认所有编解码模块已卸载后，使用带有
+本功能的已校验加载器显式解除保护，再启动服务：
+
+```sh
+systemctl stop meson8b-vcodec.service
+python3 /opt/meson8b-vcodec/current/scripts/runtime-device.py reset-autoload
+systemctl reset-failed meson8b-vcodec.service
+systemctl start meson8b-vcodec.service
+```
+
+`reset-autoload` 与加载器共用锁，要求 unit 为 inactive/failed 且四个相关模块
+均未加载；它不卸载模块、不改固件，也不启动服务。不要把清除失败记录作为
+未经检查的自动重试。损坏的记录需要先设备外归档并人工核对。
+
+此保护针对用户态加载流程中断，提供再次开机时跳过编解码的路径，未证明
+当前设备可以自主从内核挂死中重启。若故障发生在启动加载器之前，或者内核
+挂死且没有已验证的硬件复位入口，仍需要独立恢复手段。仅有 SSH、同一内核
+中的定时器或进程超时不能替代该入口。当前在役版本与验收范围以
+[部署快照](rollout-status.md)为准。
