@@ -23,6 +23,30 @@ spec.loader.exec_module(shared)
 
 
 class SharedTranscodeTests(unittest.TestCase):
+    @unittest.skipUnless(find_library('gstreamer-1.0'), 'needs the GStreamer caps library')
+    def test_encoder_level_is_a_fixed_string_in_real_gstreamer_caps(self):
+        gst = ctypes.CDLL(find_library('gstreamer-1.0'))
+        gst.gst_init(None, None)
+        gst.gst_caps_from_string.argtypes = [ctypes.c_char_p]
+        gst.gst_caps_from_string.restype = ctypes.c_void_p
+        gst.gst_caps_get_structure.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        gst.gst_caps_get_structure.restype = ctypes.c_void_p
+        gst.gst_structure_get_string.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        gst.gst_structure_get_string.restype = ctypes.c_char_p
+        gst.gst_caps_unref.argtypes = [ctypes.c_void_p]
+        args = SimpleNamespace(gst_launch='gst-launch-1.0', input=Path('/input.mp4'),
+                               bitrate=4000000)
+        for codec in ('h264', 'hevc'):
+            command = shared.gst_command(args, {'codec_name': codec}, [], 30)
+            encoder = command.index('v4l2h264enc')
+            caps = gst.gst_caps_from_string(command[encoder + 4].encode())
+            try:
+                structure = gst.gst_caps_get_structure(caps, 0)
+                self.assertEqual(gst.gst_structure_get_string(structure, b'profile'), b'baseline')
+                self.assertEqual(gst.gst_structure_get_string(structure, b'level'), b'4')
+            finally:
+                gst.gst_caps_unref(caps)
+
     def test_budget_rejection_precedes_video_devices_processes_and_staging(self):
         data = {'streams':[{'codec_type':'video','codec_name':'hevc','width':1920,'height':1080,
                             'avg_frame_rate':'30/1','nb_read_packets':'3'}],

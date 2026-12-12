@@ -110,7 +110,8 @@ gst-launch-1.0 -e filesrc location=input.mp4 ! qtdemux name=d \
   v4l2h264dec capture-io-mode=dmabuf output-io-mode=mmap ! \
   video/x-raw,format=NV12,colorimetry=bt709 ! \
   v4l2h264enc output-io-mode=dmabuf-import \
-  extra-controls=controls,video_bitrate=4000000 ! h264parse ! \
+  extra-controls=controls,video_bitrate=4000000 ! \
+  'video/x-h264,profile=baseline,level=(string)4' ! h264parse ! \
   video/x-h264,stream-format=avc ! qtmux ! filesink location=shared.mp4 sync=false
 ```
 
@@ -215,6 +216,8 @@ GE2D 将解码参考面的可见图像写入缩小后的 NV12M CAPTURE 池，编
 
 输入文件名按 GStreamer 属性语法转义，保留空格、引号、反斜杠、换行和中文。
 输入或输出探测记录解复用/解析错误时，即使 ffprobe 返回 0 也拒绝本次转码。
+编码器后明确限定 Baseline 与 Level 4.0，匹配固件输出，避免原版 GStreamer
+尝试不支持的较低 level 后提前结束协商；caps 中的 level 必须为字符串。
 输出先写到独立临时目录，两个进程成功并核对视频包数、H.264 格式、请求尺寸
 和可选的双声道 48 kHz AAC 后，用 Linux 原子 no-replace rename 发布 HLS
 目录；已有路径不会被覆盖。像素、PTS 和完整软解仍须独立验收。

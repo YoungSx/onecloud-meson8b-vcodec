@@ -115,7 +115,9 @@ def gst_command(args, video, audio, rate, output_size=None):
     command += [
         '!', raw_caps,
         '!', 'v4l2h264enc', 'output-io-mode=dmabuf-import',
-        controls, '!', 'h264parse', 'config-interval=-1', '!', 'mux.']
+        # GStreamer stops on the first rejected level; firmware emits only 4.0.
+        controls, '!', 'video/x-h264,profile=baseline,level=(string)4',
+        '!', 'h264parse', 'config-interval=-1', '!', 'mux.']
     if audio:
         command += [
             'demux.audio_0', '!', 'queue', 'max-size-buffers=0',
