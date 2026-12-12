@@ -74,6 +74,59 @@ class H264OrderTests(unittest.TestCase):
                                 for index, value in enumerate(display)]
                     self.assertEqual(rows, expected)
 
+    def test_sps_geometry_and_reorder_match_official_trace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = compile_c(root, 'sps', SPS_RUNNER)
+            for name, size, options in [
+                ('baseline', '320x192', ['-profile:v', 'baseline', '-bf', '0']),
+                ('cropped', '318x190', ['-bf', '2']),
+                ('mbaff', '320x192', ['-flags', '+ildct+ilme', '-x264-params',
+                                    'threads=1:interlaced=1:bframes=2']),
+                ('hrd', '320x192', ['-b:v', '300k', '-maxrate', '300k',
+                                  '-bufsize', '600k', '-x264-params', 'threads=1:nal-hrd=cbr']),
+            ]:
+                with self.subTest(name=name):
+                    raw = root / (name + '.h264')
+                    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                                    'testsrc2=size=' + size + ':rate=30', '-frames:v', '12',
+                                    '-c:v', 'libx264', '-preset', 'fast', '-threads', '1',
+                                    *options, '-f', 'h264', '-y', str(raw)],
+                                   check=True, timeout=30)
+                    trace = subprocess.run(['ffmpeg', '-v', 'debug', '-i', str(raw),
+                                            '-c:v', 'copy', '-bsf:v', 'trace_headers',
+                                            '-f', 'null', '-'], check=True,
+                                           capture_output=True, text=True, timeout=20)
+                    fields = {}
+                    recording = False
+                    for line in trace.stderr.splitlines():
+                        if '] Sequence Parameter Set' in line:
+                            recording = True
+                        elif recording and '] Picture Parameter Set' in line:
+                            break
+                        elif recording:
+                            match = re.search(r'\]\s+\d+\s+(\w+)\s+[01]+\s+=\s+(-?\d+)', line)
+                            if match:
+                                fields[match[1]] = int(match[2])
+                    width = 16 * (fields['pic_width_in_mbs_minus1'] + 1)
+                    height = 16 * (fields['pic_height_in_map_units_minus1'] + 1) * (
+                        2 - fields['frame_mbs_only_flag'])
+                    crop_y = 2 * (2 - fields['frame_mbs_only_flag'])
+                    expected = [
+                        width - 2 * (fields.get('frame_crop_left_offset', 0) +
+                                     fields.get('frame_crop_right_offset', 0)),
+                        height - crop_y * (fields.get('frame_crop_top_offset', 0) +
+                                           fields.get('frame_crop_bottom_offset', 0)),
+                        width // 16, height // 16,
+                        2 * fields.get('frame_crop_left_offset', 0),
+                        crop_y * fields.get('frame_crop_top_offset', 0),
+                        fields['max_num_reorder_frames'], fields['max_dec_frame_buffering'],
+                        fields['max_num_ref_frames'], fields['bitstream_restriction_flag'],
+                    ]
+                    result = subprocess.run([str(binary), str(raw)], check=True,
+                                            capture_output=True, text=True, timeout=15)
+                    self.assertEqual(list(map(int, result.stdout.split())), expected)
+
 SYNTAX = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -86,14 +139,14 @@ SYNTAX = r'''
 typedef uint8_t u8;typedef uint32_t u32;typedef int32_t s32;typedef int64_t s64;
 #include "h264-order.h"
 static struct h264_order_sps workspace;
-static const u8 sps[]={103,66,0,30,208,169,144,140,20,49,128};
+static const u8 sps[]={103,66,0,30,208,169,144,140,20,49,32};
 static const u8 pps[]={104,218,159,32};
 static const u8 bottom[]={97,231,156,155};
 static const u8 frame[]={97,170,14,35,107,68,185,48,2,174,76,179,240};
 
 static void identity_test(void)
 {
- const u8 legacy_sps[]={103,144,0,30,145,157,2,131,56};
+ const u8 legacy_sps[]={103,144,0,30,145,150,129,65,153};
  struct h264_order_parameters *parameters=calloc(1,sizeof(*parameters));
  struct h264_order_picture picture={0};
  assert(parameters&&!h264_order_nal(parameters,legacy_sps,sizeof(legacy_sps),&picture,&workspace));
@@ -127,6 +180,9 @@ int main(void){
  struct h264_order_parameters *p=calloc(1,sizeof(*p)),*before=malloc(sizeof(*p));assert(p&&before);
  struct h264_order_picture pic={0};
  assert(!h264_order_nal(p,sps,sizeof(sps),&pic,&workspace));assert(p->sps[0].poc.type==1&&p->sps[0].poc.cycle_len==2&&p->sps[0].poc.nonref_offset==-2&&!p->sps[0].frame_only);
+ assert(p->sps[0].width&&p->sps[0].height&&p->sps[0].reorder==p->sps[0].dpb);
+ assert(h264_order_level_dpb(9,396)==1&&h264_order_level_dpb(31,80*45)==5);
+ assert(!h264_order_level_dpb(31,0)&&!h264_order_level_dpb(63,1));
  assert(!h264_order_nal(p,pps,sizeof(pps),&pic,&workspace));
  assert(h264_order_nal(p,bottom,sizeof(bottom),&pic,&workspace)==1&&pic.poc.field==2&&pic.poc.delta[0]==-3&&pic.mmco5);
  assert(h264_order_nal(p,frame,sizeof(frame),&pic,&workspace)==1&&pic.poc.field==0&&pic.poc.delta[1]==4&&!pic.mmco5);
@@ -201,5 +257,33 @@ int main(int argc,char **argv)
  if(begin)process(data+begin,size-begin);
  fprintf(stderr,"pictures=%u slices=%u duplicates=%u\n",count,slices,duplicates);
  free(data);return 0;
+}
+'''
+
+SPS_RUNNER = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <limits.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint8_t u8;typedef uint32_t u32;typedef int32_t s32;typedef int64_t s64;
+#include "h264-order.h"
+int main(int argc,char **argv)
+{
+ assert(argc==2);FILE *f=fopen(argv[1],"rb");assert(f);fseek(f,0,SEEK_END);long size=ftell(f);rewind(f);
+ assert(size>4&&size<16000000);u8 *data=malloc(size);assert(data&&fread(data,1,size,f)==(size_t)size);fclose(f);
+ struct h264_order_parameters *p=calloc(1,sizeof(*p));struct h264_order_sps *s=calloc(1,sizeof(*s));assert(p&&s);
+ struct h264_order_picture picture;bool found=false;
+ for(u32 i=0;i+4<(u32)size;i++)if(!data[i]&&!data[i+1]&&data[i+2]==1&&(data[i+3]&31)==7){
+  u32 start=i+3,end=start+1;
+  while(end+3<(u32)size&&(data[end]||data[end+1]||data[end+2]!=1))end++;
+  assert(!h264_order_nal(p,data+start,end-start,&picture,s));
+  printf("%u %u %u %u %u %u %u %u %u %u\n",s->width,s->height,s->mb_width,s->mb_height,s->crop_left,s->crop_top,s->reorder,s->dpb,s->refs,s->restriction);
+  found=true;break;
+ }
+ assert(found);free(s);free(p);free(data);return 0;
 }
 '''

@@ -63,8 +63,9 @@ static inline s32 h264_order_se(struct h264_order_bits *b)
 
 struct h264_order_sps {
 	struct h264_poc_sps poc;
-	u32 id, chroma;
-	bool valid, separate, frame_only, delta_zero;
+	u32 id, chroma, refs, reorder, dpb;
+	u32 mb_width, mb_height, width, height, crop_left, crop_top;
+	bool valid, separate, frame_only, delta_zero, restriction;
 };
 
 struct h264_order_pps {
@@ -99,14 +100,116 @@ static inline void h264_order_scaling(struct h264_order_bits *b, u32 count)
 	}
 }
 
+static inline int h264_order_hrd(struct h264_order_bits *b)
+{
+	u32 count = h264_order_ue(b), i;
+
+	if (count > 31)
+		return -EINVAL;
+	h264_order_get(b, 8);
+	for (i = 0; i <= count && !b->error; i++) {
+		h264_order_ue(b);
+		h264_order_ue(b);
+		h264_order_get(b, 1);
+	}
+	h264_order_get(b, 20);
+	return b->error;
+}
+
+static inline int h264_order_vui(struct h264_order_bits *b, struct h264_order_sps *s)
+{
+	bool nal, vcl;
+	int ret;
+
+	if (h264_order_get(b, 1) && h264_order_get(b, 8) == 255) {
+		h264_order_get(b, 16);
+		h264_order_get(b, 16);
+	}
+	if (h264_order_get(b, 1))
+		h264_order_get(b, 1);
+	if (h264_order_get(b, 1)) {
+		h264_order_get(b, 4);
+		if (h264_order_get(b, 1))
+			h264_order_get(b, 24);
+	}
+	if (h264_order_get(b, 1)) {
+		h264_order_ue(b);
+		h264_order_ue(b);
+	}
+	if (h264_order_get(b, 1)) {
+		h264_order_get(b, 32);
+		h264_order_get(b, 32);
+		h264_order_get(b, 1);
+	}
+	nal = h264_order_get(b, 1);
+	if (nal) {
+		ret = h264_order_hrd(b);
+		if (ret)
+			return ret;
+	}
+	vcl = h264_order_get(b, 1);
+	if (vcl) {
+		ret = h264_order_hrd(b);
+		if (ret)
+			return ret;
+	}
+	if (nal || vcl)
+		h264_order_get(b, 1);
+	h264_order_get(b, 1);
+	s->restriction = h264_order_get(b, 1);
+	if (s->restriction) {
+		h264_order_get(b, 1);
+		h264_order_ue(b);
+		h264_order_ue(b);
+		h264_order_ue(b);
+		h264_order_ue(b);
+		s->reorder = h264_order_ue(b);
+		s->dpb = h264_order_ue(b);
+		if (!b->error && (s->dpb > 16 || s->reorder > s->dpb || s->refs > s->dpb))
+			return -EINVAL;
+	}
+	return b->error;
+}
+
+/* H.264 A.3: maximum decoded-picture-buffer size without an explicit VUI bound. */
+static inline u32 h264_order_level_dpb(u32 level, u32 mbs)
+{
+	static const u32 limits[][2] = {
+		{ 9, 396 }, { 10, 396 }, { 11, 900 }, { 12, 2376 }, { 13, 2376 },
+		{ 20, 2376 }, { 21, 4752 }, { 22, 8100 }, { 30, 8100 }, { 31, 18000 },
+		{ 32, 20480 }, { 40, 32768 }, { 41, 32768 }, { 42, 34816 },
+		{ 50, 110400 }, { 51, 184320 }, { 52, 184320 },
+		{ 60, 696320 }, { 61, 696320 }, { 62, 696320 },
+		{ 0, 0 },
+	};
+	u32 i;
+
+	if (!mbs)
+		return 0;
+	for (i = 0; limits[i][0]; i++) {
+		if (limits[i][0] == level) {
+			u32 n = limits[i][1] / mbs;
+
+			return n > 16 ? 16 : n;
+		}
+	}
+	return 0;
+}
+
 static inline int h264_order_sps_parse(struct h264_order_parameters *p,
 				       struct h264_order_bits *b,
 				       struct h264_order_sps *s)
 {
-	u32 profile = h264_order_get(b, 8), i, value;
+	u32 profile = h264_order_get(b, 8), i, value, constraints, level;
+	u32 crop[4] = {}, cx, cy, limit;
+	int ret;
 
 	__builtin_memset(s, 0, sizeof(*s));
-	h264_order_get(b, 16);
+	constraints = h264_order_get(b, 8);
+	level = h264_order_get(b, 8);
+	if ((constraints & 0x10) && level == 11 &&
+	    (profile == 66 || profile == 77 || profile == 88))
+		level = 9;
 	s->id = h264_order_ue(b);
 	s->chroma = 1;
 	if (s->id >= 32)
@@ -157,14 +260,57 @@ static inline int h264_order_sps_parse(struct h264_order_parameters *p,
 		for (i = 0; i < s->poc.cycle_len; i++)
 			s->poc.offset[i] = h264_order_se(b);
 	}
-	h264_order_ue(b); /* max_num_ref_frames */
+	s->refs = h264_order_ue(b);
 	h264_order_get(b, 1);
-	h264_order_ue(b);
-	h264_order_ue(b);
+	s->mb_width = h264_order_ue(b) + 1;
+	s->mb_height = h264_order_ue(b) + 1;
 	s->frame_only = h264_order_get(b, 1);
 	if (!s->frame_only)
 		h264_order_get(b, 1);
 	h264_order_get(b, 1);
+	if (h264_order_get(b, 1))
+		for (i = 0; i < 4; i++)
+			crop[i] = h264_order_ue(b);
+	if (b->error)
+		return b->error;
+	if (s->refs > 16 || !s->mb_width || !s->mb_height ||
+	    s->mb_width > 65535 || s->mb_height > 65535)
+		return -EINVAL;
+	s->mb_height *= 2 - s->frame_only;
+	if (s->mb_height > 65535)
+		return -EINVAL;
+	s->width = s->mb_width * 16;
+	s->height = s->mb_height * 16;
+	cx = !s->chroma || s->separate || s->chroma == 3 ? 1 : 2;
+	cy = (2 - s->frame_only) *
+	     (!s->chroma || s->separate || s->chroma != 1 ? 1 : 2);
+	if (crop[0] >= s->width / cx || crop[1] >= s->width / cx ||
+	    crop[2] >= s->height / cy || crop[3] >= s->height / cy ||
+	    (s64)(crop[0] + crop[1]) * cx >= s->width ||
+	    (s64)(crop[2] + crop[3]) * cy >= s->height)
+		return -EINVAL;
+	s->crop_left = crop[0] * cx;
+	s->crop_top = crop[2] * cy;
+	s->width -= (crop[0] + crop[1]) * cx;
+	s->height -= (crop[2] + crop[3]) * cy;
+	limit = h264_order_level_dpb(level, s->mb_width * s->mb_height);
+	if (!limit || s->refs > limit)
+		return -EINVAL;
+	s->dpb = limit;
+	s->reorder = limit;
+	if ((constraints & 0x10) &&
+	    (profile == 44 || profile == 86 || profile == 100 ||
+	     profile == 110 || profile == 122 || profile == 244))
+		s->reorder = 0;
+	if (h264_order_get(b, 1)) {
+		ret = h264_order_vui(b, s);
+		if (ret)
+			return ret;
+	}
+	if (b->error)
+		return b->error;
+	if (s->dpb > limit || (!h264_order_get(b, 1) && !b->error))
+		return -EINVAL;
 	if (b->error)
 		return b->error;
 	s->valid = true;
