@@ -358,8 +358,10 @@ static int esparser_prepare_input(struct amvdec_session *sess, struct vb2_buffer
 finish:
 	if (dbuf) {
 		end_ret = dma_buf_end_cpu_access(dbuf, DMA_BIDIRECTIONAL);
-		if (ret >= 0 && end_ret)
-			ret = end_ret;
+		if (end_ret && (ret >= 0 || ret == -EAGAIN)) {
+			/* A failed CPU/DMA handoff is not codec admission backpressure. */
+			ret = end_ret == -EAGAIN ? -EIO : end_ret;
+		}
 	}
 	return ret;
 }

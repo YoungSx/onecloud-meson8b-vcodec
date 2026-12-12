@@ -217,6 +217,24 @@ int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvde
  hint_size=-ENOMEM;b.vb2_buf.size=16;old_taken=taken;
  assert(!esparser_queue(&s,&b)&&taken==old_taken+1&&error==old_error+1);
  assert(aborted==old_abort+1&&kicks==old_kicks+1&&done==old_done+1);
+ /* Imported input may be retried only after a successful CPU/DMA handoff. */
+ imported=true;b.vb2_buf.planes[0].dbuf=&dbuf;end_error=0;hint_size=-EAGAIN;
+ old_taken=taken;old_error=error;old_abort=aborted;
+ int old_begins=begins,old_ends=ends;
+ assert(esparser_queue(&s,&b)==-EAGAIN&&taken==old_taken&&error==old_error);
+ assert(aborted==old_abort&&begins==old_begins+1&&ends==old_ends+1&&!cpu_access);
+ const int handoff_errors[]={-EIO,-EAGAIN,-ENOMEM};
+ for(unsigned i=0;i<sizeof(handoff_errors)/sizeof(handoff_errors[0]);i++){
+  hint_size=-EAGAIN;end_error=handoff_errors[i];
+  old_taken=taken;old_error=error;old_abort=aborted;old_begins=begins;old_ends=ends;
+  assert(!esparser_queue(&s,&b));
+  assert(taken==old_taken+1&&error==old_error+1&&aborted==old_abort+1);
+  assert(begins==old_begins+1&&ends==old_ends+1&&!cpu_access);
+  assert(kicks==old_kicks+1&&done==old_done+1);
+ }
+ hint_size=32;end_error=-EAGAIN;old_taken=taken;old_error=error;old_abort=aborted;
+ assert(!esparser_queue(&s,&b)&&taken==old_taken+1&&error==old_error+1);
+ assert(aborted==old_abort+1&&kicks==old_kicks+1&&!cpu_access);
  return 0;}
 '''
         with tempfile.TemporaryDirectory() as directory:
