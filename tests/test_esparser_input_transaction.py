@@ -195,6 +195,28 @@ int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvde
  assert(esparser_queue(&s,&b)==-EAGAIN&&taken==old_taken&&error==old_error&&aborted==old_abort);
  free_space=4096;
  assert(!esparser_queue(&s,&b)&&kicks==8&&done==7);
+ /* Codec metadata admission has the same retry boundary as FIFO admission. */
+ ops.prepare_input_size=size_hint;hint_size=-EAGAIN;b.vb2_buf.size=16;
+ b.flags=0x44;b.field=7;b.sequence=19;b.timecode=23;
+ struct vb2_v4l2_buffer original=b;
+ old_taken=taken;old_error=error;old_abort=aborted;
+ int old_kicks=kicks,old_done=done,old_count=s.esparser_queued_bufs;
+ u32 old_sequence=s.sequence_out;
+ for(unsigned retry=0;retry<3;retry++){
+  assert(esparser_queue(&s,&b)==-EAGAIN);
+  assert(!memcmp(&b,&original,sizeof(b)));
+  assert(taken==old_taken&&error==old_error&&aborted==old_abort);
+  assert(kicks==old_kicks&&done==old_done&&s.sequence_out==old_sequence);
+  assert(s.esparser_queued_bufs==old_count);
+ }
+ hint_size=32;ops.inspect_input=prepare;
+ assert(!esparser_queue(&s,&b)&&kicks==old_kicks+1&&done==old_done+1);
+ assert(taken==old_taken+1&&s.sequence_out==old_sequence+1);
+ assert(s.esparser_queued_bufs==old_count+1&&error==old_error&&aborted==old_abort);
+ /* A permanent admission failure still returns ERROR and aborts once. */
+ hint_size=-ENOMEM;b.vb2_buf.size=16;old_taken=taken;
+ assert(!esparser_queue(&s,&b)&&taken==old_taken+1&&error==old_error+1);
+ assert(aborted==old_abort+1&&kicks==old_kicks+1&&done==old_done+1);
  return 0;}
 '''
         with tempfile.TemporaryDirectory() as directory:

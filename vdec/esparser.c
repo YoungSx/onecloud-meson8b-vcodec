@@ -451,6 +451,9 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 		u32 prepared_size;
 
 		ret = esparser_prepare_input(sess, vb, 0, &prepared_size, true);
+		/* Codec metadata admission can be temporarily full, like the VIFIFO. */
+		if (ret == -EAGAIN)
+			return ret;
 		if (ret < 0) {
 			v4l2_m2m_src_buf_remove_by_buf(sess->m2m_ctx, vbuf);
 			v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);

@@ -234,7 +234,8 @@ struct amvdec_ops {
  * @capture_queued: optional call after a CAPTURE buffer was queued, or with a
  *		    frame pool after waiting pictures were delivered
  * @inspect_input: optional AU preparation and metadata inspection at its VIFIFO offset
- * @prepare_input_size: read-only preparation before FIFO admission; returns a byte count or upper bound
+ * @prepare_input_size: read-only preparation before FIFO admission; returns a byte count
+ *		      or upper bound, or -EAGAIN to retain OUTPUT for a retry
  * @owns_timestamps: codec tracks input timestamps and completion accounting itself
  * @picture_done: optional pool completion handler for codec-specific display events
  * @can_recycle: optional call to know if the codec is ready to recycle
