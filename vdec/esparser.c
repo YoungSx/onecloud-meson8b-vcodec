@@ -506,6 +506,11 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 	}
 
 	ret = esparser_input_dma(sess, vb, payload_size + pad_size, &phy);
+	if (!ret && codec_ops->publish_input) {
+		ret = codec_ops->publish_input(sess, vb, offset);
+		if (ret > 0)
+			ret = -EINVAL;
+	}
 	if (!ret && !codec_ops->owns_timestamps)
 		ret = amvdec_add_ts(sess, vbuf, offset);
 	if (ret) {

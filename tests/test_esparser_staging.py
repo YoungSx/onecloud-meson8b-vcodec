@@ -99,6 +99,7 @@ struct vb2_v4l2_buffer { struct vb2_buffer vb2_buf; u32 flags, field, sequence; 
 struct amvdec_vb2_buffer { struct vb2_v4l2_buffer vb; };
 struct amvdec_session;
 struct amvdec_codec_ops {
+    int (*publish_input)(struct amvdec_session *, struct vb2_buffer *, u32);
     bool owns_timestamps;
     int (*prepare_input_size)(struct amvdec_session *, struct vb2_buffer *);
     int (*inspect_input)(struct amvdec_session *, struct vb2_buffer *, u32);

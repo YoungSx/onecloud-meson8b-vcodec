@@ -234,6 +234,8 @@ struct amvdec_ops {
  * @capture_queued: optional call after a CAPTURE buffer was queued, or with a
  *		    frame pool after waiting pictures were delivered
  * @inspect_input: optional AU preparation and metadata inspection at its VIFIFO offset
+ * @publish_input: optional staged metadata publication after DMA preparation,
+ *		   before the DMA kick; returns a negative permanent error on failure
  * @prepare_input_size: read-only preparation before FIFO admission; returns a byte count
  *		      or upper bound, or -EAGAIN to retain OUTPUT for a retry
  * @owns_timestamps: codec tracks input timestamps and completion accounting itself
@@ -260,6 +262,7 @@ struct amvdec_codec_ops {
 				 struct vb2_v4l2_buffer *vb);
 	void (*capture_queued)(struct amvdec_session *sess);
 	int (*inspect_input)(struct amvdec_session *sess, struct vb2_buffer *vb, u32 offset);
+	int (*publish_input)(struct amvdec_session *sess, struct vb2_buffer *vb, u32 offset);
 	int (*prepare_input_size)(struct amvdec_session *sess, struct vb2_buffer *vb);
 	bool firmware_eos;
 	bool owns_timestamps;

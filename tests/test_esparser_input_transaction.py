@@ -83,13 +83,14 @@ struct dma_buf {struct dma_resv *resv;};
 struct vb2_buffer {u32 size;u64 timestamp;struct {u32 data_offset;struct dma_buf *dbuf;}planes[1];};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 flags,field,sequence;int timecode;};
 struct amvdec_session;
-struct amvdec_codec_ops {bool owns_timestamps;int (*inspect_input)(struct amvdec_session *,struct vb2_buffer *,u32);int (*prepare_input_size)(struct amvdec_session *,struct vb2_buffer *);u32 (*num_pending_bufs)(struct amvdec_session *);};
+struct amvdec_codec_ops {bool owns_timestamps;int (*inspect_input)(struct amvdec_session *,struct vb2_buffer *,u32);int (*publish_input)(struct amvdec_session *,struct vb2_buffer *,u32);int (*prepare_input_size)(struct amvdec_session *,struct vb2_buffer *);u32 (*num_pending_bufs)(struct amvdec_session *);};
 struct amvdec_format {u32 pixfmt;struct amvdec_codec_ops *codec_ops;};
 struct amvdec_core {void *dev;};
 struct amvdec_session {struct amvdec_core *core;struct amvdec_format *fmt_out;void *m2m_ctx;u32 sequence_out,vififo_size;int esparser_queued_bufs;};
 static int ts_result,pad_result,eos_result,eos_calls,aborted,kicks,removed,taken,prepared,done,error;
 static int begin_error,end_error,begins,ends,inspect_error;
-static bool cpu_access,imported,published;
+static bool cpu_access,imported,published,staged,metadata_visible,dma_prepared,expect_metadata;
+static int metadata_publishes,publish_error,dma_error;
 static unsigned msecs_to_jiffies(unsigned ms){assert(ms==1000);return 100;}
 static long dma_resv_wait_timeout(struct dma_resv *r,bool all,bool intr,unsigned timeout){
  assert(r&&!all&&intr&&timeout==100&&!cpu_access);r->waits++;return r->result;
@@ -105,7 +106,7 @@ static void *vb2_plane_vaddr(struct vb2_buffer *b,int p){(void)b;(void)p;return 
 static void vb2_set_plane_payload(struct vb2_buffer *b,int p,u32 n){(void)p;b->size=n;}
 #include "vdec-input.h"
 static int esparser_input_dma(struct amvdec_session *s,struct vb2_buffer *b,u32 size,dma_addr_t *p){
- (void)s;assert(!cpu_access&&size==48);*p=0x1000+b->planes[0].data_offset;return 0;
+ (void)s;assert(!cpu_access&&size==48);dma_prepared=!dma_error;*p=0x1000+b->planes[0].data_offset;return dma_error;
 }
 static u32 v4l2_m2m_num_dst_bufs_ready(void *p){(void)p;return 16;}
 static u32 free_space=2*SZ_1M;
@@ -117,13 +118,19 @@ static void atomic_inc(int *p){(*p)++;}
 static void amvdec_abort(struct amvdec_session *s){(void)s;aborted++;}
 static u32 esparser_get_offset(struct amvdec_session *s){(void)s;return 0x80;}
 static int size_hint(struct amvdec_session *s,struct vb2_buffer *b){(void)s;assert(!imported||cpu_access);assert(amvdec_input_size(b)==16);return hint_size;}
-static int prepare(struct amvdec_session *s,struct vb2_buffer *b,u32 offset){(void)s;assert(!imported||cpu_access);assert(offset==0x80);assert(amvdec_input_size(b)==16);amvdec_input_set_size(b,32);prepared++;return inspect_error;}
+static int prepare(struct amvdec_session *s,struct vb2_buffer *b,u32 offset){(void)s;assert(!imported||cpu_access);assert(offset==0x80);assert(amvdec_input_size(b)==16);amvdec_input_set_size(b,32);prepared++;staged=!inspect_error;dma_prepared=false;return inspect_error;}
+static int publish_input(struct amvdec_session *s,struct vb2_buffer *b,u32 offset){
+ (void)s;assert(dma_prepared&&!cpu_access&&staged&&offset==0x80&&amvdec_input_size(b)==32);
+ struct vb2_v4l2_buffer *v=(void*)b;assert(v->flags==0x44&&v->field==7&&v->sequence==19&&v->timecode==23);
+ metadata_publishes++;if(publish_error)return publish_error;
+ metadata_visible=true;staged=false;return 0;
+}
 static int amvdec_add_ts(struct amvdec_session *s,struct vb2_v4l2_buffer *b,u32 offset){(void)s;(void)b;assert(offset==0x80);return ts_result;}
 static void amvdec_remove_ts(struct amvdec_session *s,u64 ts){(void)s;(void)ts;removed++;}
 static u32 vp9_update_header(struct amvdec_core *c,struct vb2_buffer *b){(void)c;return b->size;}
 static int esparser_pad_start_code(struct amvdec_core *c,struct vb2_buffer *b,u32 size){(void)c;(void)b;assert((!imported||cpu_access)&&size==32);return pad_result;}
 static int esparser_queue_eos(struct amvdec_core *c,const u8 *d,u32 len){(void)c;assert(d&&len==2);eos_calls++;return eos_result;}
-static int esparser_write_data(struct amvdec_core *c,dma_addr_t p,u32 size){(void)c;assert(published&&!cpu_access&&p==0x1000+expected_data_offset&&size==48);published=false;kicks++;return 1;}
+static int esparser_write_data(struct amvdec_core *c,dma_addr_t p,u32 size){(void)c;assert(published&&!cpu_access&&p==0x1000+expected_data_offset&&size==48);if(expect_metadata)assert(metadata_visible&&!staged);published=false;kicks++;return 1;}
 ''' + prepare_body + body + r'''
 int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvdec_format f={4,&ops};struct amvdec_core c={0};struct amvdec_session s={.core=&c,.fmt_out=&f,.vififo_size=4*SZ_1M};struct vb2_v4l2_buffer b={.vb2_buf={.size=16,.timestamp=10}};
  pad_result=16;ts_result=-ENOMEM;assert(esparser_queue(&s,&b)==-ENOMEM&&prepared==1&&aborted==1&&error==1&&!kicks&&!removed&&!s.esparser_queued_bufs);
@@ -235,6 +242,20 @@ int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvde
  hint_size=32;end_error=-EAGAIN;old_taken=taken;old_error=error;old_abort=aborted;
  assert(!esparser_queue(&s,&b)&&taken==old_taken+1&&error==old_error+1);
  assert(aborted==old_abort+1&&kicks==old_kicks+1&&!cpu_access);
+ /* The new publish point sees original metadata only after the DMA handoff. */
+ ops.prepare_input_size=0;ops.publish_input=publish_input;hint_size=32;
+ b.flags=0x44;b.field=7;b.sequence=19;b.timecode=23;
+ end_error=-EIO;b.vb2_buf.size=16;old_kicks=kicks;
+ assert(!esparser_queue(&s,&b)&&!metadata_publishes&&!metadata_visible&&kicks==old_kicks);
+ end_error=0;dma_error=-ENOMEM;b.vb2_buf.size=16;
+ assert(esparser_queue(&s,&b)==-ENOMEM&&!metadata_publishes&&!metadata_visible&&kicks==old_kicks);
+ dma_error=0;publish_error=-ENOSPC;b.vb2_buf.size=16;
+ assert(esparser_queue(&s,&b)==-ENOSPC&&metadata_publishes==1&&!metadata_visible&&kicks==old_kicks);
+ publish_error=1;b.vb2_buf.size=16;
+ assert(esparser_queue(&s,&b)==-EINVAL&&metadata_publishes==2&&!metadata_visible&&kicks==old_kicks);
+ publish_error=0;expect_metadata=true;b.vb2_buf.size=16;
+ assert(!esparser_queue(&s,&b)&&metadata_publishes==3&&metadata_visible&&!staged&&kicks==old_kicks+1);
+ assert(!b.flags&&b.field==V4L2_FIELD_NONE);
  return 0;}
 '''
         with tempfile.TemporaryDirectory() as directory:
