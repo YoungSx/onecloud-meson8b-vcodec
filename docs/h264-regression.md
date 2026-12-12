@@ -195,3 +195,13 @@ IDR/MMCO5 和帧/场生命周期的验证。当前主机 POC/语法原型尚未�
 以及失败时保持结果和历史状态不变。调用者仍须按 primary coded picture
 提交一次，分别处理 IDR/MMCO5 的顺序边界。该模块尚未由 decoder 调用，
 参数集解析、分片输入与跨固件批次的缓冲交付仍待接入和验收。
+
+`vdec/h264-order.h` 补充 SPS/PPS 与 slice 的 POC 元数据前缀解析。
+解析失败时不覆盖参数集或图片结果；读取、参考列表修改、加权预测与 MMCO
+循环有上限。它不代替完整码流验证。同一参数集代际内，primary coded
+picture 的识别使用帧号、PPS、帧/场、参考属性、POC 和 IDR 信息，忽略可变的
+`first_mb_in_slice` 和 slice type，避免多 slice 重复推进 POC。
+回归生成 Baseline、B 帧回绕、IDR 切换和 MBAFF 的多 slice 输入，核对每幅
+仅提交一次 POC，并与官方 FFmpeg 的显示顺序匹配；畸形头部另作 sanitizer
+检查。参数集代际、冗余 slice、Annex-B 分片累积和 VIFIFO 元数据寿命仍由
+后续接入负责，当前模块尚未由 decoder 调用。
