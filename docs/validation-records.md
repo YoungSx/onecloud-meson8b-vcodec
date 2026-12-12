@@ -6616,3 +6616,25 @@ build ID、默认 NEON、原固件/state、启动标识和启动文件散列核�
 完整新旧包已设备外 SHA-256 校验归档。共享长片、完整 1080p 1.3×、历史
 读取异常和独立启动失败恢复继续跟踪。
 [发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.40)
+
+
+## 12-12 自动加载中断的持久保护
+
+main `4cf297f` 在 systemd StateDirectory 中先同步 `loading` 意图，完成
+包、三个模块归属和 probe 检查后同步 `ready`。未完成记录跨 `/run` 丢失
+保留，后续启动在读取包或操作模块前失败；显式 reset 要求 unit 停止、相关
+模块卸载和取得同一锁。坏记录、符号链接、FIFO、满盘与只读失败均拒绝加载。
+
+主机 353 项 make test 通过。真实子进程在读取 FIFO 清单时被杀，持久记录
+保留，后续新进程立即拒绝读取该清单；另有模块加载中断、归属、并发和显式
+复位回归。S805 / Linux 5.15.79-meson 的隔离 systemd unit 使用测试 unit
+名称核对 InvocationID，读取测试 FIFO 时 3 秒超时（SIGTERM），记录位于
+真实 ext4 且权限 0700。清除测试运行目录后，新 unit 在读取当前包之前拒绝
+加载，持久记录逐字节不变。探针不操作模块或固件；在役仍为 v0.6.40，原
+boot ID、unit InvocationID、三个模块 build ID、默认 NEON、资源归零、
+业务服务、容器与三 HTTP 全部保持一致。原件已设备外校验归档。
+
+设备硬件看门狗为 inactive，systemd RuntimeWatchdogUSec 为 0。本项提供
+模块加载中断后再次开机跳过编解码的保护，未触发内核故障或整机重启，也未
+证明故障前能自主复位。单内核在用户态启动前失败、独立恢复入口与冷启动
+验收仍由 #6/#34 跟踪，不把隔离进程超时作为整机恢复闭环。

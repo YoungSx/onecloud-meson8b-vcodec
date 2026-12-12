@@ -7,6 +7,15 @@ changed.
 
 ## Unreleased
 
+## v0.6.41 — 2026-12-12
+
+- Persist the systemd autoload attempt before checking or loading codecs.
+  An interrupted attempt blocks later starts, including after power loss,
+  until an operator checks the recovery state and explicitly resets it.
+- Retain cookie ownership during cleanup and require an inactive service
+  and unloaded codecs before clearing the failure. Kernel boot failure
+  and independent hardware reset remain separate acceptance gates.
+
 ## v0.6.40 — 2026-12-11
 
 - Reuse H.264 per-picture analysis buffers and allocate HEVC motion vectors

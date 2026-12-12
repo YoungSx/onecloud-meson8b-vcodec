@@ -18,6 +18,11 @@
 [正式发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.40) ·
 [正式包验收](validation-records.md#v0640-正式发行包与热部署)
 
+**启动保护候选**：main `4cf297f` 在 StateDirectory 持久记录未完成的加载，
+下次启动跳过编解码，显式复核后解除。主机和隔离 systemd 超时检查通过，
+探针没有操作生产模块，当前在役仍为 v0.6.40。硬件看门狗 inactive，
+运行看门狗为 0，独立内核失败恢复继续开放。
+
 **此前在役 v0.6.39**（源 `dea8171a319335138ace236b358de370fe0108ac`）。
 12-11 11:07 UTC 接受热部署。标签运行包 SHA-256 为
 `a22eb7ddacc4b420973de79e65d000abcc95b6dac59b6c4867a7e6c48754e2c1`，
