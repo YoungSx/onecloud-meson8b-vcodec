@@ -1,5 +1,6 @@
 """POC arithmetic agrees with pristine FFmpeg; state transitions are transactional."""
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -9,6 +10,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class H264PocTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('arm-linux-gnueabihf-gcc-11') and
+                         shutil.which('arm-linux-gnueabihf-nm'), 'needs the ARM cross toolchain')
+    def test_arm32_consumer_does_not_require_64_bit_division_runtime(self):
+        code = HEADER + r'''
+int calculate(const struct h264_poc_sps *s, const struct h264_poc_slice *slice,
+              struct h264_poc_history *history, struct h264_poc_result *result,
+              bool idr, bool mmco5)
+{
+ return h264_poc_advance(s, slice, idr, mmco5, history, result);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / 'test.c').write_text(code)
+            subprocess.run(['arm-linux-gnueabihf-gcc-11', '-O2', '-ffreestanding',
+                            '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'vdec'),
+                            '-c', str(path / 'test.c'), '-o', str(path / 'test.o')], check=True)
+            result = subprocess.run(['arm-linux-gnueabihf-nm', '-u', str(path / 'test.o')],
+                                    check=True, capture_output=True, text=True)
+            for helper in ('__aeabi_ldivmod', '__aeabi_uldivmod', '__divdi3',
+                           '__moddi3', '__udivdi3', '__umoddi3'):
+                self.assertNotIn(helper, result.stdout)
+
     def test_all_types_fields_wrap_and_state_transitions(self):
         with tarfile.open(ROOT / 'sources/ffmpeg/ffmpeg-7.0.2.tar.xz', 'r:xz') as archive:
             source = archive.extractfile('ffmpeg-7.0.2/libavcodec/h264_parse.c').read().decode()
@@ -119,6 +143,14 @@ static void state_transitions(void)
                              .delta={0,INT_MAX}};
  assert(h264_poc_advance(&s,&slice,false,true,&history,&result)==-ERANGE);
  assert(!memcmp(&saved,&history,sizeof(saved))&&!memcmp(&old,&result,sizeof(old)));
+ /* The bounded absolute frame number can exceed INT_MAX without exceeding
+  * u32. Preserve it until the signed POC deltas have been applied.
+  */
+ s=(struct h264_poc_sps){.type=1,.log_frame=16,.cycle_len=1,.offset={1}};
+ history=(struct h264_poc_history){.frame_offset=INT_MAX};
+ slice=(struct h264_poc_slice){.reference=true,.frame_num=65535,.delta={-65535,0}};
+ assert(!h264_poc_advance(&s,&slice,false,false,&history,&result));
+ assert(result.picture==INT_MAX && history.frame_offset==INT_MAX);
 }
 '''
 

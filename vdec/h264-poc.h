@@ -61,7 +61,10 @@ static inline int h264_poc_calculate(const struct h264_poc_sps *s,
 		if (!slice->field)
 			bottom += slice->delta_bottom;
 	} else if (s->type == 1) {
-		s64 absolute = s->cycle_len ? frame_offset + slice->frame_num : 0;
+		/* frame_offset <= INT_MAX and frame_num < 65536: u32 division
+		 * avoids unavailable compiler 64-bit division helpers on ARM32.
+		 */
+		u32 absolute = s->cycle_len ? frame_offset + slice->frame_num : 0;
 		s64 cycle_delta = 0, expected = 0;
 
 		if (!slice->reference && absolute > 0)

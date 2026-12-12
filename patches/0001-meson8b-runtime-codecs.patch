@@ -15630,7 +15630,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-poc.h
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,155 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON8B_H264_POC_H
 +#define MESON8B_H264_POC_H
@@ -15694,7 +15694,10 @@
 +		if (!slice->field)
 +			bottom += slice->delta_bottom;
 +	} else if (s->type == 1) {
-+		s64 absolute = s->cycle_len ? frame_offset + slice->frame_num : 0;
++		/* frame_offset <= INT_MAX and frame_num < 65536: u32 division
++		 * avoids unavailable compiler 64-bit division helpers on ARM32.
++		 */
++		u32 absolute = s->cycle_len ? frame_offset + slice->frame_num : 0;
 +		s64 cycle_delta = 0, expected = 0;
 +
 +		if (!slice->reference && absolute > 0)
