@@ -99,8 +99,10 @@ def gst_command(args, video, audio, rate, output_size=None):
         'max-size-buffers=8', 'max-size-bytes=0', 'max-size-time=0',
         '!', codec + 'parse', '!', 'video/x-' + codec +
         ',stream-format=byte-stream,alignment=au']
-    if color and video.get('color_transfer') == 'smpte170m':
-        # GStreamer 1.16 reports this equivalent BT.601 transfer as unknown.
+    if color and (video.get('color_transfer') == 'smpte170m' or
+                  (video.get('color_space') == 'smpte170m' and
+                   video.get('color_transfer') == 'bt709')):
+        # V4L2 probes canonical aliases for these equivalent 8-bit transfers.
         command += ['!', 'capssetter', f'caps=video/x-{codec},colorimetry={color}']
     command += [
         '!', 'v4l2' + codec + 'dec',

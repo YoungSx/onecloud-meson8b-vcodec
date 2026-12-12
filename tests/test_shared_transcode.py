@@ -216,6 +216,25 @@ class SharedTranscodeTests(unittest.TestCase):
             with self.subTest(metadata=metadata), self.assertRaises(ValueError):
                 shared.scaling_colorimetry(dict(metadata, height=1080))
 
+    @unittest.skipUnless(find_library('gstvideo-1.0'), 'needs the GStreamer video library')
+    def test_scaling_preserves_bt601_primaries_and_equivalent_transfer(self):
+        class Color(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_int) for name in
+                        ('range', 'matrix', 'transfer', 'primaries')]
+        gst = ctypes.CDLL(find_library('gstvideo-1.0'))
+        gst.gst_video_colorimetry_from_string.argtypes = [ctypes.POINTER(Color), ctypes.c_char_p]
+        gst.gst_video_transfer_function_is_equivalent.argtypes = [ctypes.c_int, ctypes.c_uint,
+                                                                  ctypes.c_int, ctypes.c_uint]
+        for matrix, primaries in [('smpte170m', 4), ('bt470bg', 3)]:
+            for transfer, expected in [('bt709', 5), ('smpte170m', 16)]:
+                caps = shared.scaling_colorimetry({'height': 192, 'color_space': matrix,
+                                                   'color_transfer': transfer})
+                color = Color()
+                self.assertTrue(gst.gst_video_colorimetry_from_string(ctypes.byref(color), caps.encode()))
+                self.assertEqual((color.range, color.matrix, color.primaries), (2, 4, primaries))
+                self.assertTrue(gst.gst_video_transfer_function_is_equivalent(color.transfer, 8,
+                                                                              expected, 8))
+
     def test_scaled_smpte170m_normalizes_coded_caps_before_decoder(self):
         args = SimpleNamespace(gst_launch='gst-launch-1.0', bitrate=4000000,
                                input=Path('/input.mp4'))
@@ -226,6 +245,11 @@ class SharedTranscodeTests(unittest.TestCase):
         self.assertEqual(scaled[setter + 1:setter + 4], [
             'caps=video/x-h265,colorimetry=bt601', '!', 'v4l2h265dec'])
         self.assertNotIn('capssetter', shared.gst_command(args, video, [], 30))
+        video['color_transfer'] = 'bt709'
+        scaled = shared.gst_command(args, video, [], 30, (320, 240))
+        setter = scaled.index('capssetter')
+        self.assertEqual(scaled[setter + 1:setter + 4], [
+            'caps=video/x-h265,colorimetry=bt601', '!', 'v4l2h265dec'])
 
     def test_invalid_input_metadata_is_rejected(self):
         data = {'streams': [{'codec_type': 'video', 'codec_name': 'hevc',

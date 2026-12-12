@@ -218,6 +218,8 @@ GE2D 将解码参考面的可见图像写入缩小后的 NV12M CAPTURE 池，编
 输入或输出探测记录解复用/解析错误时，即使 ffprobe 返回 0 也拒绝本次转码。
 编码器后明确限定 Baseline 与 Level 4.0，匹配固件输出，避免原版 GStreamer
 尝试不支持的较低 level 后提前结束协商；caps 中的 level 必须为字符串。
+BT.601 输入在解码前将 BT.709/SMPTE170M transfer 的等价 8-bit 标签
+统一到 V4L2 探测的标准别名，保留矩阵与原色，避免压缩与原始 caps 冲突。
 输出先写到独立临时目录，两个进程成功并核对视频包数、H.264 格式、请求尺寸
 和可选的双声道 48 kHz AAC 后，用 Linux 原子 no-replace rename 发布 HLS
 目录；已有路径不会被覆盖。像素、PTS 和完整软解仍须独立验收。
