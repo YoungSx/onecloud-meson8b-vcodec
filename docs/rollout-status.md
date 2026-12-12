@@ -1,6 +1,21 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役 v0.6.40**（源 `e808e3262789e74176a1cc6eb1676a242381dedf`）。
+**当前在役 v0.6.41**（源 `0faa5b5d932332f6dfb01d5784309c7971f9e048`）。
+12-12 03:17 UTC 接受热部署并发布，main 和 tag CI 全通过。运行包 SHA-256
+`ddee664ffdc60017a181fa103a93da244298132b2cd47208aa9bca479f46581f`。
+自动加载先持久记录 `loading`，未完成的记录阻止后续启动，显式复核后解除。
+正式包正常加载、未完成记录拒绝加载、独立任务实际恢复 v0.6.40、显式解锁
+再加载新版均通过。在位包、模块归属/build ID、默认 NEON、资源归零、原
+固件/state、启动文件和业务检查通过。保留 v0.6.40 回退包，接受后撤销计时器。
+
+四模块和三工具相对 v0.6.40 的差异仅为 GNU build ID 与编译器发行包文本；
+其余完整 ELF 字节相同。ARM 官方 FFmpeg 在主机软解 12/12 与独立参考一致。
+本轮只做加载/回退检查，未运行视频流压力或整机重启。硬件看门狗 inactive、
+运行看门狗为 0，独立内核启动失败恢复仍开放。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.41) ·
+[启动保护验收](validation-records.md#v0641-启动保护与热部署)
+
+**此前在役 v0.6.40**（源 `e808e3262789e74176a1cc6eb1676a242381dedf`）。
 12-11 19:17 UTC 接受热部署，19:18 UTC 发布正式版。main 和 tag Release CI
 全部通过。正式运行包 SHA-256 为
 `b8998b102ea7674789e5937416671e3c68f36667c4b9a43f4ea5897c4a7432bc`。
@@ -17,11 +32,6 @@
 独立启动失败恢复继续验收。
 [正式发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.40) ·
 [正式包验收](validation-records.md#v0640-正式发行包与热部署)
-
-**启动保护候选**：main `4cf297f` 在 StateDirectory 持久记录未完成的加载，
-下次启动跳过编解码，显式复核后解除。主机和隔离 systemd 超时检查通过，
-探针没有操作生产模块，当前在役仍为 v0.6.40。硬件看门狗 inactive，
-运行看门狗为 0，独立内核失败恢复继续开放。
 
 **此前在役 v0.6.39**（源 `dea8171a319335138ace236b358de370fe0108ac`）。
 12-11 11:07 UTC 接受热部署。标签运行包 SHA-256 为
