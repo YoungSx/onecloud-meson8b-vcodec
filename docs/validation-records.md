@@ -7004,3 +7004,88 @@ encoder 为
 延迟和持续 CMA 余量尚待验收。上轮 FFmpeg SIGSEGV 与瞬时读取差异继续
 按 #34 调查，此次没有连接或运行 WanOS 编解码负载。
 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)
+
+## 12-13 #7 共享前缀与 MMC 完成修复
+
+驱动候选源 `5c828f8914616243fbd8d34eb7f8e7e3f19022ca`，仍运行原
+Linux 5.15.79-meson 与 64 MiB CMA。decoder/encoder SHA-256 分别为
+`e736f4f1755b5efcad2c114a03f955c4752302be4615b9a2d7e7bd21555331fe`、
+`7b6a8370946ba03256822134713cf0cc506cb192e2d586c0f3512585e550f253`。
+独立 native SDK 客户端协议为 2，二进制 SHA-256 为
+`bbada1221191b569a8387d225f855bb9a40fe3f94864298bde1d0d6f34861aec`；
+GStreamer 1.28.10 与 HLS 封装的官方 FFmpeg 源码保持未修改。
+OpenList fork `1b27f14` 已实现有界共享 producer 与既有 HLS 调度、取消和
+普通路径回退，但本次设备试验使用独立管线，没有验收实际 OpenList API。
+随后主机复审补充 display matrix / rotate 输入拒绝，保持官方 FFmpeg 的
+autorotation；真实 90° MP4 的普通软件路径输出 48×64，producer 在 READY
+前拒绝该输入。历史前缀结果不继承到这一新 producer。
+修复源为 `ece22a8`，另在 READY 前拒绝小尺寸低码率 SW_MIX，最终
+`make test` 417 项及后续 C/脚本/文档检查通过。OpenList `20349a6` 去掉
+完整共享文件的 HLS 独立 `-t`，以 producer EOS 限定实际输出和校验路，
+修复 60 fps/AAC 的校验路 60 包却实际 HLS 59 包缺陷。30/60 fps 官方
+FFmpeg 完整 HLS 帧数、像素对照及相关 Go 全回归/race 通过。
+OpenList `cc834ca` 在固定官方 Alpine 基镜像中增加 Python 与隔离 SDK
+launcher；只读 SDK/helper、uid 1001、drop-all capabilities 的主机检查
+通过，FFmpeg/ffprobe 与官方基镜像逐字节相同，仍待设备集成验收。
+同源候选镜像与固定 frontend `1b8dac5` 在主机通过软件 API/HLS 282 帧、
+6 分片、seek/cache hit/cancel/reopen；Chromium 播放、前后跳转和相邻
+视频替换通过，测试容器已清理。这证明软件集成与容器运行条件，不替代
+WanOS 的硬件共享路径、持续性能或可靠性验收。
+
+原固定输入完整 SHA-256 为
+`043f505ef7ef3d03a57707d410c5be664ceb5418e8c86a03a8f76dcb3c2e2503`：
+1920×1080、30 fps、1800 帧、60 秒，stereo AAC 48 kHz。主机重建输入与
+设备原件逐字节相同。严格会话禁用 staging/SW_MIX；MV 和仅 GE2D 使用的
+参考面在连续 CMA 失败后允许普通连续页 DMA 映射，不改变 DPB 或 CAPTURE
+数量。MV 的实际页分配为 4 MiB，3 MiB 参考槽也需要 4 MiB 页 backing；
+不能把 CMA 回退说成减少总 RAM。严格模式模型上限为 54.453 MiB、余量
+9.55 MiB，仅排除一个潜在 staging 分配，不是已直接输入会话的实测节省。
+
+| 固定输入前缀 | 完整图片 / PTS / GOP | 最低逐帧 Y/U/V PSNR | wall / 短段倍率 |
+| --- | --- | --- | --- |
+| 13 帧 | 13/13 通过 | 37.18/43.53/37.34 dB | 4.235 s / 0.102× |
+| 60 帧 | 60/60 通过 | 35.73/43.01/36.96 dB | 5.751 s / 0.348× |
+
+两组 decoder GE2D direct 与 encoder direct 均等于完整帧数，CPU 帧复制
+为零。音轨时序通过；60 帧去除首尾各 2048 samples 后，与主机官方 FFmpeg
+HLS 对照的 SNR 为 62.68 dB，997 Hz 拟合分别为 36.55/36.56 dB。
+短段全区间差异集中在首尾，保留边界限制，不把截去边界的结果当成完整
+60 秒音频验收。4 Mbps 目标在 QP 32 饱和，短段测得约 11.15 Mbps。
+上述 wall 含预检和启动，不能推算 1800 帧或证明 1.3×。全局 CmaFree
+最低分别为 0/4 KiB，持续 8 MiB 安全余量仍未验证。
+
+13 帧试验记录一次 CMD18 `cmd_err=-5`、其余错误为零却报满 4096 字节，
+完整 trace 有丢失，不能给出扇区归属。60 帧只采错误完成事件，记录 20 次
+同类 4–16 KiB 请求，零 trace overrun/drop；没有起始事件，同样不能关联
+具体文件。两组 ShellCrash 原进程均退出 2。保存的 panic 位于
+cryptobyte/x509/utls TLS 健康检查；生成的 start-error 标记阻碍后续启动，
+清除该已归档标记后恢复，持久代理配置未变。不能据时间邻近证明 MMC 或
+codec DMA 导致该 panic。
+
+后续 containerd 退出 2 并反复重启。首份完整 buffered/O_DIRECT 原件与
+可信 Ubuntu armhf 1.7.24 软件包对照证明 18 个 4 KiB 缓存页、46,886 字节
+不同，O_DIRECT 与官方包一致。先保存全部原件及 core，再仅停止 containerd、
+确认 inode 无映射、定向 DONTNEED 这 18 页并启动一次；未重装或改写文件、
+未全局清缓存、未停止 Docker 及原容器。恢复后两种读取均匹配官方包。
+12:32/12:33 UTC 两轮五服务、三 HTTP、在役包/cookie、默认 NEON、帧池与
+模块引用归零、根目录 RW、ext4 错误 0 和原 FFmpeg 身份通过，全部自有
+回退计时器停止，临时日志覆盖撤销。上述是恢复证据，不是异常根因证明。
+
+`e0fc4ac` 正式增加 `baseline/0002-onecloud-sdhc-completion.patch`，SHA-256
+`468565ed969512969ffb47c4dd001acccafbfb4235765baadd70e807c8bb7208`。
+修复命令/数据/readiness 错误报满字节、错误路径遗漏 DMA unmap、忽略
+readiness 返回值和 DMA map 失败污染后续请求。真实 SDHC 与 MMC block
+函数在 native ASan/UBSan、ARM32/QEMU 中旧版 18 个场景失败、修复版
+22/22 通过；该提交 `make test` 414 项、源码包独立检查及 CI 全通过。
+以原配置为输入的新内核完整构建通过，实际配置保留工具链能力和缺失厂商
+WiFi 扩展的差异；不宣称与原内核二进制等价。uImage 的 header/data CRC
+及与 zImage 的 payload 一致性通过，DTB 与保存的原 DTB 逐字节一致。
+该修复阻止错误字节被当作成功读取，不证明物理 FIFO 错误消失，也不证明缓存差异或服务崩溃的唯一原因。
+
+SDHC 为内建驱动，当前内核不能通过卸载模块或标准 livepatch 替换。
+用户当前无现场恢复条件，设备也没有已验证的启动失败自动回退；尚未
+启动新内核，原 `/boot` 保持不变。主机原件完成独立 SHA-256 归档，本地
+保留，无永久公开附件。#7 的完整 1800 帧、同参数 1.3× 前后对照、持续
+CMA 余量、OpenList API/播放与最终发行包验收、发布部署仍未完成；
+[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) 与
+[#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) 保持开放。
