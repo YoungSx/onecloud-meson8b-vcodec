@@ -186,7 +186,8 @@ def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib
     sps_type = 7 if decoder == 'h264' else 33
     command = [ffmpeg, '-nostdin', '-v', 'verbose', '-i', str(path),
                '-map', '0:v:0', '-c:v', 'copy', '-bsf:v', annexb,
-               '-f', 'framehash', 'pipe:1',
+               # Only packet sizes are used; full-file SHA-256 binds the input.
+               '-hash', 'adler32', '-f', 'framehash', 'pipe:1',
                '-map', '0:v:0', '-c:v', 'copy', '-bsf:v',
                f'{annexb},filter_units=pass_types={sps_type},trace_headers', '-f', 'null', '-']
     scan = subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)

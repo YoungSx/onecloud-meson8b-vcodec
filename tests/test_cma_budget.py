@@ -43,6 +43,29 @@ class CmaBudgetTests(unittest.TestCase):
         self.assertEqual(plan['video_packets'], int(json.loads(probe.stdout)['streams'][0]['nb_read_packets']))
         self.assertTrue(plan['admissible'])
 
+    def test_packet_scan_uses_fast_checksum_with_identical_budget_and_input_identity(self):
+        source = ROOT / 'samples/h264-320x240-smoke.mp4'
+        run = subprocess.run
+        commands = []
+
+        def scan(command, **options):
+            commands.append(command)
+            return run(command, **options)
+
+        with patch.object(CMA.subprocess, 'run', side_effect=scan):
+            fast = CMA.input_budget('ffmpeg', 'h264', source, (160, 120))
+        self.assertEqual(commands[0][commands[0].index('-hash') + 1], 'adler32')
+
+        def sha256_scan(command, **options):
+            command = list(command)
+            command[command.index('-hash') + 1] = 'sha256'
+            return run(command, **options)
+
+        with patch.object(CMA.subprocess, 'run', side_effect=sha256_scan):
+            original = CMA.input_budget('ffmpeg', 'h264', source, (160, 120))
+        self.assertEqual(fast, original)
+        self.assertEqual(fast['input_sha256'], CMA.input_sha256(source))
+
     def test_real_hevc_scan_uses_sps_geometry_and_driver_extra_slot(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'test.mp4'
