@@ -90,7 +90,7 @@ GE2D 导入缓冲在硬件访问后调用 finish，真实预留 fence 56 组通�
 | DivX 3.11 解码 | `DIV3` 原始 I/P 包经有界 intra escape-2 规范化及驱动前缀封装，使用固定 `_311` 固件；536 幅内容、顺序、PTS、LAST/EOS 通过，两条合成流各 14/14，最大局部亮度 MAD 0.27。截断流后新会话连续三轮各 50/50 | 修复已随 v0.6.27 部署，正式包直接复验 14/14；官方 FFmpeg 无 MSMPEG4 M2M 映射，所有旧变体及损坏模式未穷尽。见[修复验收](validation-records.md#12-03-divx-系数与断流恢复修复)。 |
 | MJPEG 解码 | SOF0的归一化4:2:0/4:2:2/4:4:4，十组三图共30/30顺序/全平面质量通过，含小尺寸、854×480与1080p；修正色度stride及unity滤波 | 仅8-bit三分量交错scan，尺寸需匹配协商。SOF1、渐进、灰度及重复采样因子布局明确拒绝；色度降采样不与软件逐字节相同。 |
 | JPEG 图片解码 | 基于 `meson8b_jpeg.bin`、`PSCALE` 与 `V4L2_CID_ROTATE` 实现 `V4L2_PIX_FMT_JPEG`；实机通过 9 组测试（`4:2:0`/`4:2:2`/`4:4:4`/灰度、`rot90/180/270`、`1280×720` 及 `1280×720→640×360` 缩放），补齐 `SOF2` 拒绝（`frames=0`）、`640×480`（`Y_PSNR 66.16 dB`）、`STREAMOFF`+重开 1/1 与 `JPEG->H264` 60/60，主机校验 1295 字微码一致 | 仅支持 8-bit SOF0 基线图片（灰度与标准 `4:2:0`/`4:2:2`(`21/11/11`)/`4:4:4`）；S805 PSCALE 写 32B 对齐色度跨距经暂存 `swab64` 解包输出；v0.5.0 起随正式包部署，v0.6.27 起 YUV420M 的 U/V 平面报告相同容量；SOF1/渐进JPEG拒绝，官方 FFmpeg 7.0.2 无 `jpeg_v4l2m2m` 解码包装。 |
-| H.264 编码 | Baseline/Level 4.0；重启后11种输入布局、1080p10帧、SAR 17:13的12帧及GOP/强制IDR/多slice/重开/VBR/峰值CPB完整软解/YUV通过；标准QP/VBR/GOP/SPS/VUI接口 | 短样片不代表所有尺寸/质量；BGR24拒绝；无Main/High/CABAC/B帧编码（厂商 `encoder.c` 未用 `B_Slice`），单AU上限1 MiB。低目标饱和验证：`640×360 @ 500k` 达 `1232 kbps`（`qp=32` 饱和 `57/60`），`1080p @ 1000k` 达 `11.41 Mbps`（`qp=32` 饱和 `28/30`），无严格 CBR。 |
+| H.264 编码 | Baseline/Level 4.0；重启后11种输入布局、1080p10帧、SAR 17:13的12帧及GOP/强制IDR/多slice/重开/VBR/峰值CPB完整软解/YUV通过；标准QP/VBR/GOP/SPS/VUI接口 | 短样片不代表所有尺寸/质量；BGR24拒绝；无Main/High/CABAC/B帧编码（厂商 `encoder.c` 未用 `B_Slice`），单AU上限1 MiB。历史 FULL 路径低目标饱和验证：`640×360 @ 500k` 达 `1232 kbps`（`qp=32` 饱和 `57/60`），`1080p @ 1000k` 达 `11.41 Mbps`（`qp=32` 饱和 `28/30`）。适用 NV12M 的 SW_MIX 已随 v0.6.39 验收：320×240 静态 300k、640×360 运动 500k 分别达 296.9/470.6 kbps；不保证任意内容或 1080p 低目标，无严格 CBR。 |
 | JPEG 编码 | 质量85、1080p五帧跳过REF0/REF1/ANALYSIS CMA并完成软解/PSNR（平均30.73 dB） | 本轮不继承历史900张1080p检查；原版FFmpeg无本项目JPEG M2M包装，使用直接客户端。 |
 | 输入 DMA / 输出转换 | 连续单平面/双平面 NV12M/NV21M DMA-BUF 编码输入直读及非连续 `lima` 回退、可选 `input_contiguous=1` 原始 MMAP 编码输入直读（H.264/JPEG 32 幅及 60 秒应用 1800 幅，复制 0）、解码导入 DMA-BUF 栅栏等待与稳态零 CPU padding 复用均已实测；显式 GE2D `CREATE_BUFS`/`PREPARE_BUF`、停流重开清零缩放、多 RGB/YUV 布局、3 平面 4:2:0（`YUV420`/`YUV420M`/`YVU420`/`YVU420M`）三遍 CAPTURE、`UYVY` 仅 OUTPUT（实机已证实 S805 `DST1` 写出 `[0x00, Cr]`）、BT.601/709 矩阵、导入缓冲 fence 等待（真实预留 fence 56 组；硬件结束后的缓存完成仅主机检查覆盖，实机导出方为非缓存映射）、翻转/旋转（0/90/180/270）、`ABGR32/RGBA32/ARGB32`、`BLEND_CONST`/`BLEND_OVER`（含 `SRC2` 反向及 `90/270` 两遍中转）、多遍单次复位及缓存 `capture_stage` 通过 | 显式 GE2D 600幅原生、60 帧 1080p DMA-BUF A/B 稳态提速约 8.6%（`20.42 ms/frame`）、`1080p->720p` 60/60 缩小、`1080p->720p` DRM dumb(4) `vdec->venc` 60/60（`wall=6342 ms`, `direct=60`, `copy_ns=0`）、9/9 纹理 alpha 混合（`max_err <= 1`）、16 组 3 平面 4:2:0 与 10 组 `RGB`/`UYVY -> YUV` 有界实机校验与单队列取消实测全通过；GE2D 单条命令强制超时后返回 `-ETIMEDOUT`，隔离期间 STREAMON 返回 `EIO`，重载后自检与 5 幅复制通过；decoder 链内超时和隔离期均逐幅返回零载荷错误，保留 PTS 和 LAST/EOS，重载后 6/6 幅匹配参考。1080p 完整应用、持续 CMA 和生产启用条件继续验收。 |
 | 会话与内存 | 两路720p与两路1080p各12帧完整软解/YUV通过；两路1080p实测最低CMA约5.1 MiB | 短时两路通过不保证任意并发或总吞吐；第二decoder STREAMON仍为EBUSY；官方 FFmpeg 7.0.2 `1080p` 300/300 转码（`-num_capture_buffers 24 -num_output_buffers 4`）约 `11.667 s`（`0.857×`），未达 `1.3×` 目标。 |
@@ -104,12 +104,17 @@ GE2D 导入缓冲在硬件访问后调用 finish，真实预留 fence 56 组通�
 ## 码率和官方 FFmpeg
 
 以官方未修改 FFmpeg 为兼容目标，标准 `-b:v`、QP、GOP、帧率可用。
-平均目标过低时会饱和在已验证的 QP32 附近，需要减小尺寸/帧率或用软件编码。
+普通 FULL 路径在过低目标时会饱和于已验证的 QP32 附近。适用的 NV12M
+小尺寸 SW_MIX 路径已在 v0.6.39 完成低码率有界内容验收：320×240 静态
+300 kbps 和 640×360 运动 500 kbps 分别测得 296.9/470.6 kbps；这不保证
+任意复杂度或 1080p 可达，也不是严格 CBR。
 直接 V4L2 客户端可成组启用标准峰值/CPB 控件，超预算 IDR/P 以更高 QP 重试一次，仍超出则失败而不发布；
 官方包装未转发这两个控件。该设计不是严格 CBR、HRD 或网络限速。
 见[码控](rate-control.md)及[FFmpeg 用法](ffmpeg-compatibility.md)。
 短 GOP 的 IDR 与 P 帧共享媒体时间预算。320×240 静态片、GOP 2、500 kbps
-目标在 12 帧内从 1617 降至 510 kbps。300 kbps 对照仍超出目标，参见
+目标在 12 帧内从 1617 降至 510 kbps，属于此前 FULL 路径；随后 SW_MIX
+的 300 kbps 静态对照已达 296.9 kbps。分别见
+[SW_MIX 当前范围](validation-records.md#12-11-sw_mix-低码率验收)和
 [实机全平面与码量记录](validation-records.md#12-11-h264-混合-gop-媒体时间预算)。
 SPS/VUI已包含裁剪、已知色彩和协商帧周期；历史30、30000/1001、24 fps MP4
 检查通过，本轮SAR 17:13硬编12帧完整检查通过。官方包装不转发所有颜色字段，未知信息保持未指定；显式颜色标签可

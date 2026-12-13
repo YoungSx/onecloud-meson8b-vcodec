@@ -1,44 +1,51 @@
 # S805 厂商能力追平
 
 目标分为格式、内容、标准接口、数据路径和吞吐。固定厂商源码为 Hardkernel
-`5aed95d35d252cafc75ce613a3a0052285662de2`；不把其他 Meson 芯片的实现
-当作 S805 能力。迅雷出厂固件的配置与同机基准尚缺，当前唯一设备为在役
-WanOS，无备用板/串口。新增硬件路径先完成工作机实现和边界/构建检查，
-11-24按用户要求安装`1cf0e71`并做有界验收；默认GE2D未启用，
-不修改启动文件或用生产持续压力替代取证。
+`5aed95d35d252cafc75ce613a3a0052285662de2`，不把其他 Meson 芯片的实现
+当作 S805 能力。迅雷出厂固件配置与同机基准尚缺，当前唯一设备为在役
+WanOS，无备用板/串口；完整厂商追平仍未完成。
+
+本页按 2026-12-13 的 issue 与版本化验收结论同步。当前正式版 v0.6.42
+（源 `80f23d5`）已发布并热部署，默认 NEON、GE2D 关闭，原内核、`/boot`
+及 64 MiB CMA 保持。正式包 H.264 硬解与硬转码各 12/12 的内容、PTS/GOP
+及实际回退恢复通过，范围仅限该短流。完整能力、精确部署来源与历史结论分别见
+[能力与限制](validation.md)、[部署快照](rollout-status.md)和
+[验证记录](validation-records.md#v0642-正式发行包与热部署)。
+历史成功不自动继承到新源码、二进制或客户端组合。
 
 ## 当前执行顺序
 
-1. 按用户最新选择，先推进[#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)
-   减少拷贝/标准缓冲交接与[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
-   已有decoder独立CAPTURE缩放验收，再闭环完整链性能；[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)
-   的必要格式/色彩处理随主线，翻转/旋转/混合后续分阶段推进。
-2. MPEG/VC-1/WMV3尾帧与内容完整性；HEVC tiles、H.263已部署实现的剩余
-   多slice/回压/取消/切换及支持范围验收。
-3. AVS及尚未接入的RealVideo、MVC、MPEG-4旧变体和独立JPEG图片路径。
-4. 单HCODEC多上下文调度已完成并关闭[#19](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/19)，
-   任意并发和实时总吞吐不由两路短测保证。
-5. 建立同输入、质量、内存条件的原厂内容/性能基线，见[#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33)。
-   网心云 V2.5.1 恢复包的 boot 分区已核验，编译配置和微码对照见
-   [恢复包内核记录](validation-records.md#网心云-v251-恢复包内核)。
-   固定单文件输入时，用 [measure-pipeline.py](../scripts/measure-pipeline.py)
-   的 `--input` 记录测量前后的输入 SHA-256。离线验收提供同内容输入，
-   播放、帧导出和转码各自核对时长与内容，耗时只在同阶段对照。
+1. 衔接 [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)
+   少拷贝/标准缓冲交接与
+   [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)
+   decoder 独立 CAPTURE 缩放，继续当前组合的持续 CMA、完整应用收益与恢复验收；
+   [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)
+   同步测量固定 1080p 视频＋AAC/HLS 的 1800 帧、1.3× 目标。
+2. 现有格式的新增缺口分别是
+   [#36](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/36)
+   H.264 未配对场与
+   [#37](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/37)
+   自然早期 WMV3 B/BI。WMV3 原生 I/P/尾帧、SW_MIX 有界低码率、HEVC tiles、
+   H.263、独立 JPEG 与 GE2D 格式/旋转/混合的原声明范围已完成，不重复列为待移植。
+3. 推进 AVS、RealVideo、MVC 的标准接口与独立硬件 handler；
+   [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29)
+   的原生 DIV3 修复已验收，剩余为上游 UAPI 和官方 FFmpeg M2M 集成。
+4. [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33)
+   建立同机同输入的原厂内容/性能基线；
+   [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4)、
+   [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6)、
+   [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34)
+   分别保留失联、冷启动/回退和读取/服务异常的独立门槛。
 
-完整issue与当前状态索引见[路线图](../ROADMAP.md)。tiles和H.263已完成各自
-组合验收并关闭[#15](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/15)、
-[#16](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/16)；三项具体P0修复批次
-[#23](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/23)已完成关闭，历史故障仍独立开放。
-P0保留故障严重度并继续取证，不要求先关闭所有历史根因才进行主机代码/
-回归/构建；真实DMA候选的实机验收仍须具备相应取证与回退条件。
+完整 issue、实际进展与下一条件见[路线图](../ROADMAP.md)。主机完成实现、
+素材/软件参考、回归与构建，设备只做必要有界验收。12-13 的 SDHC 完成语义
+修复已通过主机回归和新内核构建，尚未进入在役内核；历史 MMC 错误、缓存
+差异与服务退出的因果未定。缺现场恢复和启动失败回退条件时继续主机工作，
+不以生产持续压力替代取证，见[共享与内核边界](validation-records.md#12-13-7-共享前缀与-mmc-完成修复)。
 
-H.264 #5 已完成回归验收，历史 299/300 的根因仍未确定。没有适用于 S805 的
-HEVC 编码、Main10 或可靠高级 H.264 编码路径时，不添加虚假的能力枚举。
-AVS 标准 UAPI/应用落点仍需明确。WMV3 Annex L/RCV 已通过五帧样片的
-尾帧与停流重开验收。早期 TTBLK 与四运动矢量转换已接入原生 VC1L，
-正式安装 `09fb5f2` 交付四条长流共 1,960 幅，逐帧签名与 PTS 匹配，
-并完成 Simple/Main、合成早期 B 帧和 VC-1 Advanced 的短片像素回归。
-自然早期 B/BI 样片覆盖仍待补充。见[当前实机范围](validation-records.md#12-08-09fb5f2-正式部署与实机复验)。
+OpenList `cc834ca` 的 v5 候选已通过主机软件 API/HLS 和浏览器检查，镜像
+文件已交付；在役仍为 v4.2.10-4，实际 WanOS 共享 API/播放未验收。
+FFmpeg 保持官方原版。文件交付、主机检查和设备应用验收分别按实际范围记录。
 
 ## 新增实现与验收
 
@@ -47,22 +54,32 @@ AVS 标准 UAPI/应用落点仍需明确。WMV3 Annex L/RCV 已通过五帧样�
 已有 RV30/RV40/H264_MVC FOURCC，缺 AVS/DIV3；FFmpeg
 [`e482e5b`](https://github.com/FFmpeg/FFmpeg/tree/e482e5b42091e2390b3756291217e6465c3895bf)
 没有 CAVS/RV30/RV40/MSMPEG4V3/MVC 的 V4L2 M2M 映射。AVS、RealVideo、
-MVC 硬件 handler 尚未实现；DivX 原生硬件路径已验收，官方接口集成仍开放。
+MVC handler 尚未实现；DIV3 原生内容修复已完成，标准接口集成仍开放。
 不借用其他格式的 FOURCC，不将解析器或邮箱重放视为硬件支持。
 
-| 项目 | 实现 | 验证与边界 |
+下表区分实现与代表性的版本化验收范围；逐项完整方法和二进制身份以链接
+记录为准，不把旧样片结果当成当前包全矩阵验收。后文保留协议与可复用工具入口。
+
+| 项目 | 实现与已验范围 | 当前边界与跟踪 |
 | --- | --- | --- |
-| 阶段测量 | 原 argv、有界超时、CPU/CMA、计数差值、独立完整软解 | 主机错误注入及实际软件命令通过；视频帧数/可选哈希，音频与有损质量另外验收。 |
-| GE2D | 标准 GREY/NV12/NV12M M2M、四 canvas、色度格式器与第二输出、裁剪/1–1/4缩小、probe全平面自检；显式decoder DMA CAPTURE接入 | 主机命令/队列/生命周期/回退回归及ARM构建；独立复制/裁剪、常量缩小、DMA-BUF与decoder400幅精确像素通过，两组纹理缩小完成质量比较。默认NEON，原版FFmpeg全链仍未验收。连续CAPTURE占CMA，默认20缓冲不保证可用。 |
-| HEVC tiles | 标准均匀余数分配、最多 5×5 网格、有界尺寸、MPRED rectangle/row jump/new tile、跨 tile 滤波 | 几何和实际 MPRED/SAO 函数 ASan/UBSan、ARM 构建；042573f修正S805 SAO scratch单位后，4×2 1080p 4/4、非均匀640×384 3/3逐帧精确一致。 |
-| H.263 | 固定 h263_mc、单 AU 有界 VLC/反量化、baseline/PLUS I/P、会话内UFEP续帧、自定义尺寸/时钟/舍入位 | 12幅baseline及新增18幅PLUS中间流与厂商逐字节一致；官方软解、状态/容量/HD边界回归、ARM构建；VOP边界修正已部署，四份各3/3及四种176×144至704×396输入各12/12顺序/全平面通过。Slice Structured仍拒绝，HD与异常矩阵待补。 |
-| MJPEG | SOF/SOS几何与采样检查，PSCALE的unity双点滤波，planar色度对齐与NV12M转换 | 十组SOF0的归一化4:2:0/4:2:2/4:4:4各3/3完整内容/质量通过；五类错误输入拒绝与两种提前关闭顺序通过。SOF1、渐进、灰度及重复采样因子仍不支持。 |
-| WMV3 | 标准 Annex L/RCV 的序列/单帧边界、厂商长度/校验前缀、VC-1 Simple/Main 选择与早期 TTBLK/4MV 原生转换 | `09fb5f2` 完成四条早期长流 1,960 幅签名/PTS、额外 480 幅内容与 492 幅停流重开，以及 640×480 和合成早期 B 帧像素检查。自然早期 B/BI、Complex 档次及官方 FFmpeg 的 WMV3 M2M 映射仍有限制。见[当前实机记录](validation-records.md#12-08-09fb5f2-正式部署与实机复验)。 |
-| 编码多会话 | 标准 V4L2 M2M 逐帧调度，最多8个句柄；分别保留参考、canvas、固件、SPS/PPS 与码控，切换时恢复硬件 | 实际 activation/stop、canvas 角色、错误清理与 IRQ 同步主机回归和 ARM 构建；两路720p/两路1080p各12幅完整软解/YUV通过，HD最低采样CMA约5.1 MiB；不保证8路1080p或总吞吐。 |
+| H.264 解码 | 成对场解析、IRQ/帧池交付和 EOS 回归已实现；#5 已完成既有回归，v0.6.42 正式包短流硬解 12/12 全平面/PTS 精确匹配。 | STOP/EOF 遇未配对 top/bottom field 返回 `-EINVAL`，场完成协议及合法单场/缺互补场的内容、排空、恢复由 [#36](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/36) 跟踪。历史 299/300 根因仍未确定。 |
+| GE2D 与共享链 | 标准 M2M、格式/矩阵/旋转/混合已完成 #31 的声明范围。12-13 `f317538` 的 H.264/HEVC 缩放、源切换、取消、真实缓存 fence/超时恢复与原版 GStreamer 1.28.10 动态共享 HLS 通过。 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14)/[#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32)/[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) 的持续 CMA、完整标准应用收益与恢复仍未完成；v0.6.42 默认 NEON，不继承候选全矩阵。见[动态链范围](validation-records.md#12-13-当前编解码组合与原版-gstreamer-动态链)。 |
+| HEVC tiles | 独立/依赖 slice、均匀/非均匀与非 CTU 裁剪 tiles，含 B 帧、回压、双顺序停流重开及尺寸切换，已满足 [#15](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/15)。 | Main 8-bit，Main10 与长期参考未支持；满预算 1080p 并发不保证。见[组合验收](validation-records.md#11-28-15-hevc-tiles-与多-dependent-slice-混合收尾验收)。 |
+| H.263 | 固定 h263_mc、单 AU VLC/反量化、baseline/PLUS I/P、UFEP 续帧与自定义尺寸已部署；720p/1080p、回压/取消、缺失/损坏固件恢复与官方 h263 M2M 已满足 [#16](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/16)。 | Slice Structured、PB/B、UMV、AIC、算术编码等可选工具仍拒绝。完整有界范围见[能力表](validation.md)。 |
+| MJPEG / JPEG 图片 | MJPEG SOF0 归一化 4:2:0/4:2:2/4:4:4 已通过内容/质量；独立 JPEG PSCALE、缩放/旋转、取消重开及 JPEG→H.264 已完成 [#30](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/30)。 | MJPEG 与独立 JPEG 的采样/灰度契约不同，SOF1/渐进 JPEG 未支持，官方 FFmpeg 没有独立 JPEG M2M 包装。见[能力表](validation.md)。 |
+| WMV3 | Annex L/RCV、早期 TTBLK/4MV 原生转换与尾帧已完成 [#17](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/17)。`09fb5f2` 完成四条 I/P 长流共 1,960 幅、额外 480 幅、取消重开、尺寸与合成早期 B 像素检查。 | 自然早期 B/BI 转由 [#37](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/37) 获取样片并验收；Complex、multires/resync/旧变换/intra-X8 拒绝，官方 WMV3 M2M 映射仍缺。见[原生验收](validation-records.md#12-08-09fb5f2-正式部署与实机复验)。 |
+| DivX 3.11 | 原生 DIV3 原始包、驱动前缀和 intra escape-2 规范化完成；536 幅内容及损坏后恢复通过，修复随 v0.6.27 发布，后续正式包复验通过。 | [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) 剩余为上游 DIV3 UAPI 与官方 MSMPEG4V3 M2M 映射；全部旧变体/损坏模式未穷尽。见[修复验收](validation-records.md#12-03-divx-系数与断流恢复修复)。 |
+| H.264 低目标码控 | v0.6.39 SW_MIX 的静态 320×240/300 kbps 与运动 640×360/500 kbps 分别完整交付 12/12 与 60/60 帧，平均 296.9/470.6 kbps，内容/PTS/GOP 通过，[#24](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/24) 已 completed。 | 此为有界平均媒体码率的 VBR 验收；严格 CBR 继续拒绝，不承诺所有内容的低目标可达性。见[SW_MIX 验收](validation-records.md#12-11-sw_mix-低码率验收)。 |
+| 编码多会话 | 标准 V4L2 M2M 逐帧调度和会话隔离，两路 720p/1080p 各 12 幅内容已完成 [#19](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/19)。 | 最多八句柄不等于八路实时，任意并发和总吞吐不由短测保证。 |
+
+没有可靠同芯片协议时，不增加 HEVC 编码、Main10 或高级 H.264 编码的
+虚假枚举。HEVC 长期参考 [#21](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/21)
+已按 `not_planned` 研究结案；重新评估需要同芯片长期 RPS/RPM/MPRED 协议
+与可复现实机内容的新证据，不把缺协议解释为硬件绝对不可能。
 
 HEVC tile 几何遵守 H.265 均匀分区，例如 30 CTU/4 列为 `7/8/7/8`，
 不复制厂商旧 `7/7/7/9`。RPM 的非均匀宽/高按厂商值读取，最后一列/行由
-图像总尺寸推导；微码参数与真实 slice 内容仍需要 S805 样片验收。
+图像总尺寸推导；真实 slice/tiles 的已验组合与边界见上述 #15 记录。
 SAO scratch 保留厂商的整图大小/基地址协议，按列/行检查容量；不把仅有
 源码计算的 tile scratch 地址写成一个未经验证的新协议。
 
@@ -92,9 +109,12 @@ python3 scripts/wmv3-frame.py build/reports/wmv3-normalized.rcv
 或输出。已覆盖 Simple/Main 的 I/P/B/BI 语法，明确拒绝 multires、
 resync marker、旧变换和 intra-X8。四条原始 I/P 长样片共 1,960 幅经
 原版 FFmpeg 严格软解，转换前后的全帧散列与时间戳逐一一致；B/BI 只具有
-合成小样片与解析回归，不能扩展为所有 B 流验收。RTM 输入再次转换保持
-逐字节一致。独立转换器在主机运行；相同逻辑已接入
-[VC1L 原生输入准备](../vdec/wmv3-native.c)，对应实机范围见上述记录。
+合成小样片与解析回归，自然早期 B/BI 的样片、参考与生命周期覆盖由
+[#37](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/37) 跟踪。
+自然 RTM B 帧的已有结果不替代早期语法验收。RTM 输入再次转换保持逐字节
+一致。独立转换器在主机运行，相同逻辑已接入
+[VC1L 原生输入准备](../vdec/wmv3-native.c)，#17 的已完成实机范围见
+[原生验收](validation-records.md#12-08-09fb5f2-正式部署与实机复验)。
 
 原生路径对早期语法逐包转换，保留会话中的原始序列，向固件发送 RTM
 序列头；重发序列时重复此处理。RTM 输入保留原有直送路径。早期
@@ -123,11 +143,11 @@ H.263自定义尺寸按32×32至1920×1080、4像素步进协商，宏块按向�
 检查不证明HD硬解。PB/B、UMV、AIC、算术编码等可选工具仍明确拒绝，
 转换输出保留1 MiB及OUTPUT缓冲容量限制；无法容纳时返回错误。
 
-本轮精确来源、失败及完整验证方法见[11-24安装记录](validation-records.md#11-24-正式安装验收)。
+早期转换的精确来源、失败及验证方法见[11-24安装记录](validation-records.md#11-24-正式安装验收)。
 历史主机结论不替代新增路径的实机验收。
 
 两条早期 `DIVX` I/P 样片在厂商 `_4`、原版 `_5` 和在役修正版
-`_5` 上各交付 100 幅，三份固件输出逐字节一致。后续 `DIV3` 标准入口
+`_5` 上各交付 100 幅，三份固件输出逐字节一致。后续项目 `DIV3` 入口
 使用 `_311`，并通过有界语法改写解决 Microsoft v3 intra escape-2 的
 系数位置差异。两条合成 I/P 流已各通过 14/14，取消、损坏输入后重开
 及独立 Y/U/V 比对见[修复验收](validation-records.md#12-03-divx-系数与断流恢复修复)。
@@ -144,11 +164,12 @@ H.263自定义尺寸按32×32至1920×1080、4像素步进协商，宏块按向�
 python3 scripts/divx3-frame.py sample.avi build/reports/divx/sample
 ```
 
-生成的 `sample.es` 与 `sample.pts` 用于厂商封装对照。标准 `DIV3` 客户端
+生成的 `sample.es` 与 `sample.pts` 用于厂商封装对照。直接 V4L2 `DIV3` 客户端
 提交原始压缩包，由驱动生成会话/逐帧头并规范化 intra escape-2；不能再
 把已经封装的输入传给该入口。Linux 5.15.79 原 UAPI 缺少该 FOURCC，
-项目接口定义提供 `DIV3`。官方 FFmpeg 无 MSMPEG4 M2M 包装器。
-当前有界 I/P 内容、取消和损坏输入恢复已通过；所有旧变体及所有损坏
+项目接口定义提供 `DIV3`；上游 UAPI 与官方 FFmpeg MSMPEG4V3 M2M 映射
+仍由 #29 跟踪，生产保持官方原版 FFmpeg。原生有界 I/P 内容、取消和损坏输入
+恢复已通过，修复随 v0.6.27 发布部署；所有旧变体及所有损坏
 模式的兼容性未穷尽，见[修复验收](validation-records.md#12-03-divx-系数与断流恢复修复)。
 [封装脚本](../scripts/divx3-frame.py) ·
 [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29)
@@ -170,13 +191,11 @@ CAPTURE协商/缓冲重试不重置随机接入状态；实机CRA入口24/24、�
 固定S805厂商[源](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/vh265.c#L3177)
 把LongTerm_Curr/Col/Ref设为0并标TODO；不能以LT寄存器存在作为完整协议
 依据。当前短期参考路径显式清零HEVC_MPRED_LT_REF，与厂商已实现路径一致。
-这不新增长期参考支持，也不证明芯片做不到；长期RPS/POC和固件输出仍缺
-可验收的同芯片依据。当前实机范围见[重启后记录](validation-records.md#11-25-重启后格式修正与-ge2d-验收)。
-
-v0.6.11 对 FATE 的 416×240 长期参考样片在首个长期引用之前即中止。
-同一前缀中，移除长期参考标志或保留标志但清空 SPS 长期参考表后，
-两组均 10/10，PTS、LAST/EOS 和逐像素通过。保留 1、7、8 项表均
-未出帧。见 [HEVC SPS 长期参考表对照](validation-records.md#11-30-hevc-sps-长期参考表对照)。
+这不新增长期参考支持，也不证明芯片做不到。#21 在 12-02 按 `not_planned`
+研究结案，重新评估需取得同芯片长期 RPS/RPM/MPRED 字段语义、POC/引用
+生命周期协议与可复现实机内容的新证据。保留短期参考路径，不只凭寄存器
+存在放开 LT 检查。v0.6.11 的失败与去除 SPS 表对照保留原范围，见
+[HEVC SPS 长期参考表对照](validation-records.md#11-30-hevc-sps-长期参考表对照)。
 
 当前RPM校验在每个slice上检查POC位数、参考数/列表标志、slice类型、merge
 字段及布尔标志，先于几何快速返回；后续slice和空几何通知不能跳过这些
@@ -191,8 +210,8 @@ MC引用列表当前先解析全部条目再写表，避免缺失图片被跳过
 P/B所需列表为空、引用缺失/未保留、自引用及越界槽均返回错误。启用TMVP
 时必须有有效collocated图片；I slice显式重设占位指针，后续slice同步当前
 类型。错误向slice处理传播，停止MC/MCRCC/MPRED/SAO和固件继续请求。
-这些主机引用回归不证明损坏流恢复或正常多引用图片已通过实机。
-地址预算检查不证明MV内容、DPB选择或多slice实机完整性。
+主机引用与地址预算检查不替代真实 MV 内容、DPB 选择和损坏流恢复。
+多 slice、参考池及生命周期的实机范围按[能力表](validation.md)与对应版本记录核对。
 
 DPB预算使用当前AU快照的SPS声明，至少容纳重排数加一，并另留一个异步交付
 槽，最多16槽；例如DPB5/重排2为6槽，DPB1为2槽，DPB16保持16槽。原
@@ -206,25 +225,26 @@ DPB预算使用当前AU快照的SPS声明，至少容纳重排数加一，并另
 编码尺寸或CTU布局变化现在独立触发参考池切换，即使裁剪后的显示尺寸
 相同；旧图片交付后释放引用槽，等容量的不同几何也不会留下已遗忘的槽。
 仅显示尺寸变化保留引用直到RPS更新，flush清空当前/col指针并正确计数
-旧尾图。工作机控制流/地址验证不证明实机切换或尾帧内容。
+旧尾图。工作机控制流/地址验证与实机切换、尾帧内容分别核对。
 当前窗口按SPS/PPS ID及每个AU的VIFIFO输入位置绑定快照，替换相同ID或
 预读相同编码尺寸的参数集不会改写已排队图片的窗口。首slice消费一次，
 后续slice/CAPTURE重试保持该快照；缺失映射或编码尺寸不一致终止队列。
-取消/EOS清理未消费快照，输入时间戳/填充失败在DMA前终止会话。该路径
-已通过主机/ARM检查，尚无实机窗口、取消、EOS或吞吐验收。
+取消/EOS清理未消费快照，输入时间戳/填充失败在DMA前终止会话。窗口与
+源切换的有界实机结果见[动态链范围](validation-records.md#12-13-当前编解码组合与原版-gstreamer-动态链)，
+完整应用吞吐与持续 CMA 门槛仍由 #14/#32/#7 跟踪。
 
 dependent slice保持固件已推进的MPRED MV读指针，首slice设置基址，新的独立
 slice按其地址定位，与固定S805厂商条件一致。实际函数覆盖全部16槽、
 16/32/64 CTU和尾CTU，标准DSLICE A/B/C三流输入前缀及独立软件参考通过；
-没有模拟MV数据或像素运算，不据此宣称多slice硬件内容通过。
+这些主机检查没有模拟 MV 数据或像素运算；真实多 slice/tiles 内容范围见 #15 组合验收。
 
 PPS的输出标志存在位/额外slice头位及首slice的`pic_output_flag`现在随AU
 保存。隐藏图片继续解码并保留引用槽，不计待输出、不交付CAPTURE，时间戳
 只消费一次，直到RPS/EOS释放引用。IDR/BLA或新会话CRA的输出边界先完成
 前一图正常重排，再按`no_output_of_prior_pics_flag`丢弃仍待输出旧图或排空；
 POC为0不再绕过重排限制。尺寸切换没有旧尾图时交付空LAST用于重协商，
-不标EOS。工作机回归与五份标准流的前缀/软件参考通过，未实机验收；码流内
-EOS继续路径的实现与主机验证见下文，软件参考不能替代该固件状态机。
+不标EOS。工作机回归与五份标准流的前缀/软件参考通过，实机输出范围见
+[能力表](validation.md)；码流内 EOS 继续路径见下文，软件参考不能替代固件状态机验收。
 
 码流自然EOS在输入预读时计数，固件通知先消耗这些边界；客户端STOP追加
 的终止符单独登记，仅它产生最终LAST/EOS。自然EOS继续NAL搜索、保留预读
@@ -273,20 +293,16 @@ H.264复用原码表并验证原映射行为。内部保存SAR x/y，CROPCAP按�
 
 ## AVS 接口缺口与旧格式边界
 
-2026-11-26扩大固定厂商源码/手册对照，除AVS外还确认以下未接入路径：
-RealVideo8/9的`vreal.c`（手册还列RV10）、`vh264mvc.c`多视图解码、
-`vmpeg4.c`中MPEG4_3/4/5对应不同微码，以及`jpegdec.c`独立图片/PSCALE路径（[#30](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/30)
-现已移植实现并通过 9 组独立 JPEG/`PSCALE`/`ROTATE` 有界像素验证）。
-分别由[#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27)、
-[#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28)、
-[#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29)、
-[#30](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/30)跟踪接口/协议和有界内容验收。
-GE2D目前已补齐标准格式映射（含3平面4:2:0 CAPTURE、`UYVY`仅作OUTPUT）、BT.601/709矩阵、x/y翻转、旋转与alpha混合；更多边界由
-[#31](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/31)跟踪。源码存在不代表
-已确认全部S805微码/标准UAPI语义，更不等于迅雷出厂镜像或本项目已通过。
+AVS、RealVideo `vreal.c` 与 H.264 MVC `vh264mvc.c` 的同芯片厂商路径
+存在，当前硬件 handler 仍未接入，分别由 #18/#27/#28 跟踪标准接口、
+协议和实机内容。DivX 3.11 原生 `_311` 与独立 JPEG/PSCALE 已实现并完成
+声明范围验收，#29 仅继续跟踪标准客户端接口，#30 已关闭。
+GE2D 的三平面 4:2:0、仅 OUTPUT 的 UYVY、BT.601/709、翻转/旋转与 alpha
+混合已完成 #31 的有界验收；共享全链收益仍由 #14/#32/#7 跟踪。
+厂商源码存在不等于本项目硬件/标准接口通过，也不代表迅雷出厂镜像已启用。
 
 AVS JiZhun 的 S805 固件和厂商帧协议存在，不属于已证明的硬件缺失。
-本轮再次核对 Linux 5.15.79 UAPI 及主线固定提交
+固定接口对照使用 Linux 5.15.79 UAPI 及主线提交
 [`b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f`](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/include/uapi/linux/videodev2.h)，
 均没有 AVS 压缩 FOURCC；官方 FFmpeg 固定提交
 [`4155ce3d4a18cfa01112db57bcfcac6e1db8de30`](https://github.com/FFmpeg/FFmpeg/blob/4155ce3d4a18cfa01112db57bcfcac6e1db8de30/libavcodec/v4l2_fmt.c)
@@ -294,11 +310,8 @@ AVS JiZhun 的 S805 固件和厂商帧协议存在，不属于已证明的硬件
 固定内核与 v4l-utils 1.22.1 中未占用。后续 driver 可用这个值验证
 stateful 接口，正式枚举和原版 FFmpeg M2M 映射仍待接入。
 
-12-05 再核对当前 [Linux UAPI](https://github.com/torvalds/linux/blob/c3500c5ef648855b0063e763d3847688fe68711d/include/uapi/linux/videodev2.h)：
-已有 `RV30`、`RV40`、`H264_MVC`，仍无 AVS JiZhun 或 `DIV3`。固定
-[官方 FFmpeg](https://github.com/FFmpeg/FFmpeg/blob/b4379bc263491fc5c2dad21378fcabbacfe99454/libavcodec/v4l2_fmt.c)
-及其 M2M decoder 表仍无 CAVS、RV30/RV40、MSMPEG4V3、WMV3 或 MVC
-独立映射。硬件、原生驱动与标准工具的验收仍分别按上述范围完成。
+较新的 12-09 固定 UAPI/官方 FFmpeg 对照见本页[新增实现与验收](#新增实现与验收)。
+硬件、原生驱动与标准工具的验收分别按上述范围完成。
 
 固定的原版 FFmpeg [`f45a79f`](https://github.com/FFmpeg/FFmpeg/commit/f45a79f62997ee2ee23611a121ec67325e8a7395)
 可严格软解 [FATE 样片库](https://fate-suite.ffmpeg.org/cavs/)的
@@ -389,14 +402,18 @@ python3 scripts/codec-events.py mvc build/reports/mvc-events.jsonl --slots 16
 
 这项主机检查不注册新格式，不证明真实固件/缓存/PTS 或取消行为。
 
-11-28 一手源码与 UAPI/工具链再核对补充确认：`linux-5.15.79` `videodev2.h` 仍无 `AVS`/`RV30`/`RV40`/`DIV3` 压缩格式（已含 `V4L2_PIX_FMT_XVID` 与 `V4L2_PIX_FMT_H264_MVC`），官方 FFmpeg 7.0.2 亦无 `wmv3`/`avs`/`rv*`/`div3`/`h264_mvc`/`jpeg` M2M 解码器映射；`vreal.c` 依赖 `rmparser` 与 RV8 `LMEM_DMA`，`vh264mvc.c` 依赖 CCPU `CPC_P=0xc00` 与双视图 DPB。当前仅 [#30](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/30) 独立 JPEG 解码已完成移植并补全 `SOF2` 拒绝、`STREAMOFF` 重开、1295 字微码核对与 `JPEG->H264` 验收，其余 P3 路径继续保持研究/开放状态，不开放虚假能力枚举。
+RealVideo 的 RM parser/RV8 LMEM 表和 MVC 的单核 CCPU/双视图 DPB
+仍是 handler 接入所需协议，不由上述主机重放完成。较旧内核缺格式定义
+与当前主线已有 FOURCC 分别核对，不把格式号存在写成硬件支持。
 
 旧格式 IRQ handler 已纠正一个确定的错误边界：MPEG-1/2 的1–8、
 MPEG-4/VC-1/MJPEG的1–4固件槽号先验证再转换为零起始索引。旧取模行为会
 把9或5之类越界通知别名到有效图片；当前错误通知终止队列并清邮箱，不交付
 或回收错误槽。实际 handler 主机回归覆盖正常、空通知、越界和零槽状态。
-`VC-1` 中断已读取 `VC1_REPEAT_COUNT` 作诊断并保留 V4L2 有状态单解码图像每缓冲语义（不合成重复像素帧），
-当前仍仅交付 `SA00040` `6/7`、`SA00050` `14/15` 唯一图像（已输出零误差），不能替代隔行/尾图闭合验收。
+`VC-1` 中断读取 `VC1_REPEAT_COUNT` 作诊断，并按输入交付 skipped P 的
+显示事件。#9 已完成完整显示事件与尾图验收，`09fb5f2` 再次通过
+SA00040 15/15、SA00050 30/30 和取消重开；不再把旧 6/7、14/15 前缀
+当作当前缺口，原范围见[原生复验](validation-records.md#12-08-09fb5f2-正式部署与实机复验)。
 
 ## 旧格式验图入口
 
@@ -423,9 +440,9 @@ python3 scripts/m4v-frame-compare.py hardware.nv12 software.yuv \
 短输出、畸形签名和旧布局。历史记录保留原时间与验证强度，不把工具修复
 倒推为某个旧故障的原因，也不据此宣称当前驱动完整解码通过。
 
-## 已部署模块的短时性能快照
+## 11-23 历史短时性能快照
 
-2026-11-23 使用当前在役 `3c7d785` codec、原 `5.15.79-meson`/64 MiB CMA，
+2026-11-23 使用当时在役 `3c7d785` codec、原 `5.15.79-meson`/64 MiB CMA，
 模块没有切换。固定 1080p 静态彩条、30 fps、60 图（2 s）：
 
 - H.264 硬解→4 Mbps H.264 硬编，完整软解为 60/60，命令墙钟约 4.052 s，
@@ -437,7 +454,7 @@ python3 scripts/m4v-frame-compare.py hardware.nv12 software.yuv \
   不用于硬件吞吐判断。转换计数约 7–14 ms/帧，负载差异明显。
 
 这些是同一静态源的有界测量，没有音频/HLS，也非满吞吐、画质比较或新的
-稳定性验收。缩放 CPU 开销有直接测量依据，GE2D 优先验证该收益；不能从
-计数相加预测实际加速。原件在忽略报告目录，当前没有永久公开附件。
+稳定性验收。该历史测量不作为当前部署或待办，不从计数相加预测实际加速。
+原件无永久公开附件；当前完整链门槛见 #7 与路线图。
 
 工具入口见[阶段测量](performance.md)，精确已安装来源见[部署快照](rollout-status.md)。
