@@ -36,6 +36,15 @@ Linux 官方 5.15.79 tarball SHA-256 为
 它重建 hzyitc/armbian-onecloud `ci-20221118-033748-UTC` 的源码线，Armbian
 提交 `d01e3519a87ab6a3b8df3f71da81d7040137b49f`。
 
+随后应用 [SDHC 完成修复](../baseline/0002-onecloud-sdhc-completion.patch)，
+使命令、数据或就绪轮询失败时上报零传输字节，并在完成路径释放 DMA 映射；
+单次 DMA 映射失败不影响后续请求。原基线补丁保持不变。
+`make test` 使用固定 Linux 源码中的实际 SDHC 与 MMC block 函数验证
+22 个完成场景，无需下载内核或读取本机报告；有 ARM 交叉工具链和
+`qemu-arm` 时同时运行 ARM32 检查。这不证明硬件读取内容或缓存一致性。
+SDHC 在原配置中为内建驱动，使用该修复需要重新构建并启动内核；
+运行包的模块安装不能应用它。当前尚未完成新启动内核的硬件验收。
+
 ## 一次构建
 
 ```sh

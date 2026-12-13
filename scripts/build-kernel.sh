@@ -15,10 +15,12 @@ if [[ ! -f "$archive" ]]; then
 fi
 printf '%s  %s\n' cba39031dbc0eed0785b8afdc8c58cf23df83e47001b2354fa44486ae699c154 "$archive" | sha256sum -c -
 key=$(sha256sum baseline/0001-armbian-onecloud-5.15.79.patch \
+  baseline/0002-onecloud-sdhc-completion.patch \
   config/target-5.15.79-meson.config patches/0001-meson8b-runtime-codecs.patch | sha256sum | cut -d' ' -f1)
 if [[ ! -d "$kernel" ]]; then
     tar -xJf "$archive" -C "$root/build/kernel"
     patch -d "$kernel" -p1 --batch --forward --fuzz=0 < baseline/0001-armbian-onecloud-5.15.79.patch
+    patch -d "$kernel" -p1 --batch --forward --fuzz=0 < baseline/0002-onecloud-sdhc-completion.patch
     python3 scripts/export-kernel-patch.py "$kernel" "$root/build/kernel/exported.patch"
     cmp patches/0001-meson8b-runtime-codecs.patch "$root/build/kernel/exported.patch"
     patch -d "$kernel" -p1 --batch --forward --fuzz=0 < patches/0001-meson8b-runtime-codecs.patch

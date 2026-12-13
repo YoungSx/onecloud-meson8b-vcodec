@@ -44,6 +44,18 @@ class SourcePackageTests(unittest.TestCase):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('historical fixture')
+            # The actual SDHC regression must also run from a source archive,
+            # without a Git checkout, kernel tree or local incident reports.
+            for name in (
+                'baseline/0002-onecloud-sdhc-completion.patch',
+                'tests/test_sdhc_completion.py', 'tests/sdhc-completion.c',
+                'tests/fixtures/sdhc-5.15.79/meson-mx-sdhc-mmc.c',
+                'tests/fixtures/sdhc-5.15.79/meson-mx-sdhc.h',
+                'tests/fixtures/sdhc-5.15.79/block-completion.c',
+            ):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes((ROOT / name).read_bytes())
             subprocess.run(['git', 'init', '-q', str(root)], check=True)
             subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
             subprocess.run(['git', '-C', str(root), '-c', 'user.name=Test',
@@ -58,3 +70,7 @@ class SourcePackageTests(unittest.TestCase):
                 self.assertFalse((output / 'source' / name).exists())
             subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd=output,
                            check=True, capture_output=True)
+            subprocess.run([
+                'python3', '-m', 'unittest', 'discover', '-s', 'tests',
+                '-p', 'test_sdhc_completion.py', '-v',
+            ], cwd=output / 'source', check=True, capture_output=True, text=True)

@@ -82,3 +82,30 @@ The decoder sync test combines prepare/finish with actual decoder queue
 initialization and conversion to check CPU padding survives bidirectional
 synchronization. DMA/cache operations are stubbed; these tests do not
 establish real cache coherence, CMA availability or whole ioctl behavior.
+
+`sdhc-5.15.79/meson-mx-sdhc-mmc.c` and `meson-mx-sdhc.h` are the complete,
+unmodified SDHC source and register header from the official Linux 5.15.79
+archive pinned in `scripts/build-kernel.sh` (GPL-2.0-or-later; original Martin
+Blumenstingl copyright retained). Their SHA256 values are respectively
+`ee63036de7f27031f19e97f31a72a834efd2a80062bf42d2a04183e24e6d6631` and
+`fce3899b5ff7df0d9462c2e28b7dbee1f46bddc8e0fb883d97a634c5b529c594`.
+The two files total 30,675 bytes and allow the real baseline SDHC patch to be
+applied forward without fetching the 121 MiB kernel archive in host tests.
+The Armbian baseline does not change these files.
+
+`sdhc-5.15.79/block-completion.c` retains only the unmodified
+`mmc_blk_mq_rw_recovery()`, `mmc_blk_rq_error()`, `mmc_blk_mq_complete_rq()` and
+`mmc_blk_mq_poll_completion()` bodies from the same archive's
+`drivers/mmc/core/block.c`, with its full original copyright notice and GPL-2.0
+license. Fixture SHA256:
+`e177c250c4f0df23f34f936aef711b40b54a5f6f83d300e98034f96bff00a21e`;
+full upstream `block.c` SHA256:
+`682fa8acf984dc34d14ade87291cc17bde6195181f506ce565fb6fa701fbe969`.
+To reproduce it, retain the notice before the first include and extract those
+four named static functions in the listed order, without editing their bodies.
+`test_sdhc_completion.py` extracts the original and patched SDHC functions and
+these actual block functions into the host harness. The 22 scenarios verify
+failed bytes are refused by MMC block completion, retries and final failure,
+DMA unmapping, controller recovery order, readiness errors and recovery after
+a mapping failure. MMIO, DMA and successful card status replies are stubbed;
+this does not prove the cause or elimination of hardware read corruption.
