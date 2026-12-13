@@ -147,6 +147,13 @@ MFDIN 直接读取应用写入的缓冲，驱动只清零行尾和底部填充�
 缓冲耗尽时等待归还。默认 `capture_buffers=0` 允许增长并保留 `CREATE_BUFS`。
 固定池要求启用连续 CAPTURE，允许 2 到 32 个缓冲。
 
+动态源变化与最终 STOP 排空相遇时，使用包含上游修复的原版 GStreamer
+1.28.9 或更新稳定版。1.24.2 的 `finish()` 会取消待完成的 SOURCE_CHANGE，
+在短双段输入中只交付首段；1.28.10 已完成当前组合的动态 coded size 与
+裁剪原点共享 HLS 验收。可选客户端构建见[构建说明](build.md#可选的官方-gstreamer-客户端)。
+MP4 的 segment 必须覆盖全部图片 PTS 和末帧时长，完整 AU/PTS 列表本身
+不足以排除容器裁掉尾帧。
+
 标准 GStreamer 使用 `v4l2h264dec capture-io-mode=dmabuf` 与
 `v4l2h264enc output-io-mode=dmabuf-import` 交接 decoder 导出的平面。
 GE2D 直接写入 CAPTURE，编码器归还导入输入后缓冲才能复用。1080p 的

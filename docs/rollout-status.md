@@ -15,6 +15,14 @@
 [发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.41) ·
 [启动保护验收](validation-records.md#v0641-启动保护与热部署)
 
+12-13 当前 `f317538` decoder 与 GE2D 候选已完成缩放、动态源、取消重开、
+真实缓存 fence 和超时恢复的有界检查。原版 GStreamer 1.28.10 的动态
+共享 HLS 也通过。随后 12 幅 1080p 共享对照中的 FFmpeg 封装进程发生
+SIGSEGV，工具文件一次缓存/直接读取散列不一致，复读恢复一致但首轮差异
+字节未保存，原因未定。设备已恢复上述 v0.6.41 默认 NEON，完整包、模块、
+业务和资源两轮复核通过，试验计时器均停止。发行包与持续收益验收继续
+推进。[当前组合与异常边界](validation-records.md#12-13-当前编解码组合与原版-gstreamer-动态链)
+
 **此前在役 v0.6.40**（源 `e808e3262789e74176a1cc6eb1676a242381dedf`）。
 12-11 19:17 UTC 接受热部署，19:18 UTC 发布正式版。main 和 tag Release CI
 全部通过。正式运行包 SHA-256 为
