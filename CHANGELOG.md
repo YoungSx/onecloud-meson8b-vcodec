@@ -7,6 +7,10 @@ changed.
 
 ## Unreleased
 
+- Add a pinned upstream GStreamer 1.28.10 ARM client build with isolated
+  libraries, source archives, dependency origins and licenses. It includes
+  the upstream source-change/drain race fix used by dynamic shared HLS.
+
 ## v0.6.41 — 2026-12-12
 
 - Persist the systemd autoload attempt before checking or loading codecs.

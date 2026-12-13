@@ -69,6 +69,51 @@ FFmpeg。v4l2-ctl 为静态 ioctl 工具。所有构建日志与产物位于忽�
 `BUILD_VARIANT`，运行包附 `FFMPEG_BUILD_VARIANT`；旧的私有码控实验
 不再作为兼容或发布基线。详见 [官方 FFmpeg 适配](ffmpeg-compatibility.md)。
 
+## 可选的官方 GStreamer 客户端
+
+标准共享转码使用 GStreamer 的 V4L2 插件。动态源变化与最终排空同时发生时，
+旧版 1.24.2 可能把旧源 LAST 当成整个流结束。官方 1.28.9 已修复该竞态，
+本项目固定构建未修改的 1.28.10，使用独立 loader、库和插件目录。
+默认运行包和 CI 构建不依赖此可选工具。
+
+主机需要 Meson 1.4 以上、Ninja、pkg-config、Python 3，以及可在主机运行的
+`glib-mkenums` 和 `glib-genmarshal`。准备独立 ARMv7 hard-float sysroot，
+包含 libc 开发文件、GLib 2.64 以上、ORC 0.4.34 以上、libffi、PCRE2 和
+zlib 的头文件、ARM 共享库和 pkg-config 文件。脚本只在该 sysroot 内安装
+新构建的 GStreamer，不使用目标设备的文件。
+
+`GST_DEPENDENCY_METADATA` 是以共享库 SONAME 为键的 JSON，例如：
+
+```json
+{
+  "libglib-2.0.so.0": {
+    "package": "libglib2.0-0t64",
+    "version": "2.80.0-6ubuntu3.10",
+    "source_url": "https://launchpad.net/ubuntu/+source/glib2.0/2.80.0-6ubuntu3.10",
+    "copyright": "usr/share/doc/libglib2.0-0t64/copyright"
+  }
+}
+```
+
+为依赖闭包内每个非 GStreamer 库提供实际包版本、对应源码地址，以及
+sysroot 内的版权文件相对路径，包括 libc loader、libgcc、GLib、ORC、
+libffi、PCRE2、zlib。复用发行版依赖时，从已校验的软件包和其源码元数据
+生成此清单，保留对应来源，避免混入宿主架构的库。版权文件引用的
+`usr/share/common-licenses/` 正文也须在 sysroot 内，脚本会复制引用文本。
+
+```sh
+GST_SYSROOT=/path/to/armhf-sysroot \
+GST_DEPENDENCY_METADATA=/path/to/dependency-sources.json \
+JOBS=4 bash scripts/build-gstreamer.sh
+build/gstreamer/gst-inspect-local --version
+```
+
+ARM 入口在 ARM 主机或设备执行；其他构建主机可通过 QEMU ARM 检查。
+产物位于 `build/gstreamer/`，包括 `gst-local`、`gst-inspect-local`、依赖闭包、
+四份固定 SHA256 的官方原始源码归档、版权文本、`BUILD_INFO.json` 和文件校验和。
+它可作为单独工具归档交付。共享转码用 `--gst-launch /path/to/gstreamer/gst-local`
+显式选择该客户端，原版 FFmpeg/ffprobe 仍通过各自参数指定。
+
 ## 独立诊断模块
 
 匹配内核已完整构建后，单独构建测试模块，不将其加入运行包或开机加载：
