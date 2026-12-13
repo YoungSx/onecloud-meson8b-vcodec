@@ -40,11 +40,21 @@ static int direct_input_enabled(int fd)
 
 static int encoding_controls_match(int fd, GstStructure *requested)
 {
-	const char *names[] = { "video_bitrate", "video_gop_size" };
+	const char *names[] = {
+		"video_bitrate", "video_gop_size", "aspect_ratio_vui_enable",
+		"vui_aspect_ratio_idc", "horizontal_size_of_sar", "vertical_size_of_sar",
+	};
 	const unsigned int ids[] = {
 		V4L2_CID_MPEG_VIDEO_BITRATE, V4L2_CID_MPEG_VIDEO_GOP_SIZE,
+		V4L2_CID_MPEG_VIDEO_H264_VUI_SAR_ENABLE,
+		V4L2_CID_MPEG_VIDEO_H264_VUI_SAR_IDC,
+		V4L2_CID_MPEG_VIDEO_H264_VUI_EXT_SAR_WIDTH,
+		V4L2_CID_MPEG_VIDEO_H264_VUI_EXT_SAR_HEIGHT,
 	};
-	const int maxima[] = { 100000000, 65535 };
+	const int minima[] = { 1, 1, 1, V4L2_MPEG_VIDEO_H264_VUI_SAR_IDC_EXTENDED, 1, 1 };
+	const int maxima[] = {
+		100000000, 65535, 1, V4L2_MPEG_VIDEO_H264_VUI_SAR_IDC_EXTENDED, 65535, 65535,
+	};
 	unsigned int i;
 
 	for (i = 0; i < G_N_ELEMENTS(ids); i++) {
@@ -52,7 +62,7 @@ static int encoding_controls_match(int fd, GstStructure *requested)
 		int value;
 
 		if (!requested || !gst_structure_get_int(requested, names[i], &value) ||
-		    value <= 0 || value > maxima[i]) {
+		    value < minima[i] || value > maxima[i]) {
 			fprintf(stderr, "missing or invalid encoder control %s\n", names[i]);
 			return -1;
 		}
@@ -115,7 +125,7 @@ int main(int argc, char **argv)
 	int first = 1, result = 1;
 
 	if (argc == 2 && !strcmp(argv[1], "--meson8b-direct-contract")) {
-		fputs("meson8b-gst-stream 2\n", stdout);
+		fputs("meson8b-gst-stream 3\n", stdout);
 		return ferror(stdout) ? 1 : 0;
 	}
 	while (first < argc && (!strcmp(argv[first], "-q") ||

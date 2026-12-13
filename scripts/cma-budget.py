@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+from fractions import Fraction
 from pathlib import Path
 import re
 import subprocess
@@ -102,6 +103,26 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
             'headroom_bytes': capacity - total, 'fits_cma': total <= capacity}
 
 
+def sps_sample_aspect_ratio(fields):
+    # H.264 and HEVC share the standard aspect_ratio_idc table.
+    table = ((1, 1), (1, 1), (12, 11), (10, 11), (16, 11), (40, 33),
+             (24, 11), (20, 11), (32, 11), (80, 33), (18, 11), (15, 11),
+             (64, 33), (160, 99), (4, 3), (3, 2), (2, 1))
+    if not fields.get('aspect_ratio_info_present_flag', 0):
+        return '1:1'
+    identifier = fields['aspect_ratio_idc']
+    if identifier == 255:
+        width, height = fields['sar_width'], fields['sar_height']
+        if not 1 <= width <= 65535 or not 1 <= height <= 65535:
+            raise ValueError('invalid extended SPS sample aspect ratio')
+        ratio = Fraction(width, height)
+    elif 0 <= identifier < len(table):
+        ratio = Fraction(*table[identifier])
+    else:
+        raise ValueError('unsupported SPS sample aspect ratio identifier')
+    return f'{ratio.numerator}:{ratio.denominator}'
+
+
 def parameter_sets(trace, decoder):
     """Use upstream trace_headers fields without implementing another SPS parser."""
     sets, current = [], None
@@ -123,6 +144,7 @@ def parameter_sets(trace, decoder):
     result = []
     for fields in sets:
         try:
+            sar = sps_sample_aspect_ratio(fields)
             if decoder == 'h264':
                 if (fields.get('chroma_format_idc', 1) != 1 or
                         fields.get('bit_depth_luma_minus8', 0) or
@@ -168,7 +190,7 @@ def parameter_sets(trace, decoder):
         for size in (source, coded):
             check_size(size)
         item = {'source': source, 'coded': coded, 'dpb_slots': slots,
-                'h264_mv_refs': references, 'origin': origin}
+                'h264_mv_refs': references, 'origin': origin, 'sample_aspect_ratio': sar}
         if item not in result:
             result.append(item)
     if not result:

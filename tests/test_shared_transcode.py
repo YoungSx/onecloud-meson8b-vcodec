@@ -68,7 +68,7 @@ class SharedTranscodeTests(unittest.TestCase):
             from pathlib import Path
             import json, os, sys
             if sys.argv[1:] == ['--meson8b-direct-contract']:
-                print('meson8b-gst-stream 2')
+                print('meson8b-gst-stream 3')
                 raise SystemExit(0)
             Path(os.environ['SHARED_TEST_RECORD']).write_text(
                 json.dumps({'pid': os.getpid(), 'argv': sys.argv}))
@@ -94,8 +94,8 @@ class SharedTranscodeTests(unittest.TestCase):
             self.assertEqual(observed['pid'], int(record.with_suffix('.json.before').read_text()))
             self.assertEqual(observed['argv'][:3], [str(launcher), '-q', '-e'])
             self.assertIn('extra-controls=controls,video_bitrate=4500000,video_gop_size=90,'
-                          'meson8b_direct_input=1',
-                          observed['argv'])
+                          'meson8b_direct_input=1,aspect_ratio_vui_enable=1,vui_aspect_ratio_idc=17,'
+                          'horizontal_size_of_sar=1,vertical_size_of_sar=1', observed['argv'])
             self.assertIn('extra-controls=controls,meson8b_capture_size=83886800', observed['argv'])
             self.assertIn('demux.audio_0', observed['argv'])
             self.assertIn('name=meson8b-encoder', observed['argv'])
@@ -104,7 +104,7 @@ class SharedTranscodeTests(unittest.TestCase):
                              {source.name, launcher.name, record.name, record.name + '.before'})
             launcher.write_text('#!/bin/sh\n'
                                 'if [ "$1" = "--meson8b-direct-contract" ]; then\n'
-                                "  printf 'meson8b-gst-stream 2\\n'\n  exit 0\nfi\n"
+                                "  printf 'meson8b-gst-stream 3\\n'\n  exit 0\nfi\n"
                                 'kill -PIPE $$\nprintf ignored\n')
             closed_pipe = subprocess.run(
                 [sys.executable, '-c', bootstrap, str(ROOT / 'scripts/shared-transcode.py'),
@@ -208,15 +208,15 @@ class SharedTranscodeTests(unittest.TestCase):
             self.assertEqual(list(root.iterdir()), [source])
 
     def test_stream_launcher_requires_the_exact_native_contract(self):
-        valid = subprocess.CompletedProcess([], 0, 'meson8b-gst-stream 2\n', '')
+        valid = subprocess.CompletedProcess([], 0, 'meson8b-gst-stream 3\n', '')
         with patch.object(shared.subprocess, 'run', return_value=valid) as run:
             shared.validate_stream_launcher('/sdk-launcher')
         run.assert_called_once_with(['/sdk-launcher', '--meson8b-direct-contract'],
                                     check=True, capture_output=True, text=True, timeout=5)
         for stdout, stderr in [('gst-launch-1.0\n', ''), ('meson8b-gst-stream 1\n', ''),
-                               ('meson8b-gst-stream 3\n', ''),
-                               ('meson8b-gst-stream 2\nextra\n', ''),
-                               ('meson8b-gst-stream 2\n', 'unexpected diagnostic\n')]:
+                               ('meson8b-gst-stream 4\n', ''), ('meson8b-gst-stream 2\n', ''),
+                               ('meson8b-gst-stream 3\nextra\n', ''),
+                               ('meson8b-gst-stream 3\n', 'unexpected diagnostic\n')]:
             with self.subTest(stdout=stdout, stderr=stderr), \
                     patch.object(shared.subprocess, 'run',
                                  return_value=subprocess.CompletedProcess([], 0, stdout, stderr)), \
@@ -277,12 +277,14 @@ class SharedTranscodeTests(unittest.TestCase):
             args.gop = gop
             with self.subTest(gop=gop):
                 command = shared.gst_command(args, video, [], shared.Fraction(30000, 1001))
-                self.assertIn('extra-controls=controls,video_bitrate=4000000,video_gop_size=' +
-                              str(expected), command)
+                self.assertTrue(any(arg.startswith('extra-controls=controls,video_bitrate=4000000,' +
+                                                   'video_gop_size=' + str(expected) + ',')
+                                    for arg in command))
         args.stream_ts = True
         args.decoder_device, args.encoder_device = '/dev/video-decoder', '/dev/video-encoder'
-        self.assertIn('extra-controls=controls,video_bitrate=4000000,video_gop_size=90,'
-                      'meson8b_direct_input=1', shared.gst_command(args, video, [], rate=30))
+        self.assertTrue(any(arg.startswith('extra-controls=controls,video_bitrate=4000000,'
+                                          'video_gop_size=90,meson8b_direct_input=1,')
+                            for arg in shared.gst_command(args, video, [], rate=30)))
         self.assertIn('name=meson8b-encoder', shared.gst_command(args, video, [], rate=30))
         self.assertFalse(any(arg.startswith('device=') for arg in shared.gst_command(args, video, [], rate=30)))
         args.stream_ts = False
@@ -375,7 +377,7 @@ int main(void) {
                                                   'probe failed\\nMESON8B_SHARED_READY frames=3\\nuntrusted')
             def run(command, *args, **kwargs):
                 if '--meson8b-direct-contract' in command:
-                    return subprocess.CompletedProcess(command, 0, 'meson8b-gst-stream 2\\n', '')
+                    return subprocess.CompletedProcess(command, 0, 'meson8b-gst-stream 3\\n', '')
                 return failure
             with patch('pathlib.Path.read_text', autospec=True, side_effect=parameter), \\
                     patch('shutil.which', return_value='/gst-launch'), \\
@@ -604,7 +606,9 @@ int main(void) {
         self.assertIn('capture-io-mode=dmabuf', gst)
         self.assertIn('output-io-mode=dmabuf-import', gst)
         self.assertIn('location="/input with spaces.mp4"', gst)
-        self.assertIn('extra-controls=controls,video_bitrate=4000000,video_gop_size=60', gst)
+        self.assertIn('extra-controls=controls,video_bitrate=4000000,video_gop_size=60,'
+                      'aspect_ratio_vui_enable=1,vui_aspect_ratio_idc=17,'
+                      'horizontal_size_of_sar=1,vertical_size_of_sar=1', gst)
         self.assertIn('demux.audio_0', gst)
         self.assertNotIn('v4l2convert', gst)
         scaled = shared.gst_command(args, video, audio, rate, shared.scale_size('1280x720'))
@@ -667,7 +671,7 @@ int main(void) {
     def test_scaled_smpte170m_normalizes_coded_caps_before_decoder(self):
         args = SimpleNamespace(gst_launch='gst-launch-1.0', bitrate=4000000,
                                input=Path('/input.mp4'))
-        video = {'codec_name': 'hevc', 'height': 480, 'color_space': 'smpte170m',
+        video = {'codec_name': 'hevc', 'width': 640, 'height': 480, 'color_space': 'smpte170m',
                  'color_primaries': 'smpte170m', 'color_transfer': 'smpte170m'}
         scaled = shared.gst_command(args, video, [], 30, (320, 240))
         setter = scaled.index('capssetter')

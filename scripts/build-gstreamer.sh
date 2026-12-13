@@ -216,7 +216,7 @@ if stream_sdk:
     source = sysroot / 'usr/share/meson8b-gst-stream'
     shutil.copyfile(source / 'meson8b-gst-stream.c', dest / 'sources/meson8b-gst-stream.c')
     shutil.copyfile(source / 'LICENSE', dest / 'licenses/meson8b-gst-stream.LICENSE')
-    stream_client = {'contract': 'meson8b-gst-stream 2', 'launcher': 'gst-stream',
+    stream_client = {'contract': 'meson8b-gst-stream 3', 'launcher': 'gst-stream',
         'binary': 'bin/meson8b-gst-stream', 'source': 'sources/meson8b-gst-stream.c',
         'source_sha256': hashlib.sha256((source / 'meson8b-gst-stream.c').read_bytes()).hexdigest(),
         'license': 'licenses/meson8b-gst-stream.LICENSE'}

@@ -34,6 +34,49 @@ def probe(ffprobe, path):
     return json.loads(result.stdout)
 
 
+def sample_aspect_ratio(video):
+    value = video.get('sample_aspect_ratio')
+    # FFmpeg treats absent and unspecified SAR as square pixels.
+    if value in (None, 'N/A', '0:1', '0:0', '0/1', '0/0'):
+        return Fraction(1)
+    try:
+        ratio = Fraction(value.replace(':', '/'))
+    except (AttributeError, TypeError, ValueError, ZeroDivisionError) as error:
+        raise ValueError('invalid video sample aspect ratio') from error
+    if ratio <= 0:
+        raise ValueError('invalid video sample aspect ratio')
+    return ratio
+
+
+def output_video(video, size=None):
+    result = dict(video)
+    ratio = sample_aspect_ratio(video)
+    if size:
+        width, height = size
+        # Preserve display aspect ratio when GE2D scales the axes independently.
+        ratio *= Fraction(video['width'] * height, video['height'] * width)
+        result.update(width=width, height=height)
+    if ratio.numerator > 65535 or ratio.denominator > 65535:
+        raise ValueError('output sample aspect ratio exceeds exact 16-bit encoder controls')
+    result['sample_aspect_ratio'] = f'{ratio.numerator}:{ratio.denominator}'
+    return result
+
+
+def validate_source_parameters(parameters, video, size=None):
+    profiles = {(tuple(item['source']), sample_aspect_ratio(item)) for item in parameters}
+    ratios = {ratio for _, ratio in profiles}
+    # A stable MP4 container SAR may override a stable coded SAR across sizes.
+    container = sample_aspect_ratio(video) if len(ratios) == 1 else None
+    requested = sample_aspect_ratio(output_video(video, size))
+    for dimensions, ratio in profiles:
+        if container is not None:
+            ratio = container
+        if size:
+            ratio *= Fraction(dimensions[0] * size[1], dimensions[1] * size[0])
+        if ratio != requested:
+            raise ValueError('video transitions require changing encoder sample aspect ratio')
+
+
 def source_info(data):
     videos = [s for s in data['streams'] if s['codec_type'] == 'video']
     audio = [s for s in data['streams'] if s['codec_type'] == 'audio']
@@ -65,6 +108,7 @@ def source_info(data):
     if (rate <= 0 or frames <= 0 or not math.isfinite(duration) or duration <= 0
             or width <= 0 or height <= 0):
         raise ValueError('input must have a finite duration and frame rate')
+    sample_aspect_ratio(video)
     return video, audio, rate, frames, duration
 
 
@@ -93,7 +137,7 @@ def require_direct_input(device):
 def validate_stream_launcher(launcher):
     result = subprocess.run([launcher, '--meson8b-direct-contract'], check=True,
                             capture_output=True, text=True, timeout=5)
-    if result.stdout != 'meson8b-gst-stream 2\n' or result.stderr:
+    if result.stdout != 'meson8b-gst-stream 3\n' or result.stderr:
         raise ValueError('streaming requires the meson8b-gst-stream direct-input contract')
 
 
@@ -142,6 +186,10 @@ def gst_command(args, video, audio, rate, output_size=None):
                 ',video_gop_size=' + str(gop))
     if getattr(args, 'stream_ts', False):
         controls += ',meson8b_direct_input=1'
+    sar = sample_aspect_ratio(output_video(video, output_size))
+    controls += (',aspect_ratio_vui_enable=1,vui_aspect_ratio_idc=17' +
+                 ',horizontal_size_of_sar=' + str(sar.numerator) +
+                 ',vertical_size_of_sar=' + str(sar.denominator))
     command = [
         args.gst_launch, '-q', '-e', 'filesrc', 'location=' + location,
         '!', 'qtdemux', 'name=demux', 'demux.video_0', '!', 'queue',
@@ -257,6 +305,9 @@ def validate_output(data, expected_video, expected_frames, audio):
             or (video['width'], video['height']) !=
             (expected_video['width'], expected_video['height'])):
         raise ValueError('output video codec or dimensions differ from requested output')
+    # Equal dimensions and bitstream SAR also preserve display aspect ratio.
+    if sample_aspect_ratio(video) != sample_aspect_ratio(expected_video):
+        raise ValueError('output sample aspect ratio differs from requested output')
     if len(sounds) != len(audio):
         raise ValueError('output audio stream count differs from input')
     if sounds and (sounds[0]['codec_name'] != 'aac' or sounds[0]['channels'] != 2
@@ -364,11 +415,10 @@ def main():
         raise ValueError('shared budgeting requires the default two H.264 extra reference slots')
     source_size = video['width'], video['height']
     output_size = args.size
-    expected_video = video
+    expected_video = output_video(video, output_size)
     if output_size:
         if any(dst > src or dst * 4 < src for src, dst in zip(source_size, output_size)):
             raise ValueError('GE2D supports up to 4:1 downscaling per axis')
-        expected_video = dict(video, width=output_size[0], height=output_size[1])
     if args.stream_ts:
         width, height = output_size or source_size
         # The native client uses NV12M with default rate control. This low-rate
@@ -384,6 +434,7 @@ def main():
     if (source_size not in {tuple(item['source']) for item in plan['parameter_sets']} or
             plan['video_packets'] != frames):
         raise ValueError('budget scan differs from input metadata')
+    validate_source_parameters(plan['parameter_sets'], video, output_size)
     if not plan['admissible']:
         raise ValueError('shared chain exceeds its CMA budget with the reserved margin')
     if args.stream_ts:

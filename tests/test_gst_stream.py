@@ -88,7 +88,7 @@ class GstStreamNativeTests(unittest.TestCase):
     def test_contract_probe_is_exact_and_never_initializes_a_pipeline(self):
         result = subprocess.run([str(self.binary), '--meson8b-direct-contract'],
                                 check=True, capture_output=True, timeout=10)
-        self.assertEqual(result.stdout, b'meson8b-gst-stream 2\n')
+        self.assertEqual(result.stdout, b'meson8b-gst-stream 3\n')
         self.assertEqual(result.stderr, b'')
 
     def test_actual_startup_refuses_missing_encoder_and_wrong_fd_property(self):
@@ -104,13 +104,16 @@ class GstStreamNativeTests(unittest.TestCase):
                 self.assertIn(error, result.stderr)
 
     def test_same_fd_guard_precedes_paused_and_playing_and_always_releases_ready(self):
-        for mode, expected, calls in [('ok', 0, 3), ('zero', 1, 1), ('error', 1, 1),
+        for mode, expected, calls in [('ok', 0, 7), ('zero', 1, 1), ('error', 1, 1),
                                       ('bitrate-wrong', 1, 2), ('gop-wrong', 1, 3),
+                                      ('sar-enable-wrong', 1, 4), ('sar-idc-wrong', 1, 5),
+                                      ('sar-width-wrong', 1, 6), ('sar-height-wrong', 1, 7),
+                                      ('sar-control-missing', 1, 3), ('sar-width-invalid', 1, 5),
                                       ('controls-missing', 1, 1),
                                       ('closed', 1, 0), ('writable', 1, 0),
                                       ('wrong-type', 1, 0), ('ready-fail', 1, 0),
-                                      ('signal-term', 143, 3), ('signal-int', 130, 3),
-                                      ('signal-timeout', 143, 3)]:
+                                      ('signal-term', 143, 7), ('signal-int', 130, 7),
+                                      ('signal-timeout', 143, 7)]:
             with self.subTest(mode=mode):
                 result = subprocess.run([str(self.harness)], capture_output=True, text=True,
                                         env=dict(os.environ, GST_STREAM_TEST_MODE=mode), timeout=12)
@@ -151,7 +154,11 @@ static int fake_ioctl(int fd,unsigned long request,...)
  if(!strcmp(mode,"error")){errno=ENOTTY;return -1;}
  if(control->id==0x00982901)control->value=strcmp(mode,"zero")?1:0;
  else if(control->id==V4L2_CID_MPEG_VIDEO_BITRATE)control->value=!strcmp(mode,"bitrate-wrong")?1:4000000;
- else {assert(control->id==V4L2_CID_MPEG_VIDEO_GOP_SIZE);control->value=!strcmp(mode,"gop-wrong")?1:60;}
+ else if(control->id==V4L2_CID_MPEG_VIDEO_GOP_SIZE)control->value=!strcmp(mode,"gop-wrong")?1:60;
+ else if(control->id==V4L2_CID_MPEG_VIDEO_H264_VUI_SAR_ENABLE)control->value=!strcmp(mode,"sar-enable-wrong")?0:1;
+ else if(control->id==V4L2_CID_MPEG_VIDEO_H264_VUI_SAR_IDC)control->value=!strcmp(mode,"sar-idc-wrong")?1:17;
+ else if(control->id==V4L2_CID_MPEG_VIDEO_H264_VUI_EXT_SAR_WIDTH)control->value=!strcmp(mode,"sar-width-wrong")?1:16;
+ else {assert(control->id==V4L2_CID_MPEG_VIDEO_H264_VUI_EXT_SAR_HEIGHT);control->value=!strcmp(mode,"sar-height-wrong")?1:9;}
  return 0;
 }
 static void post_eos(GstElement *element)
@@ -174,9 +181,9 @@ static GstStateChangeReturn change_state(GstElement *element,GstStateChange tran
  if(transition==GST_STATE_CHANGE_NULL_TO_READY){
   ready++;if(!strcmp(mode,"ready-fail"))return GST_STATE_CHANGE_FAILURE;
  }
- if(transition==GST_STATE_CHANGE_READY_TO_PAUSED){assert(queries==3);paused++;}
+ if(transition==GST_STATE_CHANGE_READY_TO_PAUSED){assert(queries==7);paused++;}
  if(transition==GST_STATE_CHANGE_PAUSED_TO_PLAYING){
-  assert(queries==3 && paused==1);playing++;
+  assert(queries==7 && paused==1);playing++;
   if(!strcmp(mode,"signal-term") || !strcmp(mode,"signal-timeout"))raise(SIGTERM);
   else if(!strcmp(mode,"signal-int"))raise(SIGINT);
   else post_eos(element);
@@ -187,8 +194,14 @@ static void get_property(GObject *object,guint id,GValue *value,GParamSpec *prop
 {
  (void)object;(void)property;
  if(id==2){
-  g_value_take_boxed(value,!strcmp(mode,"controls-missing")?NULL:
-   gst_structure_new("controls","video_bitrate",G_TYPE_INT,4000000,"video_gop_size",G_TYPE_INT,60,NULL));
+  GstStructure *controls=gst_structure_new("controls",
+   "video_bitrate",G_TYPE_INT,4000000,"video_gop_size",G_TYPE_INT,60,
+   "aspect_ratio_vui_enable",G_TYPE_INT,1,"vui_aspect_ratio_idc",G_TYPE_INT,17,
+   "horizontal_size_of_sar",G_TYPE_INT,!strcmp(mode,"sar-width-invalid")?65536:16,
+   "vertical_size_of_sar",G_TYPE_INT,9,NULL);
+  if(!strcmp(mode,"sar-control-missing"))gst_structure_remove_field(controls,"aspect_ratio_vui_enable");
+  if(!strcmp(mode,"controls-missing")){gst_structure_free(controls);controls=NULL;}
+  g_value_take_boxed(value,controls);
   return;
  }
  assert(id==1);
