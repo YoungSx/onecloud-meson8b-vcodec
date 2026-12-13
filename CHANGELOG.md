@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+- Add an admitted MPEG-TS streaming producer and an optional native GStreamer
+  client that verifies direct input, bitrate and GOP on the encoder fd before
+  starting. Direct-input sessions reject staging instead of exceeding their
+  reserved DMA budget; ordinary clients retain the existing fallback.
+
 - Reduce H.264 payload scanning and reuse word conversion inside unaligned
   crop windows. Skip empty encoder row-padding clears and reduce the unused
   packet-checksum work in shared-transcode CMA preflight.

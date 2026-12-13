@@ -258,6 +258,19 @@ python3 scripts/cma-budget.py hevc --input input.mp4 --capture 1280x720
 显示图像，用于验证另一个 DMA 消费者存在时的资源余量。测试结束或收到
 退出信号后销毁句柄，不能仅由预算通过推断持续共享链验收完成。
 
+流式入口 `shared-transcode.py INPUT --stream-ts` 只输出 MPEG-TS，供应用的
+官方 FFmpeg 继续处理音频与 HLS。它要求完整本地 MP4、可保持的 CFR、
+H.264/HEVC 和可选 AAC；原批量目录发布入口保持原行为。流式入口检查
+`Meson8b direct input` 控制及原生启动器契约，在准入后向 stderr 发出
+`MESON8B_SHARED_READY frames=N`。原生启动器在同一编码 fd 上读回直通、
+码率和 GOP，确认请求已生效后才进入 PLAYING，避免上游忽略控制错误。
+码率范围为 1..100000000，GOP 为 1..65535，节点按名称显式绑定。
+
+`V4L2_CID_USER_BASE + 0x2001` 的严格直通控制默认关闭，启用后拒绝需要
+staging 或 SW_MIX 的输入，并禁止在 OUTPUT 队列已分配时改变模式。
+流式预算因此可排除被禁止的 staging，参考槽与 8 MiB 预留保持不变。
+此为准入与分配契约，完整应用收益、实际分配能力和发行包仍需实机验收。
+
 运行包的 `runtime-device.py load --shared-capture` 加载上述共享配置。默认
 服务加载 NEON，原版 FFmpeg 的普通 V4L2 命令使用既有缓存 MMAP 入口。
 直接 V4L2 客户端可继续通过 selection 和格式协商调用硬件 CAPTURE 缩放。用法见

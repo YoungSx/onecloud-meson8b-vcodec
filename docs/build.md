@@ -22,7 +22,7 @@ sudo apt-get update
 sudo apt-get install -y gcc-11-arm-linux-gnueabihf g++-11-arm-linux-gnueabihf \
   gcc-11-plugin-dev-arm-linux-gnueabihf build-essential flex bison bc \
   libssl-dev libelf-dev device-tree-compiler kmod curl xz-utils bzip2 \
-  pkg-config shellcheck ffmpeg libgstreamer1.0-0
+  pkg-config shellcheck ffmpeg libgstreamer1.0-dev libglib2.0-dev
 ```
 
 主机的 FFmpeg/ffprobe 用于生成测试输入和独立软解参考；与运行包中的
@@ -113,6 +113,12 @@ ARM 入口在 ARM 主机或设备执行；其他构建主机可通过 QEMU ARM �
 四份固定 SHA256 的官方原始源码归档、版权文本、`BUILD_INFO.json` 和文件校验和。
 它可作为单独工具归档交付。共享转码用 `--gst-launch /path/to/gstreamer/gst-local`
 显式选择该客户端，原版 FFmpeg/ffprobe 仍通过各自参数指定。
+
+流式共享入口另外需要原生 `meson8b-gst-stream` 启动器。使用
+`GST_BUILD_STREAM=1` 运行同一构建脚本，会加入隔离 `gst-stream` 入口、
+启动器源码、许可证和 provenance；四份上游 GStreamer 源码仍保持原版。
+应用可通过 `--gst-launch /path/to/gstreamer/gst-stream` 选择它。普通
+`gst-local` 不提供严格直通控制读回契约，不能替代这个流式入口。
 
 ## 独立诊断模块
 
