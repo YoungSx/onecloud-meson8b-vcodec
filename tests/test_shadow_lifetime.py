@@ -80,7 +80,7 @@ static u32 luma=2097152;
 static unsigned get_order(u32 n){unsigned order=0;n=(n-1)/PAGE_SIZE;while(n){n>>=1;order++;}return order;}
 static void *dma_alloc_coherent(struct device *dev,u32 size,dma_addr_t *address,unsigned flags){
  (void)dev;assert(size&&flags==GFP_KERNEL);
- if(all_pages||coherent_count%2){coherent_count++;return NULL;}
+ if(all_pages){coherent_count++;return NULL;}
  struct coherent *record=&coherent[coherent_count++];assert(!record->data);
  record->data=calloc(1,size);assert(record->data);record->size=size;record->address=next_address;
  *address=next_address;next_address+=0x800000;return record->data;
@@ -95,7 +95,8 @@ static void dma_free_coherent(struct device *dev,u32 size,void *data,dma_addr_t 
 }
 static struct page *alloc_pages(unsigned flags,unsigned order){
  assert(flags==(__GFP_HIGHMEM|__GFP_DIRECT_RECLAIM|__GFP_IO|__GFP_NORETRY|__GFP_NOWARN|__GFP_ZERO));
- if(++page_calls==page_fail_at)return NULL;
+ page_calls++;
+ if(page_calls==page_fail_at||(!all_pages&&(page_calls==1||page_calls==3)))return NULL;
  struct page *page=calloc(1,sizeof(*page));assert(page);page->data=calloc(1,PAGE_SIZE<<order);assert(page->data);
  page->order=order;page->address=next_address;next_address+=0x800000;page_live++;
  for(unsigned i=0;i<ARRAY_SIZE(live_pages);i++)if(!live_pages[i]){live_pages[i]=page;return page;}
