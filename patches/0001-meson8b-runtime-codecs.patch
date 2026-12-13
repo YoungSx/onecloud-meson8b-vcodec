@@ -17903,7 +17903,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,906 @@
+@@ -0,0 +1,907 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -17951,9 +17951,9 @@
 + * uncached, which made the CPU byte-order copy read at uncached speed and
 + * dominate the whole decode cost. Hardware is the only writer of this
 + * buffer; the CPU only reads it. The default NEON path retains a cached
-+ * read alias. VDEC->GE2D source slots need no CPU mapping and may fall back
-+ * to ordinary contiguous pages if CMA is fragmented. DMA owns those pages
-+ * from their zeroed initialization until hardware stops; CPU fallback is
++ * read alias. VDEC->GE2D source slots need no CPU mapping and prefer ordinary
++ * contiguous pages, preserving CMA for user-visible CAPTURE buffers. DMA owns
++ * those pages from zeroed initialization until hardware stops; CPU fallback is
 + * unavailable for them. capture_stage always retains the coherent mapping
 + * and a read-only cached alias invalidated before CPU copy.
 + */
@@ -17965,41 +17965,42 @@
 +	struct page **pages;
 +	unsigned int i;
 +	struct device *dev = sess->core->dev;
++	bool hardware_only = !cached && sess->core->ge2d_dev &&
++		sess->core->platform->revision == VDEC_REVISION_MESON8B &&
++		sess->fmt_out->pixfmt != V4L2_PIX_FMT_MJPEG;
 +
 +	if (!luma || (u64)luma + luma / 2 > U32_MAX - (PAGE_SIZE - 1))
 +		return -EINVAL;
 +	npages = PAGE_ALIGN(luma + luma / 2) >> PAGE_SHIFT;
 +	shadow->size = luma + luma / 2;
-+	shadow->vaddr = dma_alloc_coherent(dev, shadow->size,
-+					   &shadow->paddr, GFP_KERNEL);
-+	if (!shadow->vaddr) {
-+		if (!cached && sess->core->ge2d_dev &&
-+		    sess->core->platform->revision == VDEC_REVISION_MESON8B &&
-+		    sess->fmt_out->pixfmt != V4L2_PIX_FMT_MJPEG) {
-+			/*
-+			 * HIGHMEM needs no persistent CPU alias. IO permits bounded
-+			 * compaction on 5.15; reclaim may use swap, but not filesystem
-+			 * reclaim or kswapd. ZERO completes before DMA takes ownership.
-+			 */
-+			shadow->pages = alloc_pages(__GFP_HIGHMEM | __GFP_DIRECT_RECLAIM |
-+						    __GFP_IO | __GFP_NORETRY |
-+						    __GFP_NOWARN | __GFP_ZERO,
-+						    get_order(shadow->size));
-+			if (shadow->pages) {
-+				shadow->paddr = dma_map_page(dev, shadow->pages, 0,
-+							    shadow->size, DMA_BIDIRECTIONAL);
-+				if (dma_mapping_error(dev, shadow->paddr)) {
-+					__free_pages(shadow->pages, get_order(shadow->size));
-+					shadow->pages = NULL;
-+				}
++	if (hardware_only) {
++		/*
++		 * HIGHMEM needs no persistent CPU alias. IO permits bounded
++		 * compaction on 5.15; reclaim may use swap, but not filesystem
++		 * reclaim or kswapd. ZERO completes before DMA takes ownership.
++		 */
++		shadow->pages = alloc_pages(__GFP_HIGHMEM | __GFP_DIRECT_RECLAIM |
++					    __GFP_IO | __GFP_NORETRY |
++					    __GFP_NOWARN | __GFP_ZERO,
++					    get_order(shadow->size));
++		if (shadow->pages) {
++			shadow->paddr = dma_map_page(dev, shadow->pages, 0,
++						    shadow->size, DMA_BIDIRECTIONAL);
++			if (dma_mapping_error(dev, shadow->paddr)) {
++				__free_pages(shadow->pages, get_order(shadow->size));
++				shadow->pages = NULL;
 +			}
 +		}
-+		if (!shadow->pages) {
-+			dev_err(dev, "shadow canvas alloc of %u contiguous bytes failed\n",
-+				shadow->size);
-+			memset(shadow, 0, sizeof(*shadow));
-+			return -ENOMEM;
-+		}
++	}
++	/* CPU-read sources retain their coherent allocation and cached alias. */
++	if (!shadow->pages)
++		shadow->vaddr = dma_alloc_coherent(dev, shadow->size,
++						   &shadow->paddr, GFP_KERNEL);
++	if (!shadow->pages && !shadow->vaddr) {
++		dev_err(dev, "shadow canvas alloc of %u contiguous bytes failed\n",
++			shadow->size);
++		memset(shadow, 0, sizeof(*shadow));
++		return -ENOMEM;
 +	}
 +	if (!IS_ALIGNED(shadow->paddr, PAGE_SIZE) ||
 +	    (u64)shadow->paddr + shadow->size > (u64)U32_MAX + 1) {
