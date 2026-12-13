@@ -21,6 +21,9 @@ WanOS，无备用板/串口。新增硬件路径先完成工作机实现和边�
 5. 建立同输入、质量、内存条件的原厂内容/性能基线，见[#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33)。
    网心云 V2.5.1 恢复包的 boot 分区已核验，编译配置和微码对照见
    [恢复包内核记录](validation-records.md#网心云-v251-恢复包内核)。
+   固定单文件输入时，用 [measure-pipeline.py](../scripts/measure-pipeline.py)
+   的 `--input` 记录测量前后的输入 SHA-256。离线验收提供同内容输入，
+   播放、帧导出和转码各自核对时长与内容，耗时只在同阶段对照。
 
 完整issue与当前状态索引见[路线图](../ROADMAP.md)。tiles和H.263已完成各自
 组合验收并关闭[#15](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/15)、

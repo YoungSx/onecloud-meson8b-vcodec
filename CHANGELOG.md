@@ -7,6 +7,10 @@ changed.
 
 ## Unreleased
 
+- Reduce H.264 payload scanning and reuse word conversion inside unaligned
+  crop windows. Skip empty encoder row-padding clears and reduce the unused
+  packet-checksum work in shared-transcode CMA preflight.
+
 - Add a pinned upstream GStreamer 1.28.10 ARM client build with isolated
   libraries, source archives, dependency origins and licenses. It includes
   the upstream source-change/drain race fix used by dynamic shared HLS.
