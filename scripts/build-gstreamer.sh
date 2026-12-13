@@ -11,6 +11,8 @@ dest=${1:-$root/build/gstreamer}
 cc=${CC:-arm-linux-gnueabihf-gcc-11}
 cxx=${CXX:-arm-linux-gnueabihf-g++-11}
 cross=${CROSS_COMPILE:-arm-linux-gnueabihf-}
+stream_sdk=${GST_BUILD_STREAM:-0}
+[[ "$stream_sdk" == 0 || "$stream_sdk" == 1 ]] || { echo 'GST_BUILD_STREAM must be 0 or 1' >&2; exit 1; }
 [[ ! -e "$dest" ]] || { echo 'Refusing existing GStreamer output directory' >&2; exit 1; }
 [[ -d "$sysroot/usr/include" && -f "$metadata" ]]
 sysroot=$(realpath "$sysroot")
@@ -100,10 +102,39 @@ for index in "${!components[@]}"; do
     ninja -C "$build" -j"${JOBS:-4}"
     DESTDIR="$sysroot" meson install -C "$build"
 done
+if [[ "$stream_sdk" == 1 ]]; then
+    python3 - "$root" "$sysroot" "$cc" <<'PY'
+from pathlib import Path
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+
+root, sysroot = map(Path, sys.argv[1:3])
+cc = sys.argv[3]
+library = sysroot / 'usr/lib/arm-linux-gnueabihf'
+environment = dict(os.environ, PKG_CONFIG_PATH='', PKG_CONFIG_SYSROOT_DIR=str(sysroot),
+                   PKG_CONFIG_LIBDIR=str(library / 'pkgconfig') + ':' +
+                   str(sysroot / 'usr/share/pkgconfig'))
+flags = shlex.split(subprocess.check_output(
+    ['pkg-config', '--cflags', '--libs', 'gstreamer-1.0'],
+    env=environment, text=True))
+subprocess.run([cc, '--sysroot=' + str(sysroot), '-std=gnu11', '-O2',
+                '-Wall', '-Wextra', '-Werror', str(root / 'scripts/meson8b-gst-stream.c'),
+                '-o', str(sysroot / 'usr/bin/meson8b-gst-stream'),
+                '-Wl,-rpath-link,' + str(library), *flags], check=True)
+source = sysroot / 'usr/share/meson8b-gst-stream'
+source.mkdir(parents=True, exist_ok=True)
+shutil.copyfile(root / 'scripts/meson8b-gst-stream.c', source / 'meson8b-gst-stream.c')
+shutil.copyfile(root / 'LICENSE', source / 'LICENSE')
+PY
+fi
 python3 - "$dest" "$sysroot" "$metadata" "$cache" "$work" "${cross}readelf" "$cc" "$version" <<'PY'
 from pathlib import Path
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -117,6 +148,9 @@ plugins = ['libgstcoreelements.so', 'libgstisomp4.so', 'libgstvideo4linux2.so',
            'libgstvideoparsersbad.so', 'libgsttypefindfunctions.so', 'libgstmpegtsmux.so',
            'libgstdebug.so', 'libgstvideoconvertscale.so', 'libgstaudioparsers.so']
 queue = [sysroot / 'usr/bin' / name for name in ('gst-launch-1.0', 'gst-inspect-1.0')]
+stream_sdk = os.environ.get('GST_BUILD_STREAM', '0') == '1'
+if stream_sdk:
+    queue.append(sysroot / 'usr/bin/meson8b-gst-stream')
 queue += [library / 'gstreamer-1.0' / name for name in plugins]
 copied = set()
 origins = {}
@@ -134,12 +168,12 @@ while queue:
             int.from_bytes(header[18:20], 'little') != 40 or
             not int.from_bytes(header[36:40], 'little') & 0x400):
         raise ValueError('Runtime dependency is not little-endian ARM32 hard-float ELF: ' + str(source))
-    category = 'plugins' if source.name in plugins else 'bin' if source.name.startswith('gst-') else 'lib'
+    category = 'plugins' if source.name in plugins else 'bin' if source.parent == sysroot / 'usr/bin' else 'lib'
     target = dest / category / source.name
     shutil.copyfile(source, target)
     target.chmod(0o755)
     copied.add(source.name)
-    if not source.name.startswith(('libgst', 'gst-')):
+    if not source.name.startswith(('libgst', 'gst-')) and source.name != 'meson8b-gst-stream':
         origin = dependencies[source.name]
         if not origin.get('source_url') or not origin.get('package') or not origin.get('version'):
             raise ValueError('Missing dependency source/package identity: ' + source.name)
@@ -176,7 +210,18 @@ for component in ('gstreamer', 'gst-plugins-base', 'gst-plugins-good', 'gst-plug
     sources[component] = {'version': version,
         'url': f'https://gstreamer.freedesktop.org/src/{component}/{archive.name}',
         'sha256': hashlib.sha256(archive.read_bytes()).hexdigest()}
-for name, program in (('gst-local', 'gst-launch-1.0'), ('gst-inspect-local', 'gst-inspect-1.0')):
+wrappers = [('gst-local', 'gst-launch-1.0'), ('gst-inspect-local', 'gst-inspect-1.0')]
+stream_client = None
+if stream_sdk:
+    source = sysroot / 'usr/share/meson8b-gst-stream'
+    shutil.copyfile(source / 'meson8b-gst-stream.c', dest / 'sources/meson8b-gst-stream.c')
+    shutil.copyfile(source / 'LICENSE', dest / 'licenses/meson8b-gst-stream.LICENSE')
+    stream_client = {'contract': 'meson8b-gst-stream 2', 'launcher': 'gst-stream',
+        'binary': 'bin/meson8b-gst-stream', 'source': 'sources/meson8b-gst-stream.c',
+        'source_sha256': hashlib.sha256((source / 'meson8b-gst-stream.c').read_bytes()).hexdigest(),
+        'license': 'licenses/meson8b-gst-stream.LICENSE'}
+    wrappers.append(('gst-stream', 'meson8b-gst-stream'))
+for name, program in wrappers:
     path = dest / name
     path.write_text('''#!/bin/sh
 set -eu
@@ -203,6 +248,8 @@ build_info = {'version': version, 'source_modified': False, 'sources': sources,
               'target': 'armv7 hard-float', 'features': features,
               'compiler': subprocess.check_output([cc, '--version'], text=True).splitlines()[0],
               'meson': subprocess.check_output(['meson', '--version'], text=True).strip()}
+if stream_client:
+    build_info['stream_client'] = stream_client
 (dest / 'BUILD_INFO.json').write_text(json.dumps(build_info, indent=2) + '\n')
 files = sorted(path for path in dest.rglob('*') if path.is_file())
 (dest / 'SHA256SUMS').write_text(''.join(hashlib.sha256(path.read_bytes()).hexdigest() +
