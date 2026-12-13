@@ -26,11 +26,11 @@ GE2D 关闭，原 Linux 5.15.79-meson、`/boot` 与 64 MiB CMA 保持。
 | 第二次 LAN/Tailnet 同时失联 | 被动网络采样与有界复查没有取得新的失联现场；第一轮共享时钟解释不套用于第二轮。 | 可独立保存的故障现场、时序与机制证据，再做必要修复与回归；当前保留开放并搁置主动复现。 | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4) |
 | 冷启动与整包回退 | 自动加载持久保护、未完成加载拒绝、显式解除和独立热回退已实测；v0.6.42 已实际回退 v0.6.41 后恢复。 | 具备独立救援条件后验收当前包冷启动、异常重启及实际 v0.4.0 整包降级；模块热回退不替代启动失败恢复。 | [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6) |
 | 读取异常与服务退出 | 12-13 保存 MMC CMD18 错误、containerd 18 个缓存差异页和 core，并定向恢复。`e0fc4ac` 的 SDHC 完成语义修复通过主机 sanitizer/ARM QEMU 与内核构建。v0.6.42 短测及最终文件/服务检查通过。 | 新 SDHC 内核仍未进入设备；须具备启动失败恢复条件，再验证读取/服务可靠性并定位历史异常因果。当前短测未复现不算根因关闭。 | [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
-| H.264 未配对场 | 成对场已有解析与图片交付；STOP/EOF 遇未配对 top/bottom field 仍返回 `-EINVAL`。 | 明确标准与 S805 固件的场完成协议，补合法单场/缺互补场的内容、POC/PTS、槽所有权、排空与恢复验收。 | [#36](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/36) |
+| H.264 未配对场 | 场身份与几何校验、原子封口和真实 PCM 成对场软件参考已补齐；未配对有效场仍拒绝封口，元数据配对不能替代像素完成。 | 明确 S805 固件的单场完成协议，补合法单场/缺互补场的内容、POC/PTS、槽所有权、排空与恢复验收。 | [#36](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/36) |
 | 自然早期 WMV3 B/BI | #17 已完成早期 I/P 原生转换和尾帧验收；B/BI 有合成语法/像素回归，自然 RTM B 帧已有覆盖。 | 有来源/许可/哈希的自然早期 B/BI 样片，独立软解、原生转换、全平面/PTS/LAST/EOS 和取消重开；缺样片时保留明确边界。 | [#37](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/37) |
-| AVS JiZhun | 固定同芯片固件、AU/序列边界、软件参考和邮箱主机检查已有依据；未注册硬件 handler。 | 落实标准 FOURCC/官方客户端契约，接入 handler 并完成实际内容、参考回收和失败恢复。 | [#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18) |
-| RealVideo 8/9 与 RV10 边界 | 主线已有 RV30/RV40；RPR、slice 偏移和截断的主机检查已完成。S805 FIFO/LMEM 与硬件 handler 未接入。 | 固定微码和 RV10 范围，落实 FIFO/LMEM/参考回收、标准 V4L2 与直接客户端落点及有界内容/生命周期验收；官方 FFmpeg 映射仍是独立缺口。 | [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27) |
-| H.264 MVC | 主线已有 H264_MVC，固定单核协议、JMVC 两视图参考与内存预算已有依据；未注册双视图硬件能力。 | 双视图 CAPTURE/POC/PTS 契约、视图间引用与 handler 接入，两视图完整内容及回收恢复验收。 | [#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28) |
+| AVS JiZhun | 原生 AU/序列校验与失败事务回归已进入源码；同芯片 handler 候选仍未注册。 | 标准 FOURCC/官方客户端契约、workspace DMA 与 block 画布、场回收及末帧 EOS，然后验证实际内容和恢复。 | [#18](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/18) |
+| RealVideo 8/9 与 RV10 边界 | 原生 RV30/RV40 extradata、RPR 和全 slice 身份校验已进入源码；FIFO/LMEM handler 仍未接入。 | workspace 范围、RV8 LMEM 单位、原始包 FIFO/画布、参考回收与 EOS 的实际验证；RV10 判别与官方 FFmpeg 映射仍独立开放。 | [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27) |
+| H.264 MVC | 原生 subset SPS/扩展切片、两视图所有权和资源门槛已进入源码；JMVC 两视图各 9 帧参考可重建，未注册硬件能力。 | 总 ANC ≤32，内部三平面画布与 CAPTURE 协商分离；证明硬件 EOF、视图间引用、两视图完整内容及恢复。 | [#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28) |
 | DivX 3.11 标准客户端 | 原生 DIV3 输入、系数规范化、536 幅内容与损坏后恢复已验收；修复随 v0.6.27 发布，后续正式包复验通过。 | 上游 DIV3 UAPI 与官方 FFmpeg MSMPEG4V3 M2M 映射仍缺；保持官方 FFmpeg，不重复开发已完成的原生修复。 | [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) |
 | 原厂同机对照 | 固定 OEM 来源、恢复包配置与阶段测量工具已准备；没有同机同输入的原厂内容/性能结果。 | 可独立恢复的 S805 上做同输入、质量、时钟、内存条件的播放/导出/转码对照；不把原厂播放速度当转码吞吐。 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33) |
 
@@ -40,6 +40,10 @@ GE2D 关闭，原 Linux 5.15.79-meson、`/boot` 与 64 MiB CMA 保持。
 [共享与内核边界](docs/validation-records.md#12-13-7-共享前缀与-mmc-完成修复)。
 后者的 SDHC 修复仅源码交付，未改变在役内核；#34 的读取/服务异常因果未定。
 暂缺现场恢复与启动失败回退条件时，继续主机开发，不以生产持续压力替代取证。
+当前硬件专用 GE2D 参考槽优先尝试普通连续页，失败后回退 coherent 分配，
+CPU 读取与暂存面保持 coherent 路径。分配/取消/回收回归不证明持续 CMA 余量；
+新的主机增量与自然早期 WMV3 样片缺口见
+[本轮主机范围](docs/validation-records.md#12-13-原生输入与协议组件主机增量)。
 
 ## 已完成项与重新评估条件
 
