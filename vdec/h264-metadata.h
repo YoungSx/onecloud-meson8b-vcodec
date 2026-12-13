@@ -118,18 +118,23 @@ static inline int h264_metadata_pair(struct h264_metadata *q, const struct h264_
 		}
 	if (!previous || !previous->event.field || previous->event.field == 3)
 		return 0;
-	if (!event->field || event->field == previous->event.field ||
+	if ((event->field != 1 && event->field != 2) ||
+	    event->field == previous->event.field ||
 	    event->epoch != previous->event.epoch ||
 	    event->frame_num != previous->event.frame_num || event->pps != previous->event.pps ||
+	    event->sps != previous->event.sps || event->poc_type != previous->event.poc_type ||
 	    event->reference != previous->event.reference ||
 	    event->width != previous->event.width || event->height != previous->event.height ||
 	    event->reference_width != previous->event.reference_width ||
 	    event->reference_height != previous->event.reference_height ||
-	    event->reorder != previous->event.reorder ||
+	    event->crop_left != previous->event.crop_left ||
+	    event->crop_top != previous->event.crop_top ||
+	    event->refs != previous->event.refs || event->reorder != previous->event.reorder ||
 	    (event->idr && (!previous->event.idr || event->idr_id != previous->event.idr_id)))
 		return -EINVAL;
 	span = event->offset - previous->event.au_offset;
 	if (span >= q->max_span ||
+	    event->slice_offset - event->au_offset > event->offset - event->au_offset ||
 	    event->au_offset - previous->event.au_offset <=
 		previous->event.offset - previous->event.au_offset ||
 	    previous->held)
@@ -230,7 +235,7 @@ static inline int h264_metadata_take(struct h264_metadata *q,
 	}
 	if (!first)
 		return -ENOENT;
-	if (!first->ready || first->held)
+	if (!first->ready || first->held || first->event.field == 1 || first->event.field == 2)
 		return -EAGAIN;
 	first->ready = false;
 	first->held = true;
@@ -267,13 +272,22 @@ static inline int h264_metadata_finish(struct h264_metadata *q, u64 id, bool del
 	return -ENOENT;
 }
 
-/* Flush input parsing first; after sealing no metadata may be added. */
+/* Flush input parsing first; after sealing no metadata may be added.
+ * The current S805 consumer requires a full canvas and has no proven single
+ * field completion/layout protocol. Enforce that gate here as well as at the
+ * input transaction boundary, before changing any queue state. Discarded
+ * pictures still retain their physical ownership until completion/cancel.
+ */
 static inline int h264_metadata_seal(struct h264_metadata *q)
 {
 	u32 i;
 
 	if (!q || !q->entries)
 		return -EINVAL;
+	for (i = 0; i < q->capacity; i++)
+		if (q->entries[i].active && !q->entries[i].discarded &&
+		    (q->entries[i].event.field == 1 || q->entries[i].event.field == 2))
+			return -EINVAL;
 	for (i = 0; i < q->capacity; i++) {
 		if (q->entries[i].active && q->entries[i].id == q->last_id)
 			q->entries[i].closed = true;

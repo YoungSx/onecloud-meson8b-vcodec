@@ -22,7 +22,7 @@ static void pair_faults(void){
   .poc={.top=INT_MAX,.bottom=7,.picture=7}};
  assert(!h264_metadata_add(&q,&first)&&!h264_metadata_advance(&q,200));
  assert(!h264_metadata_ready(&q,150,2));
- for(u32 i=0;i<8;i++){
+ for(u32 i=0;i<16;i++){
   struct h264_order_event bad=second;
   if(i==0)bad.field=1;
   if(i==1)bad.frame_num++;
@@ -32,6 +32,14 @@ static void pair_faults(void){
   if(i==5)bad.idr=true;
   if(i==6)bad.offset=1200;
   if(i==7)storage[0].held=true;
+  if(i==8)bad.sps++;
+  if(i==9)bad.poc_type++;
+  if(i==10)bad.crop_left++;
+  if(i==11)bad.crop_top++;
+  if(i==12)bad.refs++;
+  if(i==13)bad.field=3;
+  if(i==14)bad.slice_offset=bad.offset+1;
+  if(i==15)bad.reorder++;
   old=q;memcpy(before,storage,sizeof(storage));
   assert(h264_metadata_pair(&q,&bad)==-EINVAL);
   assert(!memcmp(&old,&q,sizeof(q))&&!memcmp(before,storage,sizeof(storage)));
@@ -72,4 +80,38 @@ static void pair_faults(void){
  assert(!h264_metadata_finish(&q,out.id,true));
  free(tx);
 }
-int main(void){pair_faults();return 0;}
+static void unpaired_seal_and_commit(void)
+{
+ struct h264_metadata_entry entries[4],before[4],out;struct h264_metadata q,saved;
+ struct h264_input_tx *tx=calloc(1,sizeof(*tx));assert(tx);
+ for(u32 field=1;field<=2;field++){
+  struct h264_order_event e={.epoch=1,.au_offset=100,.slice_offset=104,.offset=108,
+   .field=field,.frame_num=3,.reference=true,.poc={.picture=(int)field}};
+  assert(!h264_metadata_init(&q,entries,4,4,1024));
+  assert(!h264_metadata_add(&q,&e)&&!h264_metadata_advance(&q,200));
+  assert(!h264_metadata_ready(&q,150,2));
+  saved=q;memcpy(before,entries,sizeof(entries));
+  assert(h264_metadata_take(&q,&out)==-EAGAIN);
+  assert(h264_metadata_seal(&q)==-EINVAL);
+  assert(!memcmp(&saved,&q,sizeof(q))&&!memcmp(before,entries,sizeof(entries)));
+  assert(h264_input_cancel(tx,&q)==4&&!q.count&&!q.occupied&&!q.sealed);
+
+  /* COMMIT must revalidate the final queue, rather than relying on admission. */
+  assert(!h264_metadata_init(&q,entries,4,4,1024));
+  tx->valid=true;tx->count=1;tx->end=200;tx->work.parser.ended=true;
+  tx->events[0]=(struct h264_input_event){.event=e,.id=1};
+  tx->stamps[0]=(struct h264_input_stamp){.timestamp=789};
+  saved=q;memcpy(before,entries,sizeof(entries));u32 count=pictures;
+  assert(h264_input_commit(tx,&q,charge,NULL)==-EINVAL);
+  assert(!memcmp(&saved,&q,sizeof(q))&&!memcmp(before,entries,sizeof(entries)));
+  assert(pictures==count&&tx->stamps[0].timestamp==789&&!tx->live.parser.ended);
+  assert(!tx->valid);
+
+  /* no_prior output suppression does not pretend to deliver the field. */
+  assert(!h264_metadata_add(&q,&e));entries[0].discarded=true;
+  assert(!h264_metadata_seal(&q)&&entries[0].closed&&q.count==1);
+  assert(!h264_input_cancel(tx,&q)&&!q.count);
+ }
+ free(tx);
+}
+int main(void){pair_faults();unpaired_seal_and_commit();return 0;}

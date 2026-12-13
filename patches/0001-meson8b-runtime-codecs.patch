@@ -14975,7 +14975,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-annexb.h
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,253 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON8B_H264_ANNEXB_H
 +#define MESON8B_H264_ANNEXB_H
@@ -14990,7 +14990,7 @@
 +	struct h264_poc_result poc;
 +	u64 epoch, cookie;
 +	u32 offset, au_offset, slice_offset, field;
-+	u32 frame_num, pps, idr_id, second_au_offset;
++	u32 frame_num, pps, sps, poc_type, idr_id, second_au_offset;
 +	bool reference;
 +	u32 reorder, refs, width, height, reference_width, reference_height, crop_left, crop_top;
 +	bool idr, mmco5, no_prior;
@@ -15026,6 +15026,7 @@
 +		.slice_offset = s->nal_start,
 +		.idr = picture->idr, .mmco5 = picture->mmco5, .no_prior = picture->no_prior,
 +		.frame_num = picture->poc.frame_num, .pps = picture->pps,
++		.sps = picture->sps, .poc_type = picture->poc_type,
 +		.idr_id = picture->idr_id, .reference = picture->poc.reference,
 +	};
 +	const struct h264_order_sps *sps = &s->parameters.sps[picture->sps];
@@ -15052,6 +15053,7 @@
 +		   s->last.poc.field && picture->poc.field &&
 +		   s->last.poc.field != picture->poc.field &&
 +		   s->last.idr_id == picture->idr_id && s->last.pps == picture->pps &&
++		   s->last.sps == picture->sps && s->last.poc_type == picture->poc_type &&
 +		   s->last.poc.frame_num == picture->poc.frame_num;
 +	if ((picture->idr && !idr_pair) || picture->mmco5) {
 +		if (event.epoch == (u64)-1)
@@ -15229,7 +15231,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-input.h
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,217 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/* The codec lock serializes staged input, completion and cancellation. */
 +#ifndef MESON8B_H264_INPUT_H
@@ -15364,10 +15366,6 @@
 +			return ret;
 +	}
 +	if (end) {
-+		for (i = 0; i < tx->trial.capacity; i++)
-+			if (tx->scratch[i].active && !tx->scratch[i].discarded &&
-+			    (tx->scratch[i].event.field == 1 || tx->scratch[i].event.field == 2))
-+				return -EINVAL;
 +		ret = h264_metadata_seal(&tx->trial);
 +		if (ret)
 +			return ret;
@@ -15453,7 +15451,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-metadata.h
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,314 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON8B_H264_METADATA_H
 +#define MESON8B_H264_METADATA_H
@@ -15574,18 +15572,23 @@
 +		}
 +	if (!previous || !previous->event.field || previous->event.field == 3)
 +		return 0;
-+	if (!event->field || event->field == previous->event.field ||
++	if ((event->field != 1 && event->field != 2) ||
++	    event->field == previous->event.field ||
 +	    event->epoch != previous->event.epoch ||
 +	    event->frame_num != previous->event.frame_num || event->pps != previous->event.pps ||
++	    event->sps != previous->event.sps || event->poc_type != previous->event.poc_type ||
 +	    event->reference != previous->event.reference ||
 +	    event->width != previous->event.width || event->height != previous->event.height ||
 +	    event->reference_width != previous->event.reference_width ||
 +	    event->reference_height != previous->event.reference_height ||
-+	    event->reorder != previous->event.reorder ||
++	    event->crop_left != previous->event.crop_left ||
++	    event->crop_top != previous->event.crop_top ||
++	    event->refs != previous->event.refs || event->reorder != previous->event.reorder ||
 +	    (event->idr && (!previous->event.idr || event->idr_id != previous->event.idr_id)))
 +		return -EINVAL;
 +	span = event->offset - previous->event.au_offset;
 +	if (span >= q->max_span ||
++	    event->slice_offset - event->au_offset > event->offset - event->au_offset ||
 +	    event->au_offset - previous->event.au_offset <=
 +		previous->event.offset - previous->event.au_offset ||
 +	    previous->held)
@@ -15686,7 +15689,7 @@
 +	}
 +	if (!first)
 +		return -ENOENT;
-+	if (!first->ready || first->held)
++	if (!first->ready || first->held || first->event.field == 1 || first->event.field == 2)
 +		return -EAGAIN;
 +	first->ready = false;
 +	first->held = true;
@@ -15723,13 +15726,22 @@
 +	return -ENOENT;
 +}
 +
-+/* Flush input parsing first; after sealing no metadata may be added. */
++/* Flush input parsing first; after sealing no metadata may be added.
++ * The current S805 consumer requires a full canvas and has no proven single
++ * field completion/layout protocol. Enforce that gate here as well as at the
++ * input transaction boundary, before changing any queue state. Discarded
++ * pictures still retain their physical ownership until completion/cancel.
++ */
 +static inline int h264_metadata_seal(struct h264_metadata *q)
 +{
 +	u32 i;
 +
 +	if (!q || !q->entries)
 +		return -EINVAL;
++	for (i = 0; i < q->capacity; i++)
++		if (q->entries[i].active && !q->entries[i].discarded &&
++		    (q->entries[i].event.field == 1 || q->entries[i].event.field == 2))
++			return -EINVAL;
 +	for (i = 0; i < q->capacity; i++) {
 +		if (q->entries[i].active && q->entries[i].id == q->last_id)
 +			q->entries[i].closed = true;
@@ -16337,7 +16349,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-output.h
-@@ -0,0 +1,539 @@
+@@ -0,0 +1,542 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/* H.264 input metadata and display ordering, serialized by the codec lock.
 + */
@@ -16663,8 +16675,11 @@
 +		if (ret)
 +			goto failed;
 +	}
-+	/* FRAMES_READY is a finished canvas; the vendor emits both display fields
-+	 * from this single IRQ entry. Incomplete metadata has no valid combined frame.
++	/* The paired-field path consumes one completed canvas, as the vendor's
++	 * two display descriptors share one IRQ slot. An early single-field IRQ
++	 * cannot become a combined frame merely by publishing the complementary
++	 * header: publication precedes that input's DMA kick. A per-field canvas
++	 * completion/layout protocol has not been established for this firmware.
 +	 */
 +	if (entry->event.field == 1 || entry->event.field == 2) {
 +		ret = -EINVAL;

@@ -323,8 +323,11 @@ static void codec_h264_picture_done(struct amvdec_session *sess, u32 slot, u32 o
 		if (ret)
 			goto failed;
 	}
-	/* FRAMES_READY is a finished canvas; the vendor emits both display fields
-	 * from this single IRQ entry. Incomplete metadata has no valid combined frame.
+	/* The paired-field path consumes one completed canvas, as the vendor's
+	 * two display descriptors share one IRQ slot. An early single-field IRQ
+	 * cannot become a combined frame merely by publishing the complementary
+	 * header: publication precedes that input's DMA kick. A per-field canvas
+	 * completion/layout protocol has not been established for this firmware.
 	 */
 	if (entry->event.field == 1 || entry->event.field == 2) {
 		ret = -EINVAL;

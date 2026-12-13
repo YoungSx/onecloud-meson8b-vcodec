@@ -12,7 +12,7 @@ struct h264_order_event {
 	struct h264_poc_result poc;
 	u64 epoch, cookie;
 	u32 offset, au_offset, slice_offset, field;
-	u32 frame_num, pps, idr_id, second_au_offset;
+	u32 frame_num, pps, sps, poc_type, idr_id, second_au_offset;
 	bool reference;
 	u32 reorder, refs, width, height, reference_width, reference_height, crop_left, crop_top;
 	bool idr, mmco5, no_prior;
@@ -48,6 +48,7 @@ static inline int h264_annexb_picture(struct h264_annexb *s,
 		.slice_offset = s->nal_start,
 		.idr = picture->idr, .mmco5 = picture->mmco5, .no_prior = picture->no_prior,
 		.frame_num = picture->poc.frame_num, .pps = picture->pps,
+		.sps = picture->sps, .poc_type = picture->poc_type,
 		.idr_id = picture->idr_id, .reference = picture->poc.reference,
 	};
 	const struct h264_order_sps *sps = &s->parameters.sps[picture->sps];
@@ -74,6 +75,7 @@ static inline int h264_annexb_picture(struct h264_annexb *s,
 		   s->last.poc.field && picture->poc.field &&
 		   s->last.poc.field != picture->poc.field &&
 		   s->last.idr_id == picture->idr_id && s->last.pps == picture->pps &&
+		   s->last.sps == picture->sps && s->last.poc_type == picture->poc_type &&
 		   s->last.poc.frame_num == picture->poc.frame_num;
 	if ((picture->idr && !idr_pair) || picture->mmco5) {
 		if (event.epoch == (u64)-1)

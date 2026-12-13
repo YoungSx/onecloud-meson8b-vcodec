@@ -132,10 +132,6 @@ static inline int h264_input_prepare(struct h264_input_tx *tx, const struct h264
 			return ret;
 	}
 	if (end) {
-		for (i = 0; i < tx->trial.capacity; i++)
-			if (tx->scratch[i].active && !tx->scratch[i].discarded &&
-			    (tx->scratch[i].event.field == 1 || tx->scratch[i].event.field == 2))
-				return -EINVAL;
 		ret = h264_metadata_seal(&tx->trial);
 		if (ret)
 			return ret;

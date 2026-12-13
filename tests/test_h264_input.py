@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from h264_field_fixture import aud, field, reference_frame, units
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -65,7 +66,8 @@ class H264InputTests(unittest.TestCase):
         cls.fields = cls.root / 'fields.h264'
         cls.fields.write_bytes(field_metadata())
         cls.binaries = {}
-        for case in ('stream', 'source', 'discard', 'reorder', 'fields', 'transaction'):
+        for case in ('stream', 'source', 'discard', 'reorder', 'fields', 'transaction',
+                     'field-boundaries'):
             binary = cls.root / case
             subprocess.run(['cc', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
                             '-Wno-unused-function', '-Wno-unused-variable',
@@ -115,15 +117,59 @@ class H264InputTests(unittest.TestCase):
                         '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True, timeout=15)
 
-    def test_unpaired_field_eof_fails_without_successful_eos(self):
-        data = field_metadata()
-        starts = [i for i in range(len(data) - 4) if data[i:i + 4] == b'\0\0\0\1']
-        truncated = self.root / 'unpaired.h264'
-        truncated.write_bytes(data[:starts[3]])
-        result = subprocess.run([str(self.binaries['fields']), str(truncated), 'first'],
-                                capture_output=True, text=True, timeout=15)
-        self.assertLess(result.returncode, 0)
-        self.assertIn('Assertion', result.stderr)
+    def test_pcm_field_pairs_match_independent_software_reference(self):
+        for bottom_first in (False, True):
+            data = b''.join(units(bottom_first))
+            fixture = self.root / 'pcm-fields.h264'
+            fixture.write_bytes(data)
+            result = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(fixture),
+                                     '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p',
+                                     '-f', 'rawvideo', '-'], check=True,
+                                    capture_output=True, timeout=15)
+            self.assertEqual(result.stderr, b'')
+            self.assertEqual(result.stdout, reference_frame())
+            for chunk in (1, 7, len(data)):
+                for offset in ('first', 'second'):
+                    with self.subTest(bottom_first=bottom_first, chunk=chunk, offset=offset):
+                        self.run_case('field-boundaries', fixture, offset, chunk,
+                                      'bt' if bottom_first else 'tb')
+
+    def test_unpaired_and_truncated_fields_never_report_successful_eos(self):
+        for bottom_first in (False, True):
+            nals = units(bottom_first)
+            single = b''.join(nals[:3])
+            # Missing complementary field is a complete primary coded field;
+            # this decoder's current canvas contract rejects its display.
+            for mode, data in (('single', single), ('early', single),
+                               ('truncated', single + nals[3][:6])):
+                fixture = self.root / f'pcm-{mode}.h264'
+                fixture.write_bytes(data)
+                if mode == 'single':
+                    reference = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(fixture),
+                                                '-fps_mode', 'passthrough', '-pix_fmt',
+                                                'yuv420p', '-f', 'rawvideo', '-'],
+                                               check=True, capture_output=True, timeout=15)
+                    self.assertEqual(reference.stderr, b'')
+                    # The independent decoder does not invent the missing parity.
+                    self.assertEqual(reference.stdout, b'')
+                for chunk in (1, 7, len(data)):
+                    with self.subTest(bottom_first=bottom_first, mode=mode, chunk=chunk):
+                        self.run_case('field-boundaries', fixture, mode, chunk)
+
+    def test_wrong_field_identity_and_duplicate_irq_preserve_ownership(self):
+        nals = units()
+        for change in ({'frame_num': 1}, {'idr': True, 'idr_id': 1}):
+            fixture = self.root / 'pcm-wrong-identity.h264'
+            fixture.write_bytes(b''.join(nals[:3]) + field(1, **change))
+            for chunk in (1, 7, fixture.stat().st_size):
+                with self.subTest(change=change, chunk=chunk):
+                    self.run_case('field-boundaries', fixture, 'malformed', chunk)
+        fixture = self.root / 'pcm-repeated-field.h264'
+        fixture.write_bytes(b''.join(nals[:3]) + aud() + field(0))
+        self.run_case('field-boundaries', fixture, 'malformed', fixture.stat().st_size)
+        fixture = self.root / 'pcm-duplicate-irq.h264'
+        fixture.write_bytes(b''.join(nals))
+        self.run_case('field-boundaries', fixture, 'duplicate', fixture.stat().st_size)
 
     def test_restart_cleans_fifo_and_thread_after_reload_failure(self):
         source = (ROOT / 'vdec/vdec.c').read_text()
