@@ -4,18 +4,23 @@ import argparse
 from contextlib import suppress
 import ctypes
 import errno
+import fcntl
 from fractions import Fraction
 import json
 import math
 import os
 from pathlib import Path
 import runpy
+import shutil
 import signal
+import struct
 import subprocess
+import sys
 import tempfile
 import time
 
 CMA = runpy.run_path(str(Path(__file__).with_name('cma-budget.py')))
+DIRECT_INPUT_ID = 0x00982901
 
 
 def probe(ffprobe, path):
@@ -60,6 +65,27 @@ def video_device(name):
     return '/dev/' + nodes[0].parent.name
 
 
+def require_direct_input(device):
+    query = bytearray(68)
+    struct.pack_into('=I', query, 0, DIRECT_INPUT_ID)
+    with open(device, 'rb+', buffering=0) as encoder:
+        fcntl.ioctl(encoder.fileno(), 0xc0445624, query, True)
+    identifier, kind, name, minimum, maximum, step, default, flags, _, _ = \
+        struct.unpack('=II32siiiiIII', query)
+    if (identifier != DIRECT_INPUT_ID or kind != 2
+            or name.split(b'\0', 1)[0] != b'Meson8b direct input'
+            or (minimum, maximum, step) != (0, 1, 1) or default not in (0, 1)
+            or flags & 0x57):  # disabled, grabbed, inactive or not readable/writable
+        raise ValueError('encoder requires readable and writable Meson8b direct input control')
+
+
+def validate_stream_launcher(launcher):
+    result = subprocess.run([launcher, '--meson8b-direct-contract'], check=True,
+                            capture_output=True, text=True, timeout=5)
+    if result.stdout != 'meson8b-gst-stream 2\n' or result.stderr:
+        raise ValueError('streaming requires the meson8b-gst-stream direct-input contract')
+
+
 def scale_size(text):
     try:
         width, height = map(int, text.split('x'))
@@ -88,12 +114,23 @@ def scaling_colorimetry(video):
     return caps
 
 
+def gst_path(path):
+    return '"' + str(path).replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
 def gst_command(args, video, audio, rate, output_size=None):
     codec = 'h264' if video['codec_name'] == 'h264' else 'h265'
     color = scaling_colorimetry(video) if output_size else None
-    location = '"' + str(args.input).replace('\\', '\\\\').replace('"', '\\"') + '"'
+    location = gst_path(args.input)
+    gop = getattr(args, 'gop', None)
+    if gop is None:
+        gop = max(1, round(rate * 2))
+    if not 1 <= gop <= 65535 or not 1 <= args.bitrate <= 100000000:
+        raise ValueError('encoder requires bitrate 1..100000000 and GOP 1..65535')
     controls = ('extra-controls=controls,video_bitrate=' + str(args.bitrate) +
-                ',video_gop_size=' + str(max(1, round(rate * 2))))
+                ',video_gop_size=' + str(gop))
+    if getattr(args, 'stream_ts', False):
+        controls += ',meson8b_direct_input=1'
     command = [
         args.gst_launch, '-q', '-e', 'filesrc', 'location=' + location,
         '!', 'qtdemux', 'name=demux', 'demux.video_0', '!', 'queue',
@@ -108,6 +145,8 @@ def gst_command(args, video, audio, rate, output_size=None):
     command += [
         '!', 'v4l2' + codec + 'dec',
         'capture-io-mode=dmabuf', 'output-io-mode=mmap']
+    if getattr(args, 'stream_ts', False):
+        command += ['device=' + gst_path(args.decoder_device)]
     raw_caps = 'video/x-raw,format=NV12'
     if output_size:
         width, height = output_size
@@ -115,9 +154,11 @@ def gst_command(args, video, audio, rate, output_size=None):
         command += [f'extra-controls=controls,meson8b_capture_size={width << 16 | height}']
         # The decoder also forwards raw size constraints to its compressed sink.
         raw_caps += f',colorimetry={color}'
+    command += ['!', raw_caps, '!', 'v4l2h264enc']
+    if getattr(args, 'stream_ts', False):
+        command += ['name=meson8b-encoder', 'device=' + gst_path(args.encoder_device)]
     command += [
-        '!', raw_caps,
-        '!', 'v4l2h264enc', 'output-io-mode=dmabuf-import',
+        'output-io-mode=dmabuf-import',
         # GStreamer stops on the first rejected level; firmware emits only 4.0.
         controls, '!', 'video/x-h264,profile=baseline,level=(string)4',
         '!', 'h264parse', 'config-interval=-1', '!', 'mux.']
@@ -238,6 +279,20 @@ def validate_timestamps(source, output):
         raise ValueError('output video timestamps differ from input')
 
 
+def validate_stream_timestamps(data, video, rate, frames):
+    try:
+        tick = Fraction(video['time_base'])
+        timestamps = sorted(int(packet['pts']) * tick for packet in data['packets']
+                            if packet['stream_index'] == video['index'])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError) as error:
+        raise ValueError('streaming requires complete video timestamps') from error
+    if (tick <= 0 or len(timestamps) != frames
+            or any(right <= left for left, right in zip(timestamps, timestamps[1:]))
+            or any(abs((pts - timestamps[0]) - index / rate) > min(tick, Fraction(1, 90000))
+                   for index, pts in enumerate(timestamps))):
+        raise ValueError('streaming requires constant frame-rate video timestamps')
+
+
 def publish(staging, output):
     # Linux renameat2 closes the destination-exists race without overwriting.
     libc = ctypes.CDLL(None, use_errno=True)
@@ -257,18 +312,34 @@ def publish(staging, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', type=Path)
-    parser.add_argument('output', type=Path, help='new HLS output directory')
+    parser.add_argument('output', type=Path, nargs='?', help='new HLS output directory')
+    parser.add_argument('--stream-ts', action='store_true',
+                        help='produce MPEG-TS on stdout for an external FFmpeg consumer')
     parser.add_argument('--bitrate', type=int, default=4000000)
+    parser.add_argument('--gop', type=int, help='positive encoder GOP size, default two seconds')
     parser.add_argument('--size', type=scale_size, metavar='WIDTHxHEIGHT',
                         help='hardware downscale size, up to 4:1 per axis')
-    parser.add_argument('--gst-launch', default='gst-launch-1.0')
+    parser.add_argument('--gst-launch', help='launcher, default gst-launch-1.0 or streaming SDK client')
     parser.add_argument('--ffmpeg', default='ffmpeg')
     parser.add_argument('--ffprobe', default='ffprobe')
     args = parser.parse_args()
+    if args.stream_ts and args.output is not None:
+        parser.error('--stream-ts does not take an HLS output directory')
+    if not args.stream_ts and args.output is None:
+        parser.error('batch HLS transcoding requires an output directory')
+    args.gst_launch = args.gst_launch or ('meson8b-gst-stream' if args.stream_ts else 'gst-launch-1.0')
     args.input = args.input.resolve(strict=True)
-    args.output = args.output.absolute()
-    if not args.input.is_file() or args.output.exists() or args.bitrate <= 0:
-        raise ValueError('requires a regular input, a new output directory and a positive bitrate')
+    if (not args.input.is_file() or not 1 <= args.bitrate <= 100000000 or
+            (args.gop is not None and not 1 <= args.gop <= 65535)):
+        raise ValueError('requires a regular input, bitrate 1..100000000 and GOP 1..65535')
+    if args.stream_ts:
+        if shutil.which(args.gst_launch) is None:
+            raise ValueError('GStreamer launcher is unavailable')
+        validate_stream_launcher(args.gst_launch)
+    else:
+        args.output = args.output.absolute()
+        if args.output.exists():
+            raise ValueError('requires a new HLS output directory')
     for module, parameter in [('meson_vdec', 'capture_ge2d'),
                               ('meson_vdec', 'capture_contiguous')]:
         if Path('/sys/module', module, 'parameters', parameter).read_text().strip() != 'Y':
@@ -277,6 +348,8 @@ def main():
         raise ValueError('shared transcoding requires the fixed five-buffer CAPTURE pool')
     input_data = probe(args.ffprobe, args.input)
     video, audio, rate, frames, duration = source_info(input_data)
+    if args.stream_ts:
+        validate_stream_timestamps(input_data, video, rate, frames)
     if (video['codec_name'] == 'h264' and
             Path('/sys/module/meson_vdec/parameters/h264_extra_buffers').read_text().strip() != '2'):
         raise ValueError('shared budgeting requires the default two H.264 extra reference slots')
@@ -287,15 +360,29 @@ def main():
         if any(dst > src or dst * 4 < src for src, dst in zip(source_size, output_size)):
             raise ValueError('GE2D supports up to 4:1 downscaling per axis')
         expected_video = dict(video, width=output_size[0], height=output_size[1])
-    plan = CMA['input_budget'](args.ffmpeg, video['codec_name'], args.input, output_size)
+    if args.stream_ts:
+        args.encoder_device = video_device('meson-video-encoder')
+        require_direct_input(args.encoder_device)
+    budget_options = {'encoder_staging': False} if args.stream_ts else {}
+    plan = CMA['input_budget'](args.ffmpeg, video['codec_name'], args.input, output_size,
+                              **budget_options)
     if (source_size not in {tuple(item['source']) for item in plan['parameter_sets']} or
             plan['video_packets'] != frames):
         raise ValueError('budget scan differs from input metadata')
     if not plan['admissible']:
         raise ValueError('shared chain exceeds its CMA budget with the reserved margin')
-    video_device('meson-video-decoder')
-    video_device('meson-video-encoder')
+    if args.stream_ts:
+        args.decoder_device = video_device('meson-video-decoder')
     gst = gst_command(args, video, audio, rate, output_size)
+    if not args.stream_ts:
+        video_device('meson-video-decoder')
+        video_device('meson-video-encoder')
+    if args.stream_ts:
+        print('MESON8B_SHARED_READY frames=' + str(frames), file=sys.stderr, flush=True)
+        # exec retains Python's ignored SIGPIPE unless it is restored explicitly.
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        os.execvp(gst[0], gst)
+        return
     signal.signal(signal.SIGTERM, interrupted)
     with tempfile.TemporaryDirectory(prefix='.shared-transcode-',
                                      dir=args.output.parent) as temporary:
@@ -324,4 +411,5 @@ if __name__ == '__main__':
         raise SystemExit(130) from None
     except (OSError, KeyError, TypeError, ValueError, RuntimeError,
             subprocess.SubprocessError) as error:
-        raise SystemExit(str(error)) from None
+        detail = json.dumps(str(error)) if '--stream-ts' in sys.argv[1:] else str(error)
+        raise SystemExit(detail) from None

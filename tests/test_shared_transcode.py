@@ -4,6 +4,7 @@ import copy
 import ctypes
 from ctypes.util import find_library
 import fcntl
+import io
 import os
 from pathlib import Path
 import signal
@@ -23,6 +24,359 @@ spec.loader.exec_module(shared)
 
 
 class SharedTranscodeTests(unittest.TestCase):
+    def test_streaming_exec_preserves_binary_stdout_and_marks_admission_once(self):
+        bootstrap = dedent('''\
+            from pathlib import Path
+            from unittest.mock import patch
+            import importlib.util, json, os, struct, sys
+
+            script, source, launcher, record = sys.argv[1:]
+            spec = importlib.util.spec_from_file_location('shared', script)
+            shared = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(shared)
+            data = {'streams': [
+                {'index': 0, 'codec_type': 'video', 'codec_name': 'h264',
+                 'width': 1920, 'height': 1080, 'avg_frame_rate': '30/1',
+                 'time_base': '1/90000', 'nb_read_packets': '3'},
+                {'index': 1, 'codec_type': 'audio', 'codec_name': 'aac'}],
+                'format': {'format_name': 'mov,mp4', 'duration': '0.1'},
+                'packets': [{'stream_index': 0, 'pts': pts} for pts in (0, 6000, 3000)]}
+            def budget(ffmpeg, codec, path, size, *, encoder_staging):
+                assert codec == 'h264' and size == (1280, 720) and encoder_staging is False
+                return {'parameter_sets': [{'source': (1920, 1080)}],
+                        'video_packets': 3, 'admissible': True}
+            def query(fd, request, buffer, mutate):
+                assert request == 0xc0445624 and mutate and len(buffer) == 68
+                assert struct.unpack_from('=I', buffer)[0] == 0x00982901
+                buffer[:] = struct.pack('=II32siiiiIII', 0x00982901, 2,
+                                        b'Meson8b direct input', 0, 1, 1, 0, 0, 0, 0)
+            def parameter(path, *args, **kwargs):
+                return {'capture_buffers': '5', 'h264_extra_buffers': '2'}.get(path.name, 'Y')
+            Path(record + '.before').write_text(str(os.getpid()))
+            os.environ['SHARED_TEST_RECORD'] = record
+            sys.argv = [script, source, '--stream-ts', '--bitrate', '4500000',
+                        '--gop', '90', '--size', '1280x720', '--gst-launch', launcher]
+            with patch.object(shared, 'probe', return_value=data), \\
+                    patch.object(shared.Path, 'read_text', autospec=True, side_effect=parameter), \\
+                    patch.dict(shared.CMA, {'input_budget': budget}), \\
+                    patch.object(shared.fcntl, 'ioctl', side_effect=query), \\
+                    patch.object(shared, 'video_device', return_value=source):
+                shared.main()
+            raise AssertionError('exec returned')
+        ''')
+        launcher_code = dedent('''\
+            from pathlib import Path
+            import json, os, sys
+            if sys.argv[1:] == ['--meson8b-direct-contract']:
+                print('meson8b-gst-stream 2')
+                raise SystemExit(0)
+            Path(os.environ['SHARED_TEST_RECORD']).write_text(
+                json.dumps({'pid': os.getpid(), 'argv': sys.argv}))
+            sys.stderr.write('gst diagnostic\\n')
+            sys.stdout.buffer.write(bytes([0x47]) + bytes(187))
+        ''')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'input with spaces.mp4'
+            source.write_bytes(b'input')
+            launcher = root / 'gst-launch'
+            launcher.write_text('#!' + sys.executable + '\n' + launcher_code)
+            launcher.chmod(0o755)
+            record = root / 'exec.json'
+            result = subprocess.run(
+                [sys.executable, '-c', bootstrap, str(ROOT / 'scripts/shared-transcode.py'),
+                 str(source), str(launcher), str(record)],
+                check=True, capture_output=True, timeout=10)
+            self.assertEqual(result.stdout, bytes([0x47]) + bytes(187))
+            self.assertEqual(result.stderr.splitlines(),
+                             [b'MESON8B_SHARED_READY frames=3', b'gst diagnostic'])
+            observed = shared.json.loads(record.read_text())
+            self.assertEqual(observed['pid'], int(record.with_suffix('.json.before').read_text()))
+            self.assertEqual(observed['argv'][:3], [str(launcher), '-q', '-e'])
+            self.assertIn('extra-controls=controls,video_bitrate=4500000,video_gop_size=90,'
+                          'meson8b_direct_input=1',
+                          observed['argv'])
+            self.assertIn('extra-controls=controls,meson8b_capture_size=83886800', observed['argv'])
+            self.assertIn('demux.audio_0', observed['argv'])
+            self.assertIn('name=meson8b-encoder', observed['argv'])
+            self.assertEqual(observed['argv'][-3:], ['fdsink', 'fd=1', 'sync=false'])
+            self.assertEqual({path.name for path in root.iterdir()},
+                             {source.name, launcher.name, record.name, record.name + '.before'})
+            launcher.write_text('#!/bin/sh\n'
+                                'if [ "$1" = "--meson8b-direct-contract" ]; then\n'
+                                "  printf 'meson8b-gst-stream 2\\n'\n  exit 0\nfi\n"
+                                'kill -PIPE $$\nprintf ignored\n')
+            closed_pipe = subprocess.run(
+                [sys.executable, '-c', bootstrap, str(ROOT / 'scripts/shared-transcode.py'),
+                 str(source), str(launcher), str(record)],
+                capture_output=True, timeout=10)
+            self.assertEqual(closed_pipe.returncode, -signal.SIGPIPE)
+            self.assertEqual(closed_pipe.stdout, b'')
+            self.assertEqual(closed_pipe.stderr, b'MESON8B_SHARED_READY frames=3\n')
+            launcher.write_text('#!/bin/sh\nprintf "gst-launch-1.0\\n"\n')
+            unsupported = subprocess.run(
+                [sys.executable, '-c', bootstrap, str(ROOT / 'scripts/shared-transcode.py'),
+                 str(source), str(launcher), str(record)],
+                capture_output=True, timeout=10)
+            self.assertNotEqual(unsupported.returncode, 0)
+            self.assertEqual(unsupported.stdout, b'')
+            self.assertNotIn(b'MESON8B_SHARED_READY', unsupported.stderr)
+
+    def test_streaming_rejection_never_marks_ready_executes_or_stages_media(self):
+        original = {
+            'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'h264',
+                         'width': 1920, 'height': 1080, 'avg_frame_rate': '30/1',
+                         'time_base': '1/90000', 'nb_read_packets': '3'}],
+            'format': {'format_name': 'mov,mp4', 'duration': '0.1'},
+            'packets': [{'stream_index': 0, 'pts': pts} for pts in (0, 6000, 3000)]}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'input.mp4'
+            source.write_bytes(b'input')
+            for failure in ('missing_batch_output', 'stream_output', 'gop_zero', 'gop_negative', 'gop_high',
+                            'bitrate_zero', 'bitrate_high', 'launcher', 'launcher_contract', 'module', 'budget', 'source_budget',
+                            'packet_budget', 'vfr', 'missing_pts', 'duplicate_pts',
+                            'control_missing', 'control_disabled', 'control_read_only'):
+                data = copy.deepcopy(original)
+                plan = {'parameter_sets': [{'source': (1920, 1080)}],
+                        'video_packets': 3, 'admissible': failure != 'budget'}
+                argv = ['shared-transcode.py', str(source), '--stream-ts']
+                if failure == 'missing_batch_output':
+                    argv.pop()
+                elif failure == 'stream_output':
+                    argv.insert(2, str(root / 'hls'))
+                elif failure in ('gop_zero', 'gop_negative', 'gop_high'):
+                    argv += ['--gop', {'gop_zero': '0', 'gop_negative': '-1', 'gop_high': '65536'}[failure]]
+                elif failure in ('bitrate_zero', 'bitrate_high'):
+                    argv += ['--bitrate', '0' if failure == 'bitrate_zero' else '100000001']
+                elif failure == 'source_budget':
+                    plan['parameter_sets'][0]['source'] = (1280, 720)
+                elif failure == 'packet_budget':
+                    plan['video_packets'] = 2
+                elif failure == 'vfr':
+                    data['packets'][1]['pts'] = 9000
+                elif failure == 'missing_pts':
+                    data['packets'][1]['pts'] = 'N/A'
+                elif failure == 'duplicate_pts':
+                    data['packets'][1]['pts'] = 3000
+
+                def parameter(path, *args, **kwargs):
+                    return {'capture_buffers': '5', 'h264_extra_buffers': '2'}.get(
+                        path.name, 'N' if failure == 'module' else 'Y')
+
+                with self.subTest(failure=failure), \
+                        patch.object(sys, 'argv', argv), \
+                        patch.object(sys, 'stdout', new_callable=io.StringIO) as stdout, \
+                        patch.object(sys, 'stderr', new_callable=io.StringIO) as stderr, \
+                        patch.object(shared.shutil, 'which',
+                                     return_value=None if failure == 'launcher' else '/gst-launch'), \
+                        patch.object(shared, 'validate_stream_launcher',
+                                     side_effect=ValueError(failure)
+                                     if failure == 'launcher_contract' else None) as contract, \
+                        patch.object(shared.Path, 'read_text', autospec=True, side_effect=parameter), \
+                        patch.object(shared, 'probe', return_value=data), \
+                        patch.dict(shared.CMA, {'input_budget': lambda *a, **kw: plan}), \
+                        patch.object(shared, 'video_device') as device, \
+                        patch.object(shared, 'require_direct_input',
+                                     side_effect=ValueError(failure)
+                                     if failure.startswith('control_') else None), \
+                        patch.object(shared.os, 'execvp') as execute, \
+                        patch.object(shared, 'run_pipeline') as pipeline, \
+                        patch.object(shared.tempfile, 'TemporaryDirectory') as staging:
+                    with self.assertRaises((ValueError, SystemExit)):
+                        shared.main()
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertNotIn('MESON8B_SHARED_READY', stderr.getvalue())
+                    if failure in ('module', 'budget', 'source_budget', 'packet_budget',
+                                   'vfr', 'missing_pts', 'duplicate_pts', 'launcher_contract') or \
+                            failure.startswith('control_'):
+                        contract.assert_called_once_with('meson8b-gst-stream')
+                    if failure in ('budget', 'source_budget', 'packet_budget') or \
+                            failure.startswith('control_'):
+                        device.assert_called_once_with('meson-video-encoder')
+                    else:
+                        device.assert_not_called()
+                    execute.assert_not_called()
+                    pipeline.assert_not_called()
+                    staging.assert_not_called()
+            self.assertEqual(list(root.iterdir()), [source])
+
+    def test_stream_launcher_requires_the_exact_native_contract(self):
+        valid = subprocess.CompletedProcess([], 0, 'meson8b-gst-stream 2\n', '')
+        with patch.object(shared.subprocess, 'run', return_value=valid) as run:
+            shared.validate_stream_launcher('/sdk-launcher')
+        run.assert_called_once_with(['/sdk-launcher', '--meson8b-direct-contract'],
+                                    check=True, capture_output=True, text=True, timeout=5)
+        for stdout, stderr in [('gst-launch-1.0\n', ''), ('meson8b-gst-stream 1\n', ''),
+                               ('meson8b-gst-stream 3\n', ''),
+                               ('meson8b-gst-stream 2\nextra\n', ''),
+                               ('meson8b-gst-stream 2\n', 'unexpected diagnostic\n')]:
+            with self.subTest(stdout=stdout, stderr=stderr), \
+                    patch.object(shared.subprocess, 'run',
+                                 return_value=subprocess.CompletedProcess([], 0, stdout, stderr)), \
+                    self.assertRaisesRegex(ValueError, 'direct-input contract'):
+                shared.validate_stream_launcher('/sdk-launcher')
+        with patch.object(shared.subprocess, 'run', side_effect=subprocess.CalledProcessError(2, [])), \
+                self.assertRaises(subprocess.CalledProcessError):
+            shared.validate_stream_launcher('/sdk-launcher')
+
+    def test_explicit_gop_overrides_the_existing_two_second_default(self):
+        args = SimpleNamespace(gst_launch='gst-launch-1.0', input=Path('/input.mp4'),
+                               bitrate=4000000, gop=None)
+        video = {'codec_name': 'h264'}
+        for gop, expected in ((None, 60), (1, 1), (90, 90)):
+            args.gop = gop
+            with self.subTest(gop=gop):
+                command = shared.gst_command(args, video, [], shared.Fraction(30000, 1001))
+                self.assertIn('extra-controls=controls,video_bitrate=4000000,video_gop_size=' +
+                              str(expected), command)
+        args.stream_ts = True
+        args.decoder_device, args.encoder_device = '/dev/video-decoder', '/dev/video-encoder'
+        self.assertIn('extra-controls=controls,video_bitrate=4000000,video_gop_size=90,'
+                      'meson8b_direct_input=1', shared.gst_command(args, video, [], rate=30))
+        self.assertIn('name=meson8b-encoder', shared.gst_command(args, video, [], rate=30))
+        self.assertIn('device="/dev/video-decoder"', shared.gst_command(args, video, [], rate=30))
+        self.assertIn('device="/dev/video-encoder"', shared.gst_command(args, video, [], rate=30))
+        args.stream_ts = False
+        self.assertNotIn('name=meson8b-encoder', shared.gst_command(args, video, [], rate=30))
+
+    def test_direct_input_query_matches_the_native_uapi_and_closes_its_fd(self):
+        code = r'''
+#include <assert.h>
+#include <stdio.h>
+#include <time.h>
+#include <linux/videodev2.h>
+int main(void) {
+    struct v4l2_queryctrl control = {
+        .id = V4L2_CID_USER_BASE + 0x2001, .type = V4L2_CTRL_TYPE_BOOLEAN,
+        .name = "Meson8b direct input", .minimum = 0, .maximum = 1,
+        .step = 1, .default_value = 0,
+    };
+    assert(sizeof(control) == 68 && VIDIOC_QUERYCTRL == 0xc0445624u);
+    assert((V4L2_CTRL_FLAG_DISABLED | V4L2_CTRL_FLAG_GRABBED |
+            V4L2_CTRL_FLAG_READ_ONLY | V4L2_CTRL_FLAG_INACTIVE |
+            V4L2_CTRL_FLAG_WRITE_ONLY) == 0x57);
+    assert(fwrite(&control, sizeof(control), 1, stdout) == 1);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / 'queryctrl'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', str(binary)],
+                           input=code, text=True, check=True, capture_output=True, timeout=15)
+            packet = subprocess.run([str(binary)], check=True, capture_output=True, timeout=5).stdout
+            self.assertEqual(len(packet), 68)
+            device = root / 'video'
+            device.write_bytes(b'unchanged')
+            descriptors = []
+
+            def query(fd, request, buffer, mutate):
+                descriptors.append(fd)
+                self.assertEqual(request, 0xc0445624)
+                self.assertTrue(mutate)
+                self.assertEqual(bytes(buffer), shared.struct.pack('=I', 0x00982901) + bytes(64))
+                buffer[:] = packet
+
+            with patch.object(shared.fcntl, 'ioctl', side_effect=query):
+                shared.require_direct_input(device)
+            with self.assertRaises(OSError):
+                os.fstat(descriptors[0])
+            self.assertEqual(device.read_bytes(), b'unchanged')
+
+    def test_direct_input_query_rejects_unknown_disabled_and_nonboolean_controls(self):
+        class QueryControl(ctypes.Structure):
+            _fields_ = [('id', ctypes.c_uint32), ('type', ctypes.c_uint32),
+                        ('name', ctypes.c_char * 32), ('minimum', ctypes.c_int32),
+                        ('maximum', ctypes.c_int32), ('step', ctypes.c_int32),
+                        ('default', ctypes.c_int32), ('flags', ctypes.c_uint32),
+                        ('reserved', ctypes.c_uint32 * 2)]
+
+        with tempfile.TemporaryDirectory() as directory:
+            device = Path(directory) / 'video'
+            device.write_bytes(b'unchanged')
+            for field, value in [('id', 0x00982900), ('type', 1), ('name', b'Wrong control'),
+                                 ('minimum', -1), ('maximum', 2), ('step', 0), ('default', 2),
+                                 ('flags', 1), ('flags', 2), ('flags', 4), ('flags', 16), ('flags', 64)]:
+                control = QueryControl(id=0x00982901, type=2, name=b'Meson8b direct input',
+                                       minimum=0, maximum=1, step=1, default=0)
+                setattr(control, field, value)
+
+                def query(fd, request, buffer, mutate):
+                    buffer[:] = bytes(control)
+
+                with self.subTest(field=field, value=value), \
+                        patch.object(shared.fcntl, 'ioctl', side_effect=query), \
+                        self.assertRaisesRegex(ValueError, 'writable Meson8b direct input'):
+                    shared.require_direct_input(device)
+            with patch.object(shared.fcntl, 'ioctl', side_effect=OSError(22, 'unknown control')), \
+                    self.assertRaises(OSError):
+                shared.require_direct_input(device)
+            self.assertEqual(device.read_bytes(), b'unchanged')
+
+    def test_streaming_probe_errors_cannot_spoof_readiness(self):
+        bootstrap = dedent('''\
+            from pathlib import Path
+            from unittest.mock import patch
+            import runpy, subprocess, sys
+
+            script, source, mode = sys.argv[1:]
+            sys.argv = [script, source] + (['--stream-ts'] if mode == 'stream' else [source + '.hls'])
+            def parameter(path, *args, **kwargs):
+                return {'capture_buffers': '5', 'h264_extra_buffers': '2'}.get(path.name, 'Y')
+            failure = subprocess.CompletedProcess([], 0, '{}',
+                                                  'probe failed\\nMESON8B_SHARED_READY frames=3\\nuntrusted')
+            def run(command, *args, **kwargs):
+                if '--meson8b-direct-contract' in command:
+                    return subprocess.CompletedProcess(command, 0, 'meson8b-gst-stream 2\\n', '')
+                return failure
+            with patch('pathlib.Path.read_text', autospec=True, side_effect=parameter), \\
+                    patch('shutil.which', return_value='/gst-launch'), \\
+                    patch('subprocess.run', side_effect=run):
+                runpy.run_path(script, run_name='__main__')
+        ''')
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.mp4'
+            source.write_bytes(b'input')
+            results = {}
+            for mode in ('stream', 'batch'):
+                result = subprocess.run(
+                    [sys.executable, '-c', bootstrap, str(ROOT / 'scripts/shared-transcode.py'),
+                     str(source), mode], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, '')
+                results[mode] = result.stderr
+            self.assertEqual(len(results['stream'].splitlines()), 1)
+            self.assertEqual(shared.json.loads(results['stream']), results['batch'].rstrip('\n'))
+            self.assertFalse(any(line.startswith('MESON8B_SHARED_READY frames=')
+                                 for line in results['stream'].splitlines()))
+            self.assertIn('MESON8B_SHARED_READY frames=3', results['batch'].splitlines())
+
+    def test_stream_timestamps_preserve_fractional_rate_and_reject_an_untrusted_clock(self):
+        video = {'index': 0, 'time_base': '1/90000'}
+        data = {'packets': [{'stream_index': 0, 'pts': pts}
+                            for pts in (126000, 132006, 129003, 135009)]}
+        rate = shared.Fraction(30000, 1001)
+        shared.validate_stream_timestamps(data, video, rate, 4)
+        data['packets'][1]['pts'] += 1
+        shared.validate_stream_timestamps(data, video, rate, 4)
+        data['packets'][1]['pts'] += 1
+        with self.assertRaisesRegex(ValueError, 'constant frame-rate'):
+            shared.validate_stream_timestamps(data, video, rate, 4)
+        for clock in ('0/1', '-1/90000', 'N/A'):
+            with self.subTest(clock=clock), self.assertRaisesRegex(ValueError, 'timestamps'):
+                shared.validate_stream_timestamps(data, dict(video, time_base=clock), rate, 4)
+        with self.assertRaisesRegex(ValueError, 'complete video timestamps'):
+            shared.validate_stream_timestamps(data, {'index': 0}, rate, 4)
+
+    def test_coarse_clock_cannot_hide_variable_frame_rate(self):
+        video = {'index': 0, 'time_base': '1/30'}
+        data = {'packets': [{'stream_index': 0, 'pts': pts} for pts in (0, 1, 3)]}
+        for rate in (shared.Fraction(30), shared.Fraction(45, 2)):
+            with self.subTest(rate=rate), self.assertRaisesRegex(ValueError, 'constant frame-rate'):
+                shared.validate_stream_timestamps(data, video, rate, 3)
+        data['packets'][-1]['pts'] = 2
+        shared.validate_stream_timestamps(data, video, shared.Fraction(30), 3)
+
     def test_video_timeline_preserves_reordering_offsets_and_ts_rounding(self):
         def timeline(tick, pts):
             return {'streams': [{'index': 0, 'codec_type': 'video', 'time_base': tick}],
