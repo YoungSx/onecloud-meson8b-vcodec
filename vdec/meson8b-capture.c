@@ -107,9 +107,9 @@ static void amvdec_swap64_neon(void *dst, const void *src, unsigned long size)
 }
 
 /*
- * Copy the display window out of a larger HEVC reference picture. Rows
- * whose window starts on a 64-bit word take the word copy; other left
- * offsets go byte by byte. Bytes outside the window are zeroed.
+ * Copy the display window out of a larger HEVC reference picture. Partial
+ * source words go byte by byte; complete words take the word copy.
+ * Bytes outside the window are zeroed.
  */
 static int amvdec_copy_window(struct amvdec_session *sess,
 			      const struct amvdec_geometry *geo,

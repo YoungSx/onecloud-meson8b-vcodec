@@ -14910,10 +14910,12 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-annexb.h
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,251 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON8B_H264_ANNEXB_H
 +#define MESON8B_H264_ANNEXB_H
++
++#include <linux/string.h>
 +
 +#include "h264-order.h"
 +
@@ -15092,7 +15094,17 @@
 +	if (s->ended)
 +		return !size && end ? 0 : -EINVAL;
 +	for (i = 0; i < size; i++) {
-+		u8 byte = data[i];
++		const u8 *zero;
++		u8 byte;
++
++		/* Parsed slice payload only needs the next start-code candidate. */
++		if (size - i >= 32 && s->done && !s->zeros) {
++			zero = memchr(data + i, 0, size - i);
++			if (!zero)
++				break;
++			i = zero - data;
++		}
++		byte = data[i];
 +
 +		if (!byte) {
 +			s->zero_offset[0] = s->zero_offset[1];
@@ -17921,9 +17933,9 @@
 +}
 +
 +/*
-+ * Copy the display window out of a larger HEVC reference picture. Rows
-+ * whose window starts on a 64-bit word take the word copy; other left
-+ * offsets go byte by byte. Bytes outside the window are zeroed.
++ * Copy the display window out of a larger HEVC reference picture. Partial
++ * source words go byte by byte; complete words take the word copy.
++ * Bytes outside the window are zeroed.
 + */
 +static int amvdec_copy_window(struct amvdec_session *sess,
 +			      const struct amvdec_geometry *geo,
@@ -18901,7 +18913,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-window.h
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,49 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON8B_WINDOW_H
 +#define MESON8B_WINDOW_H
@@ -18909,8 +18921,8 @@
 +/*
 + * Copy one plane of the display window out of a reference picture whose
 + * rows are @src_stride bytes and whose 64-bit words are byte-reversed.
-+ * Rows whose window starts on a word boundary take @word_copy, which reverses
-+ * the bytes of each word; other left offsets are copied byte by byte.
++ * @word_copy reverses complete aligned source words. Unaligned windows copy
++ * their partial first and last words byte by byte.
 + * Bytes outside the window are zeroed. @left is in bytes on both planes:
 + * the reference chroma plane is interleaved, so it shares the luma stride.
 + */
@@ -18927,7 +18939,17 @@
 +
 +	for (row = 0; row < rows; row++) {
 +		if (left & 7) {
-+			for (col = 0; col < width; col++)
++			u32 head = 8 - (left & 7);
++			u32 middle;
++
++			if (head > width)
++				head = width;
++			for (col = 0; col < head; col++)
++				dst[col] = src[(left + col) ^ 7];
++			middle = (width - head) & ~7u;
++			if (middle)
++				word_copy(dst + head, src + left + head, middle);
++			for (col = head + middle; col < width; col++)
 +				dst[col] = src[(left + col) ^ 7];
 +		} else {
 +			word_copy(dst, src + left, (width + 7) & ~7u);
@@ -27831,7 +27853,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,3102 @@
+@@ -0,0 +1,3103 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -29608,9 +29630,10 @@
 +				dst = vb2_plane_vaddr(b, i);
 +				if (!dst)
 +					return -EFAULT;
-+				for (row = 0; row < visible_rows; row++)
-+					memset(dst + row * stride + row_bytes, 0,
-+					       stride - row_bytes);
++				if (stride != row_bytes)
++					for (row = 0; row < visible_rows; row++)
++						memset(dst + row * stride + row_bytes, 0,
++						       stride - row_bytes);
 +				memset(dst + visible_rows * stride, 0,
 +				       (plane_rows - visible_rows) * stride);
 +			}

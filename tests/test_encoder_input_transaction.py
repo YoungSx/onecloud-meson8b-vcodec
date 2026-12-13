@@ -127,6 +127,12 @@ static void venc_jpeg_init(struct venc_ctx *c){(void)c;assert(!active);}
 static void venc_write(struct venc_core *c,u32 reg,u32 v){(void)c;(void)reg;(void)v;assert(!active);}
 static void reinit_completion(int *c){(void)c;}
 static void venc_amrisc_start(struct venc_core *c){(void)c;assert(!active);kicks++;}
+static unsigned empty_clears;
+static void *counted_memset(void *destination,int value,size_t size){
+ if(!size)empty_clears++;
+ return memset(destination,value,size);
+}
+#define memset counted_memset
 ''' + canvas + layout + stage + encode + r'''
 static int venc_account_picture(struct venc_ctx *c,bool idr,u32 bytes,int ret){
  (void)idr;accounts++;accounted_quant=c->quant;
@@ -296,6 +302,19 @@ int main(void){
    for(unsigned x=0;x<64;x++)
     assert(b.data[plane][row*64+x]==(row<(plane?9u:18u)&&x<62?0x65:0));
   for(unsigned i=0;i<4096;i++)assert(stage_buffer[i]==0xa5);
+ }
+ /* Full-width CMA input has no right padding to clear on any visible row. */
+ {
+  struct venc_core core={0};venc_input_contiguous=true;
+  struct venc_ctx c={.core=&core,.src=&formats[0],.src_fourcc=V4L2_PIX_FMT_NV12M,
+   .width=1920,.height=1080,.coded_width=1920};
+  struct vb2_buffer b={.num_planes=2,.memory=V4L2_MEMORY_MMAP,
+   .data={input,input+1920*1088},.size={1920*1088,1920*544},.payload={1920*1080,1920*540}};
+  reset();direct=true;empty_clears=0;memset(input,0x65,4*1024*1024);
+  assert(!venc_stage_input(&c,&b)&&!empty_clears&&core.direct_frames==1&&syncs==2);
+  for(unsigned plane=0;plane<2;plane++)for(unsigned row=0;row<(plane?544u:1088u);row++)
+   for(unsigned x=0;x<1920;x++)
+    assert(b.data[plane][row*1920+x]==(row<(plane?540u:1080u)?0x65:0));
  }
  venc_input_contiguous=false;
  memset(input,0x65,4*1024*1024);

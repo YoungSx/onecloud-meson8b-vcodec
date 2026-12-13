@@ -1774,9 +1774,10 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 				dst = vb2_plane_vaddr(b, i);
 				if (!dst)
 					return -EFAULT;
-				for (row = 0; row < visible_rows; row++)
-					memset(dst + row * stride + row_bytes, 0,
-					       stride - row_bytes);
+				if (stride != row_bytes)
+					for (row = 0; row < visible_rows; row++)
+						memset(dst + row * stride + row_bytes, 0,
+						       stride - row_bytes);
 				memset(dst + visible_rows * stride, 0,
 				       (plane_rows - visible_rows) * stride);
 			}

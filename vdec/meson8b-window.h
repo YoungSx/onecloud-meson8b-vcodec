@@ -5,8 +5,8 @@
 /*
  * Copy one plane of the display window out of a reference picture whose
  * rows are @src_stride bytes and whose 64-bit words are byte-reversed.
- * Rows whose window starts on a word boundary take @word_copy, which reverses
- * the bytes of each word; other left offsets are copied byte by byte.
+ * @word_copy reverses complete aligned source words. Unaligned windows copy
+ * their partial first and last words byte by byte.
  * Bytes outside the window are zeroed. @left is in bytes on both planes:
  * the reference chroma plane is interleaved, so it shares the luma stride.
  */
@@ -23,7 +23,17 @@ static inline int meson8b_copy_window_plane(
 
 	for (row = 0; row < rows; row++) {
 		if (left & 7) {
-			for (col = 0; col < width; col++)
+			u32 head = 8 - (left & 7);
+			u32 middle;
+
+			if (head > width)
+				head = width;
+			for (col = 0; col < head; col++)
+				dst[col] = src[(left + col) ^ 7];
+			middle = (width - head) & ~7u;
+			if (middle)
+				word_copy(dst + head, src + left + head, middle);
+			for (col = head + middle; col < width; col++)
 				dst[col] = src[(left + col) ^ 7];
 		} else {
 			word_copy(dst, src + left, (width + 7) & ~7u);

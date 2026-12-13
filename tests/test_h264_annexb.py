@@ -106,6 +106,22 @@ int consume(struct h264_annexb *s, const u8 *data, u32 size, u32 offset,
             binary = compile_c(Path(directory), 'failures', code)
             subprocess.run([str(binary)], check=True, timeout=15)
 
+    def test_completed_payload_scan_preserves_state_and_start_code_ownership(self):
+        header = (ROOT / 'vdec/h264-annexb.h').read_text()
+        reference = header[header.index('static inline int h264_annexb_feed('):
+                           header.rindex('#endif')]
+        reference = reference.replace('h264_annexb_feed(', 'reference_feed(', 1)
+        fast_path = 'if (size - i >= 32 && s->done && !s->zeros)'
+        self.assertEqual(reference.count(fast_path), 1)
+        reference = reference.replace(fast_path, 'if (0)')
+        arrays = SYNTAX[SYNTAX.index('static const u8 sps[]'):
+                        SYNTAX.index('static void identity_test')]
+        code = (STREAM[:STREAM.index('#include "h264-annexb.h"')] + SCAN_SPY +
+                reference + arrays + SCAN_CHECK)
+        with tempfile.TemporaryDirectory() as directory:
+            binary = compile_c(Path(directory), 'scan', code)
+            subprocess.run([str(binary)], check=True, timeout=15)
+
 
 STREAM = r'''
 #include <assert.h>
@@ -144,6 +160,77 @@ int main(int argc,char **argv)
  assert(!h264_annexb_feed(s,NULL,0,0,0,true,emit,NULL));
  assert(h264_annexb_feed(s,data,1,0,0,false,emit,NULL)==-EINVAL);
  free(s);free(data);return 0;
+}
+'''
+
+SCAN_SPY = r'''
+static unsigned scans;
+static const u8 *read_start, *read_end;
+static void *tracked_memchr(const void *data, int value, size_t size)
+{
+ const u8 *p=data;
+ assert(value==0 && p>=read_start && p<=read_end && size<=(size_t)(read_end-p));
+ assert(size>=32);scans++;
+ return memchr(data,value,size);
+}
+#define memchr tracked_memchr
+#include "h264-annexb.h"
+#undef memchr
+'''
+
+SCAN_CHECK = r'''
+struct output {struct h264_order_event events[8];unsigned count,fail_at;};
+static struct h264_annexb *fast,*reference;
+static struct output observed,expected;
+static int collect(void *opaque,const struct h264_order_event *event)
+{
+ struct output *out=opaque;
+ if(out->count==out->fail_at)return -ENOMEM;
+ assert(out->count<8);out->events[out->count]=*event;
+ __builtin_clear_padding(&out->events[out->count++]);return 0;
+}
+static void compare(const u8 *data,u32 size,u32 offset,u64 cookie,bool end)
+{
+ read_start=data;read_end=data+size;
+ int a=h264_annexb_feed(fast,data,size,offset,cookie,end,collect,&observed);
+ int b=reference_feed(reference,data,size,offset,cookie,end,collect,&expected);
+ __builtin_clear_padding(fast);__builtin_clear_padding(reference);
+ assert(a==b && !memcmp(fast,reference,sizeof(*fast)));
+ assert(!memcmp(&observed,&expected,sizeof(observed)));
+}
+static void nal(const u8 *data,u32 size,u32 offset)
+{
+ const u8 prefix[]={0,0,0,1};
+ compare(prefix,sizeof(prefix),offset,0,false);
+ compare(data,size,offset+4,0,false);
+}
+int main(void)
+{
+ u8 payload[65536],short_payload[31],mixed[128];
+ fast=calloc(1,sizeof(*fast));reference=calloc(1,sizeof(*reference));assert(fast&&reference);
+ for(unsigned rejected=0;rejected<2;rejected++){
+  memset(fast,0,sizeof(*fast));memset(reference,0,sizeof(*reference));
+  observed=(struct output){.fail_at=UINT_MAX};expected=observed;
+  nal(sps,sizeof(sps),0);nal(pps,sizeof(pps),100);nal(bottom,sizeof(bottom),200);
+  assert(fast->done && observed.count==1 && !fast->zeros);
+  memset(payload,0x55,sizeof(payload));scans=0;
+  compare(payload,sizeof(payload),0xfffff000u,73,false);assert(scans==1);
+  memset(short_payload,0x55,sizeof(short_payload));scans=0;
+  compare(short_payload,sizeof(short_payload),0x300u,72,false);assert(!scans);
+  memset(mixed,0x55,sizeof(mixed));mixed[40]=0;mixed[41]=0;mixed[42]=3;
+  mixed[80]=0;mixed[81]=4;scans=0;
+  compare(mixed,sizeof(mixed),0xfffffff0u,71,false);assert(scans && !fast->zeros);
+  /* The three-zero prefix starts in the earlier submission across u32 wrap. */
+  const u8 zeros[]={0,0},prefix_end[]={0,1};
+  compare(zeros,sizeof(zeros),0xfffffffeu,70,false);
+  compare(prefix_end,sizeof(prefix_end),0x500u,69,false);
+  assert(fast->nal_start==0xfffffffeu && fast->nal_cookie==70);
+  if(rejected)observed.fail_at=expected.fail_at=observed.count;
+  compare(frame,sizeof(frame),0x700u,68,true);
+  assert(observed.count==(rejected?1u:2u));
+  assert(fast->error==(rejected?-ENOMEM:0));
+ }
+ free(fast);free(reference);return 0;
 }
 '''
 

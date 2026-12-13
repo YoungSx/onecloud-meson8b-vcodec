@@ -14,10 +14,12 @@ typedef uint32_t u32;
 #define SIZE 2048
 
 static u8 logical[SRC_STRIDE * ROWS], stored[SRC_STRIDE * ROWS];
+static unsigned long word_bytes;
 
 /* The driver wraps the int-returning helper the same way. */
 static void word_copy(void *dst, const void *src, unsigned long size)
 {
+	word_bytes += size;
 	assert(!meson8b_copy_swap64(dst, src, size));
 }
 
@@ -33,10 +35,11 @@ static void fill(void)
 
 static void check(u32 left, u32 width, u32 rows, u32 size)
 {
-	u8 dst[SIZE];
+	u8 guarded[SIZE + 32], *dst = guarded + 16;
 	u32 row, col;
 
-	memset(dst, 0xa5, sizeof(dst));
+	memset(guarded, 0xa5, sizeof(guarded));
+	word_bytes = 0;
 	assert(!meson8b_copy_window_plane(dst, stored, SRC_STRIDE, DST_STRIDE,
 					  left, width, rows, size,
 					  word_copy));
@@ -49,6 +52,10 @@ static void check(u32 left, u32 width, u32 rows, u32 size)
 	}
 	for (col = rows * DST_STRIDE; col < size; col++)
 		assert(dst[col] == 0);
+	for (col = 0; col < 16; col++)
+		assert(guarded[col] == 0xa5);
+	for (col = size + 16; col < sizeof(guarded); col++)
+		assert(guarded[col] == 0xa5);
 }
 
 int main(void)
@@ -59,10 +66,15 @@ int main(void)
 	check(0, DST_STRIDE, ROWS, SIZE);
 	check(64, 96, ROWS, SIZE);
 	check(0, 120, ROWS, SIZE);
-	/* Unaligned left offsets take the byte loop. */
+	/* Partial source words stay scalar while complete words use the callback. */
 	check(6, 96, ROWS, SIZE);
+	assert(word_bytes == 88 * ROWS);
 	check(30, 90, ROWS, SIZE);
 	check(1, 1, ROWS, SIZE);
+	/* Complete source words use the same callback for every crop alignment. */
+	for (u32 left = 0; left < 64; left++)
+		for (u32 width = 0; width <= DST_STRIDE; width++)
+			check(left, width, ROWS, SIZE);
 
 	/* Reject windows that would read or write past the plane. */
 	memset(dst, 0xa5, sizeof(dst));

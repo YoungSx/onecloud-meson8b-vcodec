@@ -2,6 +2,8 @@
 #ifndef MESON8B_H264_ANNEXB_H
 #define MESON8B_H264_ANNEXB_H
 
+#include <linux/string.h>
+
 #include "h264-order.h"
 
 #define H264_ORDER_PREFIX_MAX 8192
@@ -179,7 +181,17 @@ static inline int h264_annexb_feed(struct h264_annexb *s, const u8 *data, u32 si
 	if (s->ended)
 		return !size && end ? 0 : -EINVAL;
 	for (i = 0; i < size; i++) {
-		u8 byte = data[i];
+		const u8 *zero;
+		u8 byte;
+
+		/* Parsed slice payload only needs the next start-code candidate. */
+		if (size - i >= 32 && s->done && !s->zeros) {
+			zero = memchr(data + i, 0, size - i);
+			if (!zero)
+				break;
+			i = zero - data;
+		}
+		byte = data[i];
 
 		if (!byte) {
 			s->zero_offset[0] = s->zero_offset[1];
