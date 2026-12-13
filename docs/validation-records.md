@@ -7172,3 +7172,27 @@ Simple/Main B/BI。新增早期 `Video_Smoothing` 的 480 幅 I/P 前缀独立�
 新增回归自包含于源码，主机与 ARM 验证使用 `make test` 和
 `scripts/build-kernel.sh`。研究原件仅在工作区外本地校验归档，无永久公开
 附件。当前正式安装仍以 v0.6.42 记录为准；未试启动新内核、发布或部署本批。
+
+## 12-13 SDHC pending 中断与 FFmpeg 逐包标志
+
+在 `1fea3e1` 基线上进一步审查发现，SDHC `start_cmd()` 原先先启用 ICTL，
+再清 ISTA。若已有匹配的 pending 状态，IRQ/thread 可在 SEND 之前完成刚发布
+的请求、解除 DMA 映射；被抢占的 starter 返回后仍发送该请求。新源码先清
+pending 再启用中断，不增加猜测性的超时、复位或 DMA 模式。
+实际原始/仅 completion/最终 ordering 三版函数在 native ASan/UBSan 与
+ARM32 QEMU 中对照：旧 DATA_XFER_OK、RESP_TIMEOUT 两场景均否决前两版，
+最终版正常请求的 SEND 先于唯一 unmap/done，idle duplicate 不二次释放。
+既有 22 个完成语义及独立源码包回归继续通过；完整目标内核与模块构建通过。
+这只证明该软件竞争窗口被修正，不证明失 IRQ、长期 busy、物理 DMA 停止，
+或历史 CMD18、缓存差异与服务退出的唯一原因。新内核仍未启动。
+
+#29 固定上游 FFmpeg `409cb783` 的真实转换/enqueue 对象进一步复现了
+KEYFRAME 残留：同一 OUTPUT 缓冲的 key 包后，non-key 包仍携带旧 KEYFRAME。
+独立提案每次成功拷贝后从当前 AVPacket 重设 flags；新旧 UAPI 头、单/多平面、
+失败拷贝不变、QBUF 重试以及容量补丁叠加通过。7.0.2 的正式 fixture 保持
+原版，新回归在临时目录前向应用可选补丁，检查逐包 flags、字节和 PTS；
+ARM32 QEMU 同样通过。该补丁仅供显式 `--bugfixes`，默认工具和生产 FFmpeg
+仍未修改；真实 wrapper 的内容/完整帧数/LAST/EOS/取消恢复与上游接受仍缺。
+
+前一提交 `1fea3e1` 的 CI 已全部通过，包含主机、ARM 构建和交付包。上述
+本批原件仅在工作区外校验归档；未操作 WanOS、未改 `/boot`、未发版部署。

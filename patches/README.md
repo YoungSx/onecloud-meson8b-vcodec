@@ -6,7 +6,8 @@ runtime/decoder/encoder modules under drivers/media/platform/meson/meson8b-vcode
 The deployment still uses a removable runtime overlay.
 
 [ffmpeg-7.0.2-v4l2-drain.patch](ffmpeg-7.0.2-v4l2-drain.patch),
-[input/error fixes](ffmpeg-7.0.2-v4l2-bugs.patch) and
+[input/error fixes](ffmpeg-7.0.2-v4l2-bugs.patch),
+[packet flag reuse fix](ffmpeg-7.0.2-v4l2-packet-flags.patch), and
 [CROPCAP/SAR direction fix](ffmpeg-7.0.2-v4l2-sar.patch) are optional, applied only
 with `scripts/build-ffmpeg-test.sh --bugfixes`. Default builds and the production
 image use official unmodified FFmpeg.

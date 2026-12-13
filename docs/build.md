@@ -38,9 +38,10 @@ Linux 官方 5.15.79 tarball SHA-256 为
 
 随后应用 [SDHC 完成修复](../baseline/0002-onecloud-sdhc-completion.patch)，
 使命令、数据或就绪轮询失败时上报零传输字节，并在完成路径释放 DMA 映射；
-单次 DMA 映射失败不影响后续请求。原基线补丁保持不变。
+单次 DMA 映射失败不影响后续请求；新请求先清除旧 pending 状态再启用中断，
+避免尚未 SEND 就被旧事件完成并释放 DMA。原 Armbian 基线补丁保持不变。
 `make test` 使用固定 Linux 源码中的实际 SDHC 与 MMC block 函数验证
-22 个完成场景，无需下载内核或读取本机报告；有 ARM 交叉工具链和
+22 个完成场景及两种 pending 中断竞争，无需下载内核或读取本机报告；有 ARM 交叉工具链和
 `qemu-arm` 时同时运行 ARM32 检查。这不证明硬件读取内容或缓存一致性。
 SDHC 在原配置中为内建驱动，使用该修复需要重新构建并启动内核；
 运行包的模块安装不能应用它。当前尚未完成新启动内核的硬件验收。
@@ -74,7 +75,8 @@ FFmpeg。v4l2-ctl 为静态 ioctl 工具。所有构建日志与产物位于忽�
 `build/`，CI 将上传交付归档。
 
 只有复现明确 bug 时才使用 `bash scripts/build-ffmpeg-test.sh --bugfixes`：
-它只应用 drain、缓冲/错误、空 LAST 和 CROPCAP/SAR 方向修复，没有私有选项或峰值映射。产物记录
+它只应用 drain、缓冲/错误、逐包 KEYFRAME、空 LAST 和 CROPCAP/SAR 方向修复，
+没有私有选项或峰值映射。产物记录
 `BUILD_VARIANT`，运行包附 `FFMPEG_BUILD_VARIANT`；旧的私有码控实验
 不再作为兼容或发布基线。详见 [官方 FFmpeg 适配](ffmpeg-compatibility.md)。
 

@@ -56,6 +56,13 @@ owned CAPTURE pool, a later completed frame, LAST and a terminal dequeue error.
 This checks the user space state machine; it does not simulate hardware pixels
 or establish whole FFmpeg command compatibility.
 
+`ffmpeg-v4l2/v4l2_buffers.c` is also unmodified FFmpeg 7.0.2, SHA256
+`764e4516350afb64f0965dd2ab697f9dc7b10d6204b6990c79bfcdbce1bce31a`.
+`test_ffmpeg_packet_flags.py` runs its original and optionally patched packet
+conversion/enqueue functions; a non-key packet after a key packet must clear
+KEYFRAME without changing bytes, PTS or failed-copy ownership. The device and
+fixed time-base arithmetic are mocked, so this is a host state-machine check.
+
 `vb2-dma-contig-lifetime-5.15.79.c` retains the allocator structure and unmodified
 allocation, put, mmap, export/release and SG-table function bodies from Linux5.15.79
 `drivers/media/common/videobuf2/videobuf2-dma-contig.c`, plus the VMA reference

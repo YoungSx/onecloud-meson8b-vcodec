@@ -91,6 +91,11 @@ MPEG-TS 服务名使用上游的原始字节回退，避免静态工具调用目
 - [输入和错误修复](../patches/ffmpeg-7.0.2-v4l2-bugs.patch)：共享 NV12 软件帧
   只有 `buf[0]`，访问 `buf[1]` 会崩溃；使用 data/stride 并验证目标容量。
   编码 ERROR 和终止 dequeue 失败不能静默变为成功 EOF。
+- [逐包标志修复](../patches/ffmpeg-7.0.2-v4l2-packet-flags.patch)：同一 OUTPUT
+  缓冲提交 key 包后，non-key 包不能继承 KEYFRAME。实际 7.0.2 转换与入队
+  函数覆盖单/多平面、key/non-key/key、PTS、QBUF 失败重试及转换失败不变；
+  同一行为在固定上游 `409cb783` 的真实对象中复现。它不证明新 wrapper 的
+  实机内容/生命周期验收，也不改变默认官方构建。
 - [像素比例方向修复](../patches/ffmpeg-7.0.2-v4l2-sar.patch)：CROPCAP的y/x
   需要取倒数才能成为码流SAR的x/y。实际内核/驱动回调和FFmpeg 7.0.2函数
   主机链路复现：SAR 12/11对应CROPCAP 11/12，原函数错误得到SAR 11/12，
@@ -102,7 +107,7 @@ MPEG-TS 服务名使用上游的原始字节回退，避免静态工具调用目
   尚未实机验证其能解决裁剪原点切换转码的重复 DTS 失败。
 
 Default builds re-extract the pinned official tarball. `--bugfixes` explicitly
-applies only the linked drain, input/error, empty-LAST and CROPCAP-to-SAR fixes;
+applies only the linked drain, input/error, packet-flags, empty-LAST and CROPCAP-to-SAR fixes;
 it adds no private options. The empty-LAST fix has host and ARM compile coverage;
 its effect on the observed source-change transcode failure is not hardware-verified.
 The shared NV12 upload is covered by ASan/UBSan against the actual patched
