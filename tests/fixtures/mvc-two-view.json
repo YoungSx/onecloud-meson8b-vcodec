@@ -1,0 +1,100 @@
+{
+  "sha256": "c9757315f84a20961e4e13c29892d62956f9bd558d00eaf3e097c9143be1d957",
+  "width": 320,
+  "height": 240,
+  "views": [
+    0,
+    1
+  ],
+  "pictures_per_view": 9,
+  "level_idc": 13,
+  "references": 7,
+  "anchor_l0": [
+    0
+  ],
+  "non_anchor_l0": [
+    0
+  ],
+  "view_poc": [
+    [
+      0,
+      0
+    ],
+    [
+      1,
+      0
+    ],
+    [
+      0,
+      8
+    ],
+    [
+      1,
+      8
+    ],
+    [
+      0,
+      4
+    ],
+    [
+      1,
+      4
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      0,
+      6
+    ],
+    [
+      1,
+      6
+    ],
+    [
+      0,
+      1
+    ],
+    [
+      1,
+      1
+    ],
+    [
+      0,
+      3
+    ],
+    [
+      1,
+      3
+    ],
+    [
+      0,
+      5
+    ],
+    [
+      1,
+      5
+    ],
+    [
+      0,
+      7
+    ],
+    [
+      1,
+      7
+    ]
+  ],
+  "jmvc_commit": "5a96c1aa777f112582c5beceecb940108c38c87b",
+  "jmvc_decoded_sha256": [
+    "dc087c41bd45c0027274849cf28cc7659efcf4bc7e7f4c2bb93e57923c29d798",
+    "5ff9bdecb1812a4fc581d975c79ee93ad4dcaa7cf124e683ce2be95483c21009"
+  ],
+  "reference_validation": "JMVC decoded two views at nine pictures each; each matches encoder reconstruction byte for byte",
+  "fixture_license": "CC0-1.0 for original generated input patterns and configuration",
+  "hardware_validated": false
+}

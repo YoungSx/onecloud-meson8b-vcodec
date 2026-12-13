@@ -196,9 +196,8 @@ static inline u32 h264_order_level_dpb(u32 level, u32 mbs)
 	return 0;
 }
 
-static inline int h264_order_sps_parse(struct h264_order_parameters *p,
-				       struct h264_order_bits *b,
-				       struct h264_order_sps *s)
+static inline int h264_order_sps_data(struct h264_order_bits *b,
+				      struct h264_order_sps *s)
 {
 	u32 profile = h264_order_get(b, 8), i, value, constraints, level;
 	u32 crop[4] = {}, cx, cy, limit;
@@ -309,11 +308,25 @@ static inline int h264_order_sps_parse(struct h264_order_parameters *p,
 	}
 	if (b->error)
 		return b->error;
-	if (s->dpb > limit || (!h264_order_get(b, 1) && !b->error))
+	if (s->dpb > limit)
+		return -EINVAL;
+	s->valid = true;
+	return 0;
+}
+
+/* Common SPS data ends before the AVC trailing bit or MVC extension marker. */
+static inline int h264_order_sps_parse(struct h264_order_parameters *p,
+                                     struct h264_order_bits *b,
+                                     struct h264_order_sps *s)
+{
+	int ret = h264_order_sps_data(b, s);
+
+	if (ret)
+		return ret;
+	if (!h264_order_get(b, 1) && !b->error)
 		return -EINVAL;
 	if (b->error)
 		return b->error;
-	s->valid = true;
 	p->sps[s->id] = *s;
 	return 0;
 }
@@ -389,7 +402,7 @@ static inline int h264_order_pps_parse(struct h264_order_parameters *p,
 	return 0;
 }
 
-static inline int h264_order_modifications(struct h264_order_bits *b)
+static inline int h264_order_modifications_mode(struct h264_order_bits *b, bool mvc)
 {
 	u32 count, op;
 
@@ -399,11 +412,16 @@ static inline int h264_order_modifications(struct h264_order_bits *b)
 		op = h264_order_ue(b);
 		if (op == 3)
 			return 0;
-		if (op > 3)
+		if (op > (mvc ? 5u : 3u))
 			return -EINVAL;
 		h264_order_ue(b);
 	}
 	return -EINVAL;
+}
+
+static inline int h264_order_modifications(struct h264_order_bits *b)
+{
+	return h264_order_modifications_mode(b, false);
 }
 
 static inline int h264_order_weights(struct h264_order_bits *b, u32 chroma, u32 count)
@@ -423,9 +441,9 @@ static inline int h264_order_weights(struct h264_order_bits *b, u32 chroma, u32 
 	return b->error;
 }
 
-static inline int h264_order_slice_parse(const struct h264_order_parameters *p,
+static inline int h264_order_slice_parse_mode(const struct h264_order_parameters *p,
 					 struct h264_order_bits *b, u32 nal,
-					 struct h264_order_picture *picture)
+					 struct h264_order_picture *picture, bool mvc)
 {
 	struct h264_order_picture r = {};
 	const struct h264_order_pps *pps;
@@ -477,9 +495,9 @@ static inline int h264_order_slice_parse(const struct h264_order_parameters *p,
 	if (refs[0] > 32 || refs[1] > 32)
 		return -EINVAL;
 	if (r.type != 2 && r.type != 4) {
-		if (h264_order_modifications(b))
+		if (h264_order_modifications_mode(b, mvc))
 			return -EINVAL;
-		if (r.type == 1 && h264_order_modifications(b))
+		if (r.type == 1 && h264_order_modifications_mode(b, mvc))
 			return -EINVAL;
 	}
 	chroma = sps->separate ? 0 : sps->chroma;
@@ -525,6 +543,13 @@ static inline int h264_order_slice_parse(const struct h264_order_parameters *p,
 		return b->error;
 	*picture = r;
 	return 1;
+}
+
+static inline int h264_order_slice_parse(const struct h264_order_parameters *p,
+                                         struct h264_order_bits *b, u32 nal,
+                                         struct h264_order_picture *picture)
+{
+	return h264_order_slice_parse_mode(p, b, nal, picture, false);
 }
 
 /* Supplemental POC prefix parsing, not a full H.264 bitstream validator.

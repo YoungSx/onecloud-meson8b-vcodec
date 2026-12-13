@@ -227,6 +227,142 @@
 +# -ffreestanding lets arm_neon.h build in the kernel (as lib/raid6)
 +CFLAGS_meson8b-swap-neon.o += -ffreestanding -march=armv7-a -mfloat-abi=softfp -mfpu=neon
 --- /dev/null
++++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/avs-input.h
+@@ -0,0 +1,133 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#ifndef MESON_AVS_INPUT_H
++#define MESON_AVS_INPUT_H
++
++/* JiZhun sequence fields, in their original bitstream order. */
++struct avs_sequence {
++	u32 width, height;
++	u8 aspect, frame_rate;
++	bool progressive, low_delay, active;
++};
++
++struct avs_input {
++	struct avs_sequence sequence;
++	u8 picture_type;
++	bool sequence_end, sequence_start;
++};
++
++static inline u32 avs_read_bits(const u8 *data, unsigned int *bit,
++				unsigned int count)
++{
++	u32 value = 0;
++
++	while (count--) {
++		value = (value << 1) | ((data[*bit / 8] >> (7 - *bit % 8)) & 1);
++		(*bit)++;
++	}
++	return value;
++}
++
++static inline int avs_sequence_parse(const u8 *data, u32 size,
++				     struct avs_sequence *sequence)
++{
++	struct avs_sequence parsed = { .active = true };
++	unsigned int bit = 0;
++	u32 profile, chroma, precision, marker;
++
++	if (!data || !sequence || size < 12)
++		return -EINVAL;
++	profile = avs_read_bits(data, &bit, 8);
++	avs_read_bits(data, &bit, 8); /* level */
++	parsed.progressive = avs_read_bits(data, &bit, 1);
++	parsed.width = avs_read_bits(data, &bit, 14);
++	parsed.height = avs_read_bits(data, &bit, 14);
++	chroma = avs_read_bits(data, &bit, 2);
++	precision = avs_read_bits(data, &bit, 3);
++	parsed.aspect = avs_read_bits(data, &bit, 4);
++	parsed.frame_rate = avs_read_bits(data, &bit, 4);
++	avs_read_bits(data, &bit, 18);
++	marker = avs_read_bits(data, &bit, 1);
++	avs_read_bits(data, &bit, 12);
++	parsed.low_delay = avs_read_bits(data, &bit, 1);
++	if (profile != 0x20 || chroma != 1 || precision != 1 || !marker ||
++	    !parsed.width || !parsed.height ||
++	    !parsed.frame_rate || parsed.frame_rate > 13)
++		return -EINVAL;
++	if (parsed.width > 1920 || parsed.height > 1088 ||
++	    ((parsed.width | parsed.height) & 1))
++		return -EOPNOTSUPP;
++	*sequence = parsed;
++	return 0;
++}
++
++static inline u32 avs_next_start_code(const u8 *data, u32 size, u32 from)
++{
++	u32 i;
++
++	if (size < 4 || from > size - 4)
++		return size;
++	for (i = from; i <= size - 4; i++)
++		if (!data[i] && !data[i + 1] && data[i + 2] == 1)
++			return i;
++	return size;
++}
++
++/* One OUTPUT AU contains one coded picture, with unchanged metadata bytes.
++ * Failure leaves the caller's sequence state intact. Field sequences are
++ * recognized here; their support remains the caller's decision.
++ */
++static inline int avs_input_inspect(const u8 *data, u32 size,
++				   const struct avs_sequence *previous,
++				   struct avs_input *input)
++{
++	struct avs_input parsed;
++	u32 pos, next, i, pictures = 0;
++	int ret;
++
++	if (!data || !previous || !input || size < 4 || (!data[size - 3] &&
++				 !data[size - 2] && data[size - 1] == 1))
++		return -EINVAL;
++	parsed = (struct avs_input) { .sequence = *previous };
++	pos = avs_next_start_code(data, size, 0);
++	for (i = 0; i < pos; i++)
++		if (data[i])
++			return -EINVAL;
++	while (pos < size) {
++		u8 code = data[pos + 3];
++
++		next = avs_next_start_code(data, size, pos + 4);
++		if (parsed.sequence_end)
++			return -EINVAL;
++		if (code == 0xb0) {
++			if (pictures)
++				return -EINVAL;
++			parsed.sequence_start = true;
++			ret = avs_sequence_parse(data + pos + 4, next - pos - 4,
++						 &parsed.sequence);
++			if (ret)
++				return ret;
++		} else if (code == 0xb3 || code == 0xb6) {
++			if (!parsed.sequence.active || ++pictures != 1 || next - pos < 7)
++				return -EINVAL;
++			parsed.picture_type = code == 0xb3 ? 0 : data[pos + 6] >> 6;
++			if (code == 0xb6 && parsed.picture_type != 1 && parsed.picture_type != 2)
++				return -EINVAL;
++		} else if (code == 0xb1) {
++			if (!pictures || !parsed.sequence.active)
++				return -EINVAL;
++			parsed.sequence_end = true;
++			parsed.sequence.active = false;
++		} else if (code <= 0xaf) {
++			if (!pictures || !parsed.sequence.active)
++				return -EINVAL;
++		} else if (code != 0xb2 && code != 0xb5) {
++			return -EOPNOTSUPP;
++		}
++		pos = next;
++	}
++	if (pictures != 1)
++		return -EINVAL;
++	*input = parsed;
++	return 0;
++}
++#endif
+--- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/capture-geometry.h
 @@ -0,0 +1,136 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
@@ -5542,6 +5678,557 @@
 +
 +extern struct amvdec_codec_ops codec_mpeg4_ops;
 +
++#endif
+--- /dev/null
++++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_mvc.c
+@@ -0,0 +1,467 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#include "codec_mvc.h"
++
++static int mvc_trailing(struct h264_order_bits *b)
++{
++	if (!h264_order_get(b, 1))
++		return b->error ? b->error : -EINVAL;
++	while (!b->error && (b->left || b->pos < b->size))
++		if (h264_order_get(b, 1))
++			return -EINVAL;
++	return b->error;
++}
++
++int mvc_extension_parse(const u8 *nal, u32 size, struct mvc_extension *out)
++{
++	struct mvc_extension r;
++	u32 word;
++
++	if (!nal || !out || !size || (nal[0] & 0x80) ||
++	    ((nal[0] & 31) != 14 && (nal[0] & 31) != 20))
++		return -EINVAL;
++	if (size < 4)
++		return -ENODATA;
++	word = ((u32)nal[1] << 16) | ((u32)nal[2] << 8) | nal[3];
++	if (word & (1u << 23))
++		return -EOPNOTSUPP; /* SVC is a different extension. */
++	if (!(word & 1))
++		return -EINVAL;
++	r.non_idr = word & (1u << 22);
++	r.priority_id = (word >> 16) & 63;
++	r.view_id = (word >> 6) & 1023;
++	r.temporal_id = (word >> 3) & 7;
++	r.anchor = word & 4;
++	r.inter_view = word & 2;
++	*out = r;
++	return 0;
++}
++
++static int mvc_view_index(const struct mvc_sps *s, u32 id)
++{
++	u32 i;
++
++	for (i = 0; i < MVC_VIEWS; i++)
++		if (s->view_id[i] == id)
++			return i;
++	return -EINVAL;
++}
++
++static int mvc_vui(struct h264_order_bits *b, const struct mvc_sps *s)
++{
++	u32 operations = h264_order_ue(b), i, j, views;
++	bool nal_hrd, vcl_hrd;
++	int ret;
++
++	if (operations > 63)
++		return -E2BIG;
++	for (i = 0; i <= operations && !b->error; i++) {
++		h264_order_get(b, 3);
++		views = h264_order_ue(b);
++		if (views >= MVC_VIEWS)
++			return -EOPNOTSUPP;
++		for (j = 0; j <= views; j++)
++			if (mvc_view_index(s, h264_order_ue(b)) < 0)
++				return b->error ? b->error : -EINVAL;
++		if (h264_order_get(b, 1)) {
++			h264_order_get(b, 32);
++			h264_order_get(b, 32);
++			h264_order_get(b, 1);
++		}
++		nal_hrd = h264_order_get(b, 1);
++		if (nal_hrd && (ret = h264_order_hrd(b)))
++			return ret;
++		vcl_hrd = h264_order_get(b, 1);
++		if (vcl_hrd && (ret = h264_order_hrd(b)))
++			return ret;
++		if (nal_hrd || vcl_hrd)
++			h264_order_get(b, 1);
++		h264_order_get(b, 1);
++	}
++	return b->error;
++}
++
++int mvc_subset_sps_parse(const u8 *nal, u32 size, struct mvc_sps *s)
++{
++	struct h264_order_bits b;
++	u32 i, j, k, n, levels, operations, targets, mask, decoded_views;
++	int ret, view;
++
++	if (!nal || !s || !size || (nal[0] & 0x80) || (nal[0] & 31) != 15)
++		return -EINVAL;
++	if (size < 4)
++		return -ENODATA;
++	__builtin_memset(s, 0, sizeof(*s));
++	b = (struct h264_order_bits) { .data = nal + 1, .size = size - 1 };
++	s->profile = nal[1];
++	s->level = nal[3];
++	if (s->profile != 118 && s->profile != 128)
++		return -EOPNOTSUPP;
++	ret = h264_order_sps_data(&b, &s->base);
++	if (ret)
++		return ret;
++	if (!h264_order_get(&b, 1))
++		return b.error ? b.error : -EINVAL;
++	n = h264_order_ue(&b);
++	if (b.error)
++		return b.error;
++	if (n != MVC_VIEWS - 1)
++		return -EOPNOTSUPP;
++	for (i = 0; i < MVC_VIEWS; i++) {
++		s->view_id[i] = h264_order_ue(&b);
++		if (b.error)
++			return b.error;
++		if (s->view_id[i] > 1023 || (i && s->view_id[i] == s->view_id[0]))
++			return -EINVAL;
++	}
++	/* Two-view syntax permits references only to the preceding coded view. */
++	for (i = 0; i < 2; i++)
++		for (j = 0; j < 2; j++) {
++			n = h264_order_ue(&b);
++			if (b.error)
++				return b.error;
++			if (n > 1)
++				return -EINVAL;
++			if (n) {
++				view = mvc_view_index(s, h264_order_ue(&b));
++				if (b.error)
++					return b.error;
++				if (view != 0)
++					return -EINVAL;
++				s->reference_mask[1][i][j] = 1;
++			}
++		}
++	levels = h264_order_ue(&b);
++	if (levels > 63)
++		return b.error ? b.error : -E2BIG;
++	for (i = 0; i <= levels && !b.error; i++) {
++		h264_order_get(&b, 8);
++		operations = h264_order_ue(&b);
++		if (operations > 63)
++			return b.error ? b.error : -E2BIG;
++		for (j = 0; j <= operations && !b.error; j++) {
++			h264_order_get(&b, 3);
++			targets = h264_order_ue(&b);
++			if (targets >= MVC_VIEWS)
++				return b.error ? b.error : -EOPNOTSUPP;
++			mask = 0;
++			for (k = 0; k <= targets; k++) {
++				view = mvc_view_index(s, h264_order_ue(&b));
++				if (b.error)
++					return b.error;
++				if (view < 0 || (mask & (1u << view)))
++					return -EINVAL;
++				mask |= 1u << view;
++			}
++			decoded_views = h264_order_ue(&b);
++			if (decoded_views < targets || decoded_views >= MVC_VIEWS)
++				return b.error ? b.error : -EINVAL;
++		}
++	}
++	if (h264_order_get(&b, 1) && (ret = mvc_vui(&b, s)))
++		return ret;
++	if (h264_order_get(&b, 1))
++		return -EOPNOTSUPP; /* Unknown additional_extension2_data. */
++	ret = mvc_trailing(&b);
++	if (ret)
++		return ret;
++	s->valid = true;
++	return 0;
++}
++
++int mvc_geometry_parse(u32 word, u32 capture_bytes, struct mvc_geometry *out)
++{
++	static const u32 levels[][2] = {
++		{9,152064},{10,152064},{11,345600},{12,912384},{13,912384},
++		{20,912384},{21,1824768},{22,3110400},{30,3110400},{31,6912000},
++		{32,7864320},{40,12582912},{41,12582912},{42,13369344},
++		{50,42393600},{51,70778880},
++	};
++	struct mvc_geometry r = { .level = word >> 24, .references = (word >> 16) & 255,
++		.mb_width = (word >> 8) & 255, .mb_height = word & 255 };
++	u32 i, aligned;
++
++	if (!out || !r.mb_width || !r.mb_height || r.mb_width > 120 ||
++	    r.mb_height > 68 || r.references > 16)
++		return -EINVAL;
++	for (i = 0; i < sizeof(levels) / sizeof(levels[0]); i++)
++		if (levels[i][0] == r.level)
++			break;
++	if (i == sizeof(levels) / sizeof(levels[0]))
++		return -EOPNOTSUPP;
++	r.decode_slots = levels[i][1] / (r.mb_width * r.mb_height * 384) + 1;
++	if (r.decode_slots < r.references)
++		r.decode_slots = r.references;
++	if (r.decode_slots > 16)
++		r.decode_slots = 16;
++	r.total_slots = r.decode_slots + 4;
++	aligned = ((r.mb_width + 3) & ~3u) * ((r.mb_height + 3) & ~3u);
++	r.picture_bytes = aligned * 384;
++	r.reference_bytes = aligned * 96;
++	r.bytes_per_view = r.picture_bytes * r.total_slots +
++			   r.reference_bytes * (r.references + 1);
++	if (capture_bytes > UINT_MAX - 2 * r.bytes_per_view - 0xa0000 - 0x400000)
++		return -ERANGE;
++	r.total_bytes = 2 * r.bytes_per_view + 0xa0000 + 0x400000 + capture_bytes;
++	*out = r;
++	return 0;
++}
++
++static bool mvc_same_sps(const struct h264_order_sps *a,
++			 const struct h264_order_sps *b)
++{
++	u32 i;
++
++	if (!a->valid || !b->valid || a->id != b->id ||
++	    a->chroma != b->chroma || a->refs != b->refs ||
++	    a->reorder != b->reorder || a->dpb != b->dpb ||
++	    a->mb_width != b->mb_width || a->mb_height != b->mb_height ||
++	    a->width != b->width || a->height != b->height ||
++	    a->crop_left != b->crop_left || a->crop_top != b->crop_top ||
++	    a->separate != b->separate || a->frame_only != b->frame_only ||
++	    a->delta_zero != b->delta_zero || a->restriction != b->restriction ||
++	    a->poc.type != b->poc.type || a->poc.log_frame != b->poc.log_frame ||
++	    a->poc.log_poc != b->poc.log_poc || a->poc.cycle_len != b->poc.cycle_len ||
++	    a->poc.cycle_len > 255 || a->poc.nonref_offset != b->poc.nonref_offset ||
++	    a->poc.top_bottom_offset != b->poc.top_bottom_offset)
++		return false;
++	for (i = 0; i < a->poc.cycle_len; i++)
++		if (a->poc.offset[i] != b->poc.offset[i])
++			return false;
++	return true;
++}
++
++int mvc_slice_parse(const struct h264_order_parameters *parameters,
++		    const struct mvc_sps *subset, const u8 *nal, u32 size,
++		    struct h264_order_picture *picture, u32 *view)
++{
++	struct h264_order_bits bits;
++	struct h264_order_picture result;
++	struct mvc_extension extension;
++	u32 skip = 1, fake_nal, type;
++	int ret, index = 0;
++
++	if (!parameters || !nal || !size || !picture || !view || nal[0] & 0x80)
++		return -EINVAL;
++	type = nal[0] & 31;
++	fake_nal = nal[0];
++	if (type == 20) {
++		if (!subset || !subset->valid)
++			return -ENOENT;
++		ret = mvc_extension_parse(nal, size, &extension);
++		if (ret)
++			return ret;
++		index = mvc_view_index(subset, extension.view_id);
++		if (index < 0)
++			return index;
++		skip = 4;
++		fake_nal = (nal[0] & 0x60) | (extension.non_idr ? 1 : 5);
++	} else if (type != 1 && type != 5) {
++		return -EINVAL;
++	}
++	bits = (struct h264_order_bits) { .data = nal + skip, .size = size - skip };
++	ret = h264_order_slice_parse_mode(parameters, &bits, fake_nal, &result, type == 20);
++	if (ret != 1)
++		return ret;
++	if (type == 20 && (result.sps != subset->base.id ||
++	    !mvc_same_sps(&parameters->sps[result.sps], &subset->base)))
++		return -EINVAL;
++	*picture = result;
++	*view = index;
++	return 1;
++}
++
++int mvc_s805_resource_gate(const struct mvc_geometry view[MVC_VIEWS],
++			  u32 capture_bytes, u32 budget_bytes, u32 *total_bytes)
++{
++	u32 total;
++
++	if (!view || !total_bytes || !budget_bytes || !view[0].total_slots ||
++	    !view[1].total_slots || view[0].total_slots > MVC_SLOTS ||
++	    view[1].total_slots > MVC_SLOTS)
++		return -EINVAL;
++	if (view[0].mb_width != view[1].mb_width ||
++	    view[0].mb_height != view[1].mb_height ||
++	    view[0].decode_slots != view[1].decode_slots ||
++	    view[0].total_slots + view[1].total_slots > 32)
++		return -EOPNOTSUPP;
++	if (view[0].bytes_per_view > UINT_MAX - view[1].bytes_per_view ||
++	    view[0].bytes_per_view + view[1].bytes_per_view > UINT_MAX - 0xa0000 - 0x400000)
++		return -ERANGE;
++	total = view[0].bytes_per_view + view[1].bytes_per_view + 0xa0000 + 0x400000;
++	if (capture_bytes > UINT_MAX - total)
++		return -ERANGE;
++	total += capture_bytes;
++	if (total > budget_bytes)
++		return -ENOMEM;
++	*total_bytes = total;
++	return 0;
++}
++
++int mvc_pairs_init(struct mvc_pairs *q, u32 slots)
++{
++	if (!q || !slots || slots > MVC_SLOTS)
++		return -EINVAL;
++	__builtin_memset(q, 0, sizeof(*q));
++	q->slots = slots;
++	return 0;
++}
++
++int mvc_pairs_display(struct mvc_pairs *q, u32 word, s32 poc, u64 epoch,
++		      u32 offset, bool have_timestamp, u64 timestamp)
++{
++	struct mvc_pair *match = 0, *free = 0;
++	u32 view = (word >> 6) & 3, slot = word & 63, i;
++
++	if (!q || !q->slots || word & ~511u || view >= MVC_VIEWS ||
++	    slot >= q->slots || (word & 256) || (!view && !have_timestamp))
++		return -EINVAL;
++	if (q->sealed)
++		return -EPIPE;
++	if (q->occupied[view] & (1u << slot))
++		return -EBUSY;
++	for (i = 0; i < MVC_SLOTS; i++) {
++		struct mvc_pair *p = &q->pair[i];
++		if (!p->active) {
++			if (!free)
++				free = p;
++		} else if (p->epoch == epoch && p->poc == poc) {
++			match = p;
++		}
++	}
++	if (match && (match->present & (1u << view)))
++		return -EALREADY;
++	if (!match) {
++		if (!free)
++			return -EAGAIN;
++		if (q->serial == (u64)-1)
++			return -ERANGE;
++		match = free;
++		*match = (struct mvc_pair) { .active = true, .poc = poc, .epoch = epoch,
++			.serial = ++q->serial };
++		q->count++;
++	}
++	match->slot[view] = slot;
++	match->present |= 1u << view;
++	if (!view) {
++		match->stream_offset = offset;
++		match->timestamp = timestamp;
++	}
++	q->occupied[view] |= 1u << slot;
++	return 0;
++}
++
++int mvc_pairs_take(struct mvc_pairs *q, struct mvc_pair *out)
++{
++	struct mvc_pair *first = 0;
++	u32 i;
++
++	if (!q || !out)
++		return -EINVAL;
++	/* Firmware CMD_FRAME_DISPLAY supplies display order; preserve first arrival. */
++	for (i = 0; i < MVC_SLOTS; i++) {
++		struct mvc_pair *p = &q->pair[i];
++		if (p->active && !p->released && (!first || p->serial < first->serial))
++			first = p;
++	}
++	if (!first)
++		return -ENOENT;
++	if (first->present != 3 || first->held)
++		return -EAGAIN;
++	first->held = true;
++	*out = *first;
++	return 0;
++}
++
++int mvc_pairs_release(struct mvc_pairs *q, u64 serial)
++{
++	u32 i;
++
++	if (!q)
++		return -EINVAL;
++	for (i = 0; i < MVC_SLOTS; i++) {
++		struct mvc_pair *p = &q->pair[i];
++		if (p->active && p->serial == serial) {
++			if (p->present != 3 || !p->held || p->released)
++				return -EINVAL;
++			p->released = 3;
++			p->held = false;
++			return 0;
++		}
++	}
++	return -ENOENT;
++}
++
++int mvc_pairs_recycle(struct mvc_pairs *q, u32 *word)
++{
++	u32 i, view;
++	struct mvc_pair *first = 0;
++
++	if (!q || !word)
++		return -EINVAL;
++	if (q->pending_word)
++		return -EBUSY;
++	for (i = 0; i < MVC_SLOTS; i++) {
++		struct mvc_pair *p = &q->pair[i];
++		if (p->active && p->released && p->acknowledged != 3 &&
++		    (!first || p->serial < first->serial))
++			first = p;
++	}
++	if (!first)
++		return -ENOENT;
++	view = first->acknowledged & 1 ? 1 : 0;
++	q->pending_word = (view << 8) | (first->slot[view] + 1);
++	q->pending_pair = first - q->pair;
++	q->pending_view = view;
++	*word = q->pending_word;
++	return 0;
++}
++
++int mvc_pairs_acknowledge(struct mvc_pairs *q, u32 mailbox_word)
++{
++	struct mvc_pair *p;
++	u32 view;
++
++	if (!q || !q->pending_word)
++		return -EINVAL;
++	if (mailbox_word)
++		return -EBUSY;
++	p = &q->pair[q->pending_pair];
++	view = q->pending_view;
++	q->occupied[view] &= ~(1u << p->slot[view]);
++	p->acknowledged |= 1u << view;
++	q->pending_word = 0;
++	if (p->acknowledged == 3) {
++		p->active = false;
++		q->count--;
++	}
++	return 0;
++}
++
++int mvc_pairs_seal(struct mvc_pairs *q)
++{
++	u32 i;
++
++	if (!q)
++		return -EINVAL;
++	for (i = 0; i < MVC_SLOTS; i++)
++		if (q->pair[i].active && q->pair[i].present != 3)
++			return -EINVAL;
++	q->sealed = true;
++	return q->count || q->pending_word ? -EAGAIN : 0;
++}
++
++u32 mvc_pairs_cancel(struct mvc_pairs *q)
++{
++	u32 count, slots;
++	u64 serial;
++
++	if (!q)
++		return 0;
++	count = q->count;
++	slots = q->slots;
++	serial = q->serial;
++	mvc_pairs_init(q, slots);
++	/* A delayed release must not alias a picture admitted after cancellation. */
++	q->serial = serial;
++	return count;
++}
+--- /dev/null
++++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_mvc.h
+@@ -0,0 +1,78 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#ifndef MESON8B_CODEC_MVC_H
++#define MESON8B_CODEC_MVC_H
++#ifdef __KERNEL__
++#include <linux/errno.h>
++#include <linux/kernel.h>
++#include <linux/types.h>
++#else
++#include <stdbool.h>
++#include <stdint.h>
++#include <limits.h>
++#include <errno.h>
++typedef uint8_t u8;
++typedef uint32_t u32;
++typedef int32_t s32;
++typedef uint64_t u64;
++typedef int64_t s64;
++#endif
++#include "h264-order.h"
++
++/* Native MVC protocol components. No codec_ops registration, MMIO or format enumeration. */
++#define MVC_VIEWS 2
++#define MVC_SLOTS 20
++struct mvc_extension {
++	u32 view_id, temporal_id, priority_id;
++	bool non_idr, anchor, inter_view;
++};
++struct mvc_sps {
++	struct h264_order_sps base;
++	u32 profile, level, view_id[MVC_VIEWS];
++	/* Lists index view coding order, then anchor/non-anchor, then L0/L1. */
++	u32 reference_mask[MVC_VIEWS][2][2];
++	bool valid;
++};
++struct mvc_geometry {
++	u32 mb_width, mb_height, references, level;
++	u32 decode_slots, total_slots, picture_bytes, reference_bytes;
++	u32 bytes_per_view, total_bytes;
++};
++struct mvc_pair {
++	u64 epoch, serial, timestamp;
++	s32 poc;
++	u32 slot[MVC_VIEWS], stream_offset;
++	unsigned present, released, acknowledged;
++	bool active, held;
++};
++struct mvc_pairs {
++	struct mvc_pair pair[MVC_SLOTS];
++	u32 occupied[MVC_VIEWS], slots, count;
++	u64 serial;
++	u32 pending_word, pending_pair, pending_view;
++	bool sealed;
++};
++
++int mvc_extension_parse(const u8 *nal, u32 size, struct mvc_extension *out);
++/* scratch changes on error. Commit it into a session only after success. */
++int mvc_subset_sps_parse(const u8 *nal, u32 size, struct mvc_sps *scratch);
++int mvc_slice_parse(const struct h264_order_parameters *parameters,
++		    const struct mvc_sps *subset, const u8 *nal, u32 size,
++		    struct h264_order_picture *picture, u32 *view);
++int mvc_geometry_parse(u32 allocation_word, u32 capture_bytes,
++		       struct mvc_geometry *out);
++/* Use geometry returned by mvc_geometry_parse. ANC0..ANC31 are the only
++ * source canvas registers in the fixed Meson8b map.
++ */
++int mvc_s805_resource_gate(const struct mvc_geometry view[MVC_VIEWS],
++			  u32 capture_bytes, u32 budget_bytes, u32 *total_bytes);
++int mvc_pairs_init(struct mvc_pairs *q, u32 slots);
++int mvc_pairs_display(struct mvc_pairs *q, u32 word, s32 poc, u64 epoch,
++		      u32 offset, bool have_timestamp, u64 timestamp);
++int mvc_pairs_take(struct mvc_pairs *q, struct mvc_pair *out);
++int mvc_pairs_release(struct mvc_pairs *q, u64 serial);
++int mvc_pairs_recycle(struct mvc_pairs *q, u32 *word);
++int mvc_pairs_acknowledge(struct mvc_pairs *q, u32 mailbox_word);
++/* Only proves host ownership drain. It cannot establish hardware EOF. */
++int mvc_pairs_seal(struct mvc_pairs *q);
++u32 mvc_pairs_cancel(struct mvc_pairs *q);
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_vc1.c
@@ -15768,7 +16455,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-order.h
-@@ -0,0 +1,578 @@
+@@ -0,0 +1,603 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON8B_H264_ORDER_H
 +#define MESON8B_H264_ORDER_H
@@ -15967,9 +16654,8 @@
 +	return 0;
 +}
 +
-+static inline int h264_order_sps_parse(struct h264_order_parameters *p,
-+				       struct h264_order_bits *b,
-+				       struct h264_order_sps *s)
++static inline int h264_order_sps_data(struct h264_order_bits *b,
++				      struct h264_order_sps *s)
 +{
 +	u32 profile = h264_order_get(b, 8), i, value, constraints, level;
 +	u32 crop[4] = {}, cx, cy, limit;
@@ -16080,11 +16766,25 @@
 +	}
 +	if (b->error)
 +		return b->error;
-+	if (s->dpb > limit || (!h264_order_get(b, 1) && !b->error))
++	if (s->dpb > limit)
++		return -EINVAL;
++	s->valid = true;
++	return 0;
++}
++
++/* Common SPS data ends before the AVC trailing bit or MVC extension marker. */
++static inline int h264_order_sps_parse(struct h264_order_parameters *p,
++                                     struct h264_order_bits *b,
++                                     struct h264_order_sps *s)
++{
++	int ret = h264_order_sps_data(b, s);
++
++	if (ret)
++		return ret;
++	if (!h264_order_get(b, 1) && !b->error)
 +		return -EINVAL;
 +	if (b->error)
 +		return b->error;
-+	s->valid = true;
 +	p->sps[s->id] = *s;
 +	return 0;
 +}
@@ -16160,7 +16860,7 @@
 +	return 0;
 +}
 +
-+static inline int h264_order_modifications(struct h264_order_bits *b)
++static inline int h264_order_modifications_mode(struct h264_order_bits *b, bool mvc)
 +{
 +	u32 count, op;
 +
@@ -16170,11 +16870,16 @@
 +		op = h264_order_ue(b);
 +		if (op == 3)
 +			return 0;
-+		if (op > 3)
++		if (op > (mvc ? 5u : 3u))
 +			return -EINVAL;
 +		h264_order_ue(b);
 +	}
 +	return -EINVAL;
++}
++
++static inline int h264_order_modifications(struct h264_order_bits *b)
++{
++	return h264_order_modifications_mode(b, false);
 +}
 +
 +static inline int h264_order_weights(struct h264_order_bits *b, u32 chroma, u32 count)
@@ -16194,9 +16899,9 @@
 +	return b->error;
 +}
 +
-+static inline int h264_order_slice_parse(const struct h264_order_parameters *p,
++static inline int h264_order_slice_parse_mode(const struct h264_order_parameters *p,
 +					 struct h264_order_bits *b, u32 nal,
-+					 struct h264_order_picture *picture)
++					 struct h264_order_picture *picture, bool mvc)
 +{
 +	struct h264_order_picture r = {};
 +	const struct h264_order_pps *pps;
@@ -16248,9 +16953,9 @@
 +	if (refs[0] > 32 || refs[1] > 32)
 +		return -EINVAL;
 +	if (r.type != 2 && r.type != 4) {
-+		if (h264_order_modifications(b))
++		if (h264_order_modifications_mode(b, mvc))
 +			return -EINVAL;
-+		if (r.type == 1 && h264_order_modifications(b))
++		if (r.type == 1 && h264_order_modifications_mode(b, mvc))
 +			return -EINVAL;
 +	}
 +	chroma = sps->separate ? 0 : sps->chroma;
@@ -16296,6 +17001,13 @@
 +		return b->error;
 +	*picture = r;
 +	return 1;
++}
++
++static inline int h264_order_slice_parse(const struct h264_order_parameters *p,
++                                         struct h264_order_bits *b, u32 nal,
++                                         struct h264_order_picture *picture)
++{
++	return h264_order_slice_parse_mode(p, b, nal, picture, false);
 +}
 +
 +/* Supplemental POC prefix parsing, not a full H.264 bitstream validator.
@@ -19171,6 +19883,251 @@
 +		pos += size;
 +	}
 +	return -EINVAL;
++}
++
++#endif
+--- /dev/null
++++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/realvideo-input.h
+@@ -0,0 +1,242 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#ifndef MESON8B_REALVIDEO_INPUT_H
++#define MESON8B_REALVIDEO_INPUT_H
++
++/* The caller supplies u8/u16/u32, bool, size_t and errno definitions. */
++#define REALVIDEO_EXTRADATA_MAX 22
++#define REALVIDEO_LMEM_WORDS 12
++
++enum realvideo_codec { REALVIDEO_RV30 = 30, REALVIDEO_RV40 = 40 };
++
++struct realvideo_sequence {
++	u32 codec, width[8], height[8], max_width, max_height;
++	u8 max_rpr, rpr_bits;
++	u16 lmem[REALVIDEO_LMEM_WORDS];
++	bool valid;
++};
++
++struct realvideo_picture {
++	u32 width, height, first_mb, slices;
++	u16 tr;
++	u8 type, quantizer, rpr;
++};
++
++struct realvideo_bits {
++	const u8 *data;
++	size_t size, bit;
++	bool error;
++};
++
++static inline u32 realvideo_read(struct realvideo_bits *b, u32 count)
++{
++	u32 value = 0, i;
++
++	if (count > 24 || b->bit > b->size * 8 ||
++	    count > b->size * 8 - b->bit) {
++		b->error = true;
++		return 0;
++	}
++	for (i = 0; i < count; i++, b->bit++)
++		value = value << 1 | ((b->data[b->bit / 8] >> (7 - b->bit % 8)) & 1);
++	return value;
++}
++
++static inline u32 realvideo_be32(const u8 *p)
++{
++	return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
++}
++
++static inline u32 realvideo_offset(const u8 *p)
++{
++	if (p[0] == 1 && !p[1] && !p[2] && !p[3])
++		return (u32)p[4] | (u32)p[5] << 8 | (u32)p[6] << 16 | (u32)p[7] << 24;
++	return realvideo_be32(p + 4);
++}
++
++static inline bool realvideo_geometry(u32 width, u32 height)
++{
++	return width >= 16 && width <= 1920 && height >= 16 && height <= 1088 &&
++	       !((width | height) & 1);
++}
++
++/* A failed configuration leaves the previous sequence intact. These helpers
++ * inspect syntax and metadata; they do not advertise hardware codec support.
++ * RV40 version/header checks do not distinguish RV9 from RV10 capabilities.
++ */
++static inline int realvideo_configure(struct realvideo_sequence *out, u32 codec,
++				      u32 width, u32 height, const u8 *extra,
++				      size_t extra_size)
++{
++	static const u8 groups[9] = { 0, 1, 1, 2, 2, 3, 3, 3, 3 };
++	struct realvideo_sequence s = { 0 };
++	u16 words[REALVIDEO_LMEM_WORDS] = { 0 };
++	u32 i, count;
++
++	if (!out || !extra || !realvideo_geometry(width, height) ||
++	    (codec != REALVIDEO_RV30 && codec != REALVIDEO_RV40))
++		return -EINVAL;
++	if (extra_size < 8 || extra_size > REALVIDEO_EXTRADATA_MAX)
++		return -EINVAL;
++	/* Common RM codec data holds a big-endian version at bytes 4..7.
++	 * Limit admission to known major identifiers. A major-4 word does not
++	 * establish RV9/RV10 firmware compatibility.
++	 */
++	if ((realvideo_be32(extra + 4) >> 28) != (codec == REALVIDEO_RV30 ? 3u : 4u))
++		return -EOPNOTSUPP;
++	s.codec = codec;
++	s.width[0] = s.max_width = width;
++	s.height[0] = s.max_height = height;
++	if (codec == REALVIDEO_RV30) {
++		s.max_rpr = extra[1] & 7;
++		if (extra_size != 8u + 2u * s.max_rpr)
++			return -EINVAL;
++		for (i = (s.max_rpr | 1); i; i >>= 1)
++			s.rpr_bits++;
++		/* Exactly the OEM player size-word encoding; no truncating cast. */
++		if ((width >> 3) < 2 || (height >> 3) < 2 ||
++		    (width >> 3) > 256 || (height >> 3) > 256)
++			return -ERANGE;
++		words[0] = groups[s.max_rpr + 1];
++		words[1] = ((width >> 3) - 1) << 8 | ((height >> 3) - 1);
++		for (i = 1; i <= s.max_rpr; i++) {
++			s.width[i] = extra[6 + 2 * i] * 4u;
++			s.height[i] = extra[7 + 2 * i] * 4u;
++			if (!realvideo_geometry(s.width[i], s.height[i]))
++				return -ERANGE;
++			words[i + 1] = ((u16)extra[6 + 2 * i] - 1) << 8 |
++				       ((u16)extra[7 + 2 * i] - 1);
++			if (s.width[i] > s.max_width) s.max_width = s.width[i];
++			if (s.height[i] > s.max_height) s.max_height = s.height[i];
++		}
++		count = 1u << words[0];
++		/* Vendor load_block_data() reverses groups of four u16 values.
++		 * Zero every unused word instead of reading an uninitialized stack.
++		 */
++		for (i = 0; i <= count; i++)
++			s.lmem[(i & ~3u) + 3 - (i & 3)] = words[i];
++	} else if (extra_size != 8) {
++		return -EINVAL;
++	}
++	s.valid = true;
++	*out = s;
++	return 0;
++}
++
++static inline u32 realvideo_mb_bits(u32 width, u32 height)
++{
++	static const u32 limits[5] = { 0x2f, 0x62, 0x18b, 0x62f, 0x18bf };
++	static const u8 bits[6] = { 6, 7, 9, 11, 13, 14 };
++	u32 n = ((width + 15) / 16) * ((height + 15) / 16), i;
++
++	for (i = 0; i < 5 && n - 1 > limits[i]; i++) {}
++	return bits[i];
++}
++
++static inline u32 realvideo_rv40_dimension(struct realvideo_bits *b, bool height)
++{
++	static const u16 widths[8] = { 160, 172, 240, 320, 352, 640, 704, 0 };
++	static const u16 heights[12] = { 120, 132, 144, 240, 288, 480, 0, 0, 180, 360, 576, 0 };
++	u32 code = realvideo_read(b, 3), value, part;
++
++	if (height && code >= 6)
++		code = (code == 6 ? 8 : 10) + realvideo_read(b, 1);
++	value = height ? heights[code] : widths[code];
++	if (!value) {
++		do {
++			part = realvideo_read(b, 8);
++			value += part * 4;
++			if (b->error || value > 1920) {
++				b->error = true;
++				break;
++			}
++		} while (part == 255);
++	}
++	return value;
++}
++
++static inline int realvideo_slice(const struct realvideo_sequence *s,
++				 const u8 *data, size_t size, u32 previous_width,
++				 u32 previous_height, struct realvideo_picture *out)
++{
++	struct realvideo_bits b = { .data = data, .size = size };
++	struct realvideo_picture p = { 0 };
++	u32 reserved;
++
++	if (!data || !size || size > 0x100000)
++		return -EINVAL;
++	reserved = realvideo_read(&b, s->codec == REALVIDEO_RV30 ? 3 : 1);
++	p.type = realvideo_read(&b, 2);
++	if (p.type == 1) p.type = 0;
++	if (s->codec == REALVIDEO_RV30) reserved |= realvideo_read(&b, 1);
++	p.quantizer = realvideo_read(&b, 5);
++	if (s->codec == REALVIDEO_RV40) {
++		reserved |= realvideo_read(&b, 2);
++		realvideo_read(&b, 2);
++	}
++	realvideo_read(&b, 1);
++	p.tr = realvideo_read(&b, 13);
++	if (s->codec == REALVIDEO_RV30) {
++		p.rpr = realvideo_read(&b, s->rpr_bits);
++		if (p.rpr > s->max_rpr) return -ERANGE;
++		p.width = s->width[p.rpr];
++		p.height = s->height[p.rpr];
++	} else {
++		p.width = previous_width;
++		p.height = previous_height;
++		if (!p.type || !realvideo_read(&b, 1)) {
++			p.width = realvideo_rv40_dimension(&b, false);
++			p.height = realvideo_rv40_dimension(&b, true);
++		}
++	}
++	if (b.error || reserved || !realvideo_geometry(p.width, p.height))
++		return -EINVAL;
++	p.first_mb = realvideo_read(&b, realvideo_mb_bits(p.width, p.height));
++	if (s->codec == REALVIDEO_RV30) realvideo_read(&b, 1);
++	if (b.error || p.first_mb >= ((p.width + 15) / 16) * ((p.height + 15) / 16))
++		return -EINVAL;
++	*out = p;
++	return 0;
++}
++
++/* Validate one FFmpeg-demuxed access unit, including its original mixed-endian
++ * slice table. No RM remux, prefix insertion, padding or payload mutation.
++ * Failed admission never changes sequence/geometry state.
++ */
++static inline int realvideo_inspect(const struct realvideo_sequence *s,
++				   const u8 *data, size_t size, size_t capacity,
++				   u32 previous_width, u32 previous_height,
++				   struct realvideo_picture *out)
++{
++	struct realvideo_picture first = { 0 }, p;
++	u32 count, i, start, end, last_mb = 0;
++	size_t table, payload;
++	int ret;
++
++	if (!s || !s->valid || !data || !out || !size || size > capacity || size > 0x100000)
++		return -EINVAL;
++	count = data[0] + 1u;
++	table = 1u + 8u * count;
++	if (table >= size) return -EINVAL;
++	payload = size - table;
++	for (i = 0; i < count; i++) {
++		start = realvideo_offset(data + 1 + i * 8);
++		end = i + 1 < count ? realvideo_offset(data + 1 + (i + 1) * 8) : payload;
++		if ((!i && start) || start >= end || end > payload)
++			return -EINVAL;
++		ret = realvideo_slice(s, data + table + start, end - start,
++				     i ? first.width : previous_width,
++				     i ? first.height : previous_height, &p);
++		if (ret) return ret;
++		if ((!i && p.first_mb) || (i && (p.first_mb <= last_mb ||
++		    p.width != first.width || p.height != first.height ||
++		    p.tr != first.tr || p.type != first.type)))
++			return -EINVAL;
++		if (!i) first = p;
++		last_mb = p.first_mb;
++	}
++	first.slices = count;
++	*out = first;
++	return 0;
 +}
 +
 +#endif
