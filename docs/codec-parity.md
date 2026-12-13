@@ -388,11 +388,17 @@ JMVC 的两路各 9 幅比较，并核对视图标识和 POC 配对。
 VIFIFO 已达 65.88 MiB，尚未计 CAPTURE 或其他业务。该计算约束直接
 移植的资源预算。320×240 双视图样片可作为后续独立验收输入。
 主机预算入口按相同固定公式计入两视图图像/参考区、固件工作区、4 MiB
-VIFIFO 和指定数量的额外 CAPTURE 缓冲。
+VIFIFO 和指定数量的完整 CAPTURE 缓冲。`--capture-size` 指单个完整缓冲
+所有平面/视图的分配字节数，必须显式填写，不推定单视图或拼接布局。
+工具分别报告 64 MiB 内存与 32 个 ANC 槽限制，任一满足都不代表硬件能力。
 
 ```sh
-python3 scripts/mvc-budget.py 320 240 --references 4 --level 41 --capture-buffers 5
+python3 scripts/mvc-budget.py 320 240 --references 7 --level 13 \
+  --capture-buffers 5 --capture-size 294912
 ```
+
+此示例需 24 个 ANC 槽；相同尺寸的 Level 4.1 配置需要 40 槽，即使内存
+足够也不能直接写入 ANC0–31。CAPTURE 字节示例来自测试布局，正式协商仍未建立。
 
 [固定厂商实现](https://github.com/hardkernel/linux/blob/5aed95d35d252cafc75ce613a3a0052285662de2/drivers/amlogic/amports/vh264mvc.c#L485)
 

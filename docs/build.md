@@ -131,6 +131,10 @@ ARM 入口在 ARM 主机或设备执行；其他构建主机可通过 QEMU ARM �
 应用可通过 `--gst-launch /path/to/gstreamer/gst-stream` 选择它。普通
 `gst-local` 不提供严格直通控制读回契约，不能替代这个流式入口。
 
+当前 `meson8b-gst-stream --meson8b-direct-contract` 返回协议版本 3，
+包含同 fd 的直接输入、码率/GOP 与标准 H.264 SAR 控件读回。共享 helper
+需要匹配该启动器；更新源代码后重新构建 SDK，不用旧二进制冒充新契约。
+
 ## 独立诊断模块
 
 匹配内核已完整构建后，单独构建测试模块，不将其加入运行包或开机加载：
