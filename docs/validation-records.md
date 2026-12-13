@@ -7089,3 +7089,52 @@ SDHC 为内建驱动，当前内核不能通过卸载模块或标准 livepatch �
 CMA 余量、OpenList API/播放与最终发行包验收、发布部署仍未完成；
 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) 与
 [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) 保持开放。
+
+## v0.6.42 正式发行包与热部署
+
+正式源 `80f23d5baaadd108e300ff9356550a6a7120c479`；main CI
+`49125274511` 和 tag Release `49128227443` 全通过，417 项主机检查及
+原配置 ARM 构建通过。运行与源码归档分别与 main 同源资产逐字节一致，
+外部清单、来源 JSON、72 项运行载荷及 455 个正式源码文件核对通过。
+运行归档 SHA-256 为
+`7543f04d064956c78d0519e1ec89ec2450b44484523aa7b677e1f1ae2547714c`。
+源码归档为
+`af493d2bb1142bd7987a525ccfd0112ebaad8e64d678f735a054bd1a04c36a07`。
+
+OneCloud S805、原 Linux 5.15.79-meson/64 MiB CMA、默认 NEON 上，用
+固定 320×240/30 fps/12 帧 H.264 输入核对。输入 SHA-256 为
+`52c7fd1a0cfffb69c9e8630d5ba4dbe2cb95b6333658dec37603b8805bd1a27f`。
+官方未修改 FFmpeg 7.0.2 的硬解完整 YUV/PTS 逐字节匹配独立软件参考。
+1 Mbps、GOP 6 的原始 MPEG-TS 硬转码完整 12 帧，相对 PTS 为 0…11/30，
+IDR 为第 0/6 帧；最低逐帧 Y/U/V PSNR 为 44.73/43.62/42.71 dB。
+主机仅以视频 copy 重封装 MP4，原 TS 的完整帧数、时间线和图像另行验证。
+两次有界 trace 均无 MMC 错误及事件丢失，没有运行完整 1080p 压力。
+
+实际 decoder/encoder/GE2D 模块 SHA-256 分别为
+`e736f4f1755b5efcad2c114a03f955c4752302be4615b9a2d7e7bd21555331fe`、
+`7b6a8370946ba03256822134713cf0cc506cb192e2d586c0f3512585e550f253`、
+`bb825d3e6296eff83fb1aee8662aca62d3e64c5b242100e58a15abfcc9b3f82d`。
+runtime 为
+`2574654bf22b5f296c566246b98e573ac1ba0b05e85562519b63646228904f54`。
+相对已验候选，前三模块逐字节相同；runtime 仅诊断源码路径、对应字符串
+指针偏移和 build ID 不同，执行代码、重定位和默认值相同。
+
+首次私有验收脚本选择了工具未启用的 MP4 muxer，在编码前失败。保全错误
+和 trace 后，16:17:48 UTC 实际回退 v0.6.41；两轮完整健康检查为
+16:20:31–16:20:48 和 16:21:16–16:21:28 UTC。修正私有输出格式后，
+同一正式包重新安装，只补一次 MPEG-TS 编码。最终两轮健康为
+16:25:56–16:26:10 和 16:27:26–16:27:41 UTC，16:28:27 UTC 接受部署。
+期间 SSH 建连超时仅做只读核对，没有重复提交回退或以重测压过异常。
+
+完整包、unit/build ID/cookie、默认 NEON、帧池与 consumer 引用归零、
+原 boot/固件/state、根目录 RW/ext4 错误 0、五服务、原三个容器 ID 集合与
+三 HTTP 均通过。containerd 全文件 39,537,684 字节的缓存/O_DIRECT 读取
+均为官方 SHA-256 `91d408a9957fd2b7f4ae7ba36749e6e651f58e53ba08e765714f2683167421f6`，
+差异页为零。保留 v0.6.41 整包回退；两组 timer/service 和全部部署临时
+句柄均 inactive/not-found，两个 trace 实例移除。
+
+原件在工作区外本地 SHA-256 归档，无永久公开硬件附件。此次不启动新内核、
+不改 `/boot` 或 CMA 配置，OpenList 保持 v4.2.10-4。SDHC 完成语义补丁
+只作为源码交付，尚未进入在役内核。完整 1800 帧/1.3×、持续 8 MiB 余量、
+共享链生产、冷启动恢复及历史缓存/服务异常归因仍由 #7/#34 等继续跟踪。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.42)
