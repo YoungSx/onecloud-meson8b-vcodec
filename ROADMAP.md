@@ -24,7 +24,7 @@ GE2D 关闭，原 Linux 5.15.79-meson、`/boot` 与 64 MiB CMA 保持。
 | decoder GE2D 缩放 | `f317538` 的 H.264/HEVC 比例、缓存 CAPTURE、源尺寸/裁剪切换、旧尾 LAST、两种停流顺序及真实超时恢复通过；原版 GStreamer 1.28.10 动态链各 12/12。 | 在实际交付组合上补齐完整标准应用链与持续收益、CMA 和异常恢复；短片像素/fence 通过不替代这些条件。 | [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32) |
 | 1080p 完整转码性能 | 阶段测量、严格共享 producer 和 OpenList 软件集成已交付；`5c828f8` 的 13/60 帧硬件前缀通过内容/音轨，60 帧短段耗时不作为全链结果。v0.6.42 正式包仅补齐 12 帧默认路径验收。 | 固定 H.264/HEVC 60 秒/1800 帧输入、同参数前后对照，约 46 秒内完整输出（≥1.3×），音画/PTS/EOS/质量及持续 8 MiB 余量通过；实际 WanOS OpenList 硬件 API/播放与对应交付包验收。 | [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) |
 | 第二次 LAN/Tailnet 同时失联 | 被动网络采样与有界复查没有取得新的失联现场；第一轮共享时钟解释不套用于第二轮。 | 可独立保存的故障现场、时序与机制证据，再做必要修复与回归；当前保留开放并搁置主动复现。 | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4) |
-| 冷启动与整包回退 | 自动加载持久保护、未完成加载拒绝、显式解除和独立热回退已实测；v0.6.42 已实际回退 v0.6.41 后恢复。 | 具备独立救援条件后验收当前包冷启动、异常重启及实际 v0.4.0 整包降级；模块热回退不替代启动失败恢复。 | [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6) |
+| 冷启动与整包回退 | 自动加载保护和独立热回退已实测；12-06 的 v0.6.33→v0.4.0 完整内容/业务及还原通过，v0.6.42 已实际回退 v0.6.41。 | 具备独立救援条件后验收当前包冷启动、异常重启与当前组合降级恢复；历史热回退不替代启动失败恢复。 | [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6) |
 | 读取异常与服务退出 | 12-13 保存 MMC CMD18 错误、containerd 18 个缓存差异页和 core，并定向恢复。`e0fc4ac` 的 SDHC 完成语义修复通过主机 sanitizer/ARM QEMU 与内核构建。v0.6.42 短测及最终文件/服务检查通过。 | 新 SDHC 内核仍未进入设备；须具备启动失败恢复条件，再验证读取/服务可靠性并定位历史异常因果。当前短测未复现不算根因关闭。 | [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
 | H.264 未配对场 | 场身份与几何校验、原子封口和真实 PCM 成对场软件参考已补齐；未配对有效场仍拒绝封口，元数据配对不能替代像素完成。 | 明确 S805 固件的单场完成协议，补合法单场/缺互补场的内容、POC/PTS、槽所有权、排空与恢复验收。 | [#36](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/36) |
 | 自然早期 WMV3 B/BI | #17 已完成早期 I/P 原生转换和尾帧验收；B/BI 有合成语法/像素回归，自然 RTM B 帧已有覆盖。 | 有来源/许可/哈希的自然早期 B/BI 样片，独立软解、原生转换、全平面/PTS/LAST/EOS 和取消重开；缺样片时保留明确边界。 | [#37](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/37) |
@@ -32,7 +32,7 @@ GE2D 关闭，原 Linux 5.15.79-meson、`/boot` 与 64 MiB CMA 保持。
 | RealVideo 8/9 与 RV10 边界 | 原生 RV30/RV40 extradata、RPR 和全 slice 身份校验已进入源码；FIFO/LMEM handler 仍未接入。 | workspace 范围、RV8 LMEM 单位、原始包 FIFO/画布、参考回收与 EOS 的实际验证；RV10 判别与官方 FFmpeg 映射仍独立开放。 | [#27](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/27) |
 | H.264 MVC | 原生 subset SPS/扩展切片、两视图所有权和资源门槛已进入源码；JMVC 两视图各 9 帧参考可重建，未注册硬件能力。 | 总 ANC ≤32，内部三平面画布与 CAPTURE 协商分离；证明硬件 EOF、视图间引用、两视图完整内容及恢复。 | [#28](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/28) |
 | DivX 3.11 标准客户端 | 原生 DIV3 输入、系数规范化、536 幅内容与损坏后恢复已验收；修复随 v0.6.27 发布，后续正式包复验通过。 | 上游 DIV3 UAPI 与官方 FFmpeg MSMPEG4V3 M2M 映射仍缺；保持官方 FFmpeg，不重复开发已完成的原生修复。 | [#29](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/29) |
-| 原厂同机对照 | 固定 OEM 来源、恢复包配置与阶段测量工具已准备；没有同机同输入的原厂内容/性能结果。 | 可独立恢复的 S805 上做同输入、质量、时钟、内存条件的播放/导出/转码对照；不把原厂播放速度当转码吞吐。 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33) |
+| 原厂同机对照 | 官方 V2.5.1 恢复镜像全长 MD5/SHA256 已验证，配置与阶段工具已准备；尚非迅雷消费版或同机内容/性能证明。 | 可独立恢复的 S805 上做同输入、质量、时钟、内存条件的播放/导出/转码对照；不把原厂播放速度当转码吞吐。 | [#33](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/33) |
 
 共享链的版本范围与已通过的短时检查见
 [动态链验收](docs/validation-records.md#12-13-当前编解码组合与原版-gstreamer-动态链)；
