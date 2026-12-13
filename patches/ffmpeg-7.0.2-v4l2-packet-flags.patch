@@ -1,0 +1,12 @@
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -485,8 +485,7 @@
+ 
+     v4l2_set_pts(out, pkt->pts);
+ 
+-    if (pkt->flags & AV_PKT_FLAG_KEY)
+-        out->flags = V4L2_BUF_FLAG_KEYFRAME;
++    out->flags = pkt->flags & AV_PKT_FLAG_KEY ? V4L2_BUF_FLAG_KEYFRAME : 0;
+ 
+     return 0;
+ }

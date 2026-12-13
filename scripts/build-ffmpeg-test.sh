@@ -21,6 +21,7 @@ cd "$source_dir"
 if [[ "$variant" == bugfixes ]]; then
     patch -p1 --fuzz=0 < "$root/patches/ffmpeg-7.0.2-v4l2-drain.patch"
     patch -p1 --fuzz=0 < "$root/patches/ffmpeg-7.0.2-v4l2-bugs.patch"
+    patch -p1 --fuzz=0 < "$root/patches/ffmpeg-7.0.2-v4l2-packet-flags.patch"
     patch -p1 --fuzz=0 < "$root/patches/ffmpeg-7.0.2-v4l2-sar.patch"
     patch -p1 --fuzz=0 < "$root/patches/ffmpeg-7.0.2-v4l2-empty-last.patch"
 fi

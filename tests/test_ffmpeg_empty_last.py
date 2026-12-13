@@ -14,7 +14,7 @@ class FFmpegEmptyLastTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             tree = Path(directory)
             shutil.copytree(ROOT / 'tests/fixtures/ffmpeg-v4l2', tree / 'libavcodec')
-            for patch in ('drain', 'bugs', 'sar', 'empty-last'):
+            for patch in ('drain', 'bugs', 'packet-flags', 'sar', 'empty-last'):
                 subprocess.run(['patch', '-p1', '--forward', '--batch', '--fuzz=0', '-i',
                                 str(ROOT / f'patches/ffmpeg-7.0.2-v4l2-{patch}.patch')],
                                cwd=tree, check=True, stdout=subprocess.DEVNULL)
