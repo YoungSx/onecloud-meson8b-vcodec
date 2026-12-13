@@ -4662,6 +4662,8 @@ v0.4.0 解码模块没有 `capture_ge2d` 参数，原恢复脚本会在该节点
 `-v error -xerror -err_detect explode -threads 1 -f cavsvideo -i input.avs -fps_mode passthrough -f framecrc output.crc`。
 两条短样片来自 [FATE](https://fate-suite.ffmpeg.org/cavs/)，`bunny.es` 从
 `bunny.mp4` 用 `dump_extra` 导出。主机分段工具的 AU 范围覆盖全部输入字节。
+12-13 更正：该原件以 B0 起始，实际格式为裸 AVS，不是 MP4；以下历史 CRC
+对照保持原范围，不再把它解释为容器解复用或 extradata 注入的证据。
 
 | 样片 | 输入 SHA-256 | AU 数 | `f45a79f` 输出 | 8.1.3 输出 |
 | --- | --- | ---: | ---: | ---: |
@@ -7231,6 +7233,13 @@ upstream。原始候选/报告已工作区外校验归档，#7/#14/#32/#28 的�
 记录失败保留，未用部分哈希代替官方整包 MD5。此为网心云恢复环境来源，
 不证明迅雷消费版或 OEM 同机内容/性能、USB/RAM 启动和自动回退。
 
+独立载荷复核确认版本 1 的 13 项表范围与外层补码 CRC32、四份 VERIFY
+SHA1 均一致；boot/system 与此前分析原件逐字节相同。Android boot ID、
+内层 uImage 头/数据 CRC、内嵌与独立 DTB 也一致。解压内核 SHA-256
+`f48010226719b5a29d08f8b0b2971895d4d199793e23c2ffbbd7d6222395cea7`
+与先前微码/调用路径分析输入相同，补齐该分析的完整镜像来源关联。
+这些校验没有执行或挂载镜像，不构成 OEM 内容、性能或引导恢复验收。
+
 共享 helper 与协议 3 SDK 完整交付包已本地校验归档。先验证原 SDK 69 项
 清单，再只替换自有 launcher 二进制/源码、BUILD_INFO 和 SHA256SUMS；
 22 个官方库及插件保持字节不变，ARM/QEMU 协议通过。OpenList fork
@@ -7241,4 +7250,49 @@ helper/SDK 外置挂载，既有 v5 镜像无需重打。测试容器/临时加�
 
 `7c015c1` 的 CI 全部通过。原始资产 ZIP digest、运行包 73 项载荷、源码包
 498 项清单与 477 正式源码文件对照通过，FFmpeg 保持 upstream；原件已归档。
+随后 `aa22cc0` 的 [CI](https://github.com/YoungSx/onecloud-meson8b-vcodec/actions/runs/49168607749)
+也全部通过；独立下载核对 ZIP digest、同样的两份完整包清单与 477 项提交
+源码均一致，原件已另行归档。这些包未进入新的设备验收。
 剩余 issue 继续保留各自硬件协议、完整内容、持续性能和独立恢复条件。
+
+## 12-13 AVS 接口候选与 RealVideo LMEM 边界
+
+固定 Linux `e1a93c1918306748a44cba93fdb3acc0cbfc2c68` 和 FFmpeg
+`409cb78332fd2988443a192450fec3eb6bd02d35` 的独立审查候选定义 AVS1 原始
+单图像 AU，并添加 CAVS M2M 映射与 `cavs_sequence` 过滤器。原先复用
+`dump_extra=freq=all` 会在新 B0 后重新注入旧 extradata，使后续 P 图尺寸
+回退；新候选保留最新 in-band 序列，处理 NEW_EXTRADATA，并在 flush 后
+重发最近序列。真实库对象的 ASan/UBSan 检查通过原始 AU/属性保留、
+序列变化、失败事务、QBUF 重试/回压和 STOP。新旧导出头文件分别启用/禁用
+新增包装器，原有 H.264/MPEG-4 不变；补丁从未修改的固定源应用并核对。
+候选未提交上游，AVS1 未获正式分配，生产 FFmpeg 未改变；真实媒体互操作、
+固件内容、DMA/参考寿命与恢复仍不能由这些对象检查证明。跨序列 seek
+须由调用者提供适用的 B0 或 NEW_EXTRADATA。
+
+真实媒体随后使用同一固定版的未修改 demux/decoder API 独立复核。5/7 图
+裸流的过滤输出保持原字节及完整像素；60 图 `bunny.mp4` 实为裸 AVS。
+该流经标准 MPEG-TS 封装、真实解复用和过滤往返后 ES 逐字节相同，60 个
+包的 PTS/DTS/duration 与 60 幅 Y/U/V、帧时间字段按有理数换算均一致。
+裸流时间是软件产生的时钟，不能当原始容器时间线；未覆盖真实 MP4
+extradata 或跨序列随机访问。独立 API 未出现 sanitizer 诊断，但保留解码器
+的普通 `no frame decoded` 日志。原 CLI 的统计路径 NOPTS 整数溢出和
+前端生成时间线差异另行保留：裸流的 `AVFMT_NOTIMESTAMPS` 会触发
+`TS_UNRELIABLE` 并清除生成时间戳，TS 不走该路径，CLI framehash 的
+时间线因而不能直接对照；这不改写上述真实 API 的结果。
+
+CLI 统计溢出另有独立 guard 候选，跳过 `AV_NOPTS_VALUE` 的减法。实际
+`ffmpeg.o` 重编及链接后，裸流/TS 各 60 图与原 CLI 的完整 framehash/PTS
+一致，严格 UBSan 检查无诊断。本轮原版也未触发；此前同一原 CLI 的三份
+溢出日志保留，故障按非确定性记录。该研究补丁未进入生产或提交上游。
+
+RealVideo 的实际配置函数对 max_rpr=0..7 完成布局检查；最大表经四个 u16
+倒序后，最后必要尺寸字位于 backing 的 u16[11]，至少需要 24 字节。
+固定 `LMEM_DMA_COUNT=10` 的单位仍未确定：若单位为 16 bit，会漏掉末字；
+若为 32 bit，会超出旧 24 字节数组。候选 4 KiB backing 只解决源范围，
+不证明目的 LMEM 覆盖或传输端序，未猜改 COUNT。选定微码的内部 `.RMF`
+插入与基准尺寸算术按原字节核对，不能推导实际 FIFO/显示完成；既有 OEM
+直接提交 demux 包的结论保留。workspace、尾帧及 RV9/RV10 范围继续开放。
+
+自然早期 WMV3 B/BI 又核对五个此前未筛入的 MOV 来源，均为 RTM/B=0；
+两个未决 ASF 完整下载后官方工具仍拒绝，不能提供完整参考或证明样片不存在。
+未改序列标志、未提交下载媒体，#37 的自然样片与内容/生命周期门槛保留。

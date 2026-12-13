@@ -325,7 +325,9 @@ stateful 接口，正式枚举和原版 FFmpeg M2M 映射仍待接入。
 固定的原版 FFmpeg [`f45a79f`](https://github.com/FFmpeg/FFmpeg/commit/f45a79f62997ee2ee23611a121ec67325e8a7395)
 可严格软解 [FATE 样片库](https://fate-suite.ffmpeg.org/cavs/)的
 `jizhun-lowdelay-broadcom.avs` 5 帧和 `jizhun-field-cesi.avs` 7 帧。
-`bunny.mp4` 经 `dump_extra` 导出裸流后，60 帧的解码 CRC 与容器输入一致。
+`bunny.mp4` 经 `dump_extra` 导出后，60 帧的解码 CRC 与原始输入一致。
+12-13 核对文件头和真实 demuxer 确认它本来就是裸 AVS，文件名不证明 MP4
+封装；这项结果不能作为 MP4 extradata 或容器时间线的验收。
 原版 8.1.3 对前两条样片均输出 0 帧。见
 [AVS 主机复验](validation-records.md#avs-jizhun-帧边界与软解复验)。
 
