@@ -7,18 +7,32 @@ changed.
 
 ## Unreleased
 
+## v0.6.42 — 2026-12-13
+
 - Add an admitted MPEG-TS streaming producer and an optional native GStreamer
   client that verifies direct input, bitrate and GOP on the encoder fd before
   starting. Direct-input sessions reject staging instead of exceeding their
   reserved DMA budget; ordinary clients retain the existing fallback.
-
+- Reject MP4 display matrices, nonzero rotation and unsupported low-rate
+  SW_MIX before shared-stream admission, preserving ordinary FFmpeg's
+  automatic rotation and fallback.
+- Allow Meson8b H.264 motion-vector buffers and hardware-only GE2D reference
+  surfaces to use contiguous page-backed DMA mappings after CMA allocation
+  fails. Retain buffer ownership and hardware-stop requirements.
 - Reduce H.264 payload scanning and reuse word conversion inside unaligned
   crop windows. Skip empty encoder row-padding clears and reduce the unused
   packet-checksum work in shared-transcode CMA preflight.
-
 - Add a pinned upstream GStreamer 1.28.10 ARM client build with isolated
   libraries, source archives, dependency origins and licenses. It includes
   the upstream source-change/drain race fix used by dynamic shared HLS.
+- Add a separate SDHC baseline fix for failed-request byte counts, DMA
+  cleanup and readiness propagation, with pinned host regressions. It
+  requires booting a rebuilt kernel and has not passed device validation.
+
+Hot deployment retains the running Linux 5.15.79-meson kernel, `/boot` and
+default NEON conversion. New-kernel boot/recovery, full 1800-frame 1080p
+throughput at 1.3×, sustained CMA margin and shared-path production
+acceptance remain open.
 
 ## v0.6.41 — 2026-12-12
 
