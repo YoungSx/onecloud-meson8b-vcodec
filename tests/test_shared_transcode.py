@@ -135,7 +135,7 @@ class SharedTranscodeTests(unittest.TestCase):
             source.write_bytes(b'input')
             for failure in ('missing_batch_output', 'stream_output', 'gop_zero', 'gop_negative', 'gop_high',
                             'bitrate_zero', 'bitrate_high', 'launcher', 'launcher_contract', 'module', 'budget', 'source_budget',
-                            'packet_budget', 'vfr', 'missing_pts', 'duplicate_pts',
+                            'packet_budget', 'vfr', 'missing_pts', 'duplicate_pts', 'display_matrix', 'rotate',
                             'control_missing', 'control_disabled', 'control_read_only'):
                 data = copy.deepcopy(original)
                 plan = {'parameter_sets': [{'source': (1920, 1080)}],
@@ -159,6 +159,11 @@ class SharedTranscodeTests(unittest.TestCase):
                     data['packets'][1]['pts'] = 'N/A'
                 elif failure == 'duplicate_pts':
                     data['packets'][1]['pts'] = 3000
+                elif failure == 'display_matrix':
+                    data['streams'][0]['side_data_list'] = [
+                        {'side_data_type': 'Display Matrix', 'rotation': 0}]
+                elif failure == 'rotate':
+                    data['streams'][0]['tags'] = {'rotate': '90'}
 
                 def parameter(path, *args, **kwargs):
                     return {'capture_buffers': '5', 'h264_extra_buffers': '2'}.get(
@@ -188,7 +193,8 @@ class SharedTranscodeTests(unittest.TestCase):
                     self.assertEqual(stdout.getvalue(), '')
                     self.assertNotIn('MESON8B_SHARED_READY', stderr.getvalue())
                     if failure in ('module', 'budget', 'source_budget', 'packet_budget',
-                                   'vfr', 'missing_pts', 'duplicate_pts', 'launcher_contract') or \
+                                   'vfr', 'missing_pts', 'duplicate_pts', 'display_matrix', 'rotate',
+                                   'launcher_contract') or \
                             failure.startswith('control_'):
                         contract.assert_called_once_with('meson8b-gst-stream')
                     if failure in ('budget', 'source_budget', 'packet_budget') or \
@@ -219,6 +225,49 @@ class SharedTranscodeTests(unittest.TestCase):
         with patch.object(shared.subprocess, 'run', side_effect=subprocess.CalledProcessError(2, [])), \
                 self.assertRaises(subprocess.CalledProcessError):
             shared.validate_stream_launcher('/sdk-launcher')
+
+    def test_sw_mix_declines_before_ready_and_hardware_direct_can_proceed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.mp4'
+            source.write_bytes(b'input')
+            for sw_mix, width, height, bitrate, admitted in [
+                    ('Y', 640, 360, 500000, False), ('Y', 320, 240, 100000, False),
+                    ('?', 640, 360, 500000, False), ('N', 640, 360, 500000, True),
+                    ('Y', 640, 360, 500001, True), ('Y', 642, 360, 500000, True),
+                    ('Y', 640, 362, 500000, True)]:
+                data = {'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'h264',
+                                     'width': width, 'height': height, 'avg_frame_rate': '30/1',
+                                     'time_base': '1/90000', 'nb_read_packets': '3'}],
+                        'format': {'format_name': 'mov,mp4', 'duration': '0.1'},
+                        'packets': [{'stream_index': 0, 'pts': pts} for pts in (0, 6000, 3000)]}
+                def parameter(path, *args, **kwargs):
+                    return {'capture_buffers': '5', 'h264_extra_buffers': '2',
+                            'sw_mix': sw_mix}.get(path.name, 'Y')
+                with self.subTest(sw_mix=sw_mix, size=(width, height), bitrate=bitrate), \
+                        patch.object(sys, 'argv', ['shared-transcode.py', str(source), '--stream-ts',
+                                                  '--bitrate', str(bitrate)]), \
+                        patch.object(sys, 'stderr', new_callable=io.StringIO) as stderr, \
+                        patch.object(shared.shutil, 'which', return_value='/gst-stream'), \
+                        patch.object(shared, 'validate_stream_launcher'), \
+                        patch.object(shared.Path, 'read_text', autospec=True, side_effect=parameter), \
+                        patch.object(shared, 'probe', return_value=data), \
+                        patch.dict(shared.CMA, {'input_budget': lambda *a, **kw: {
+                            'parameter_sets': [{'source': (width, height)}],
+                            'video_packets': 3, 'admissible': True}}), \
+                        patch.object(shared, 'video_device', return_value='/dev/video-encoder') as device, \
+                        patch.object(shared, 'require_direct_input'), \
+                        patch.object(shared.signal, 'signal'), \
+                        patch.object(shared.os, 'execvp') as execute:
+                    if admitted:
+                        shared.main()
+                        execute.assert_called_once()
+                        self.assertEqual(stderr.getvalue(), 'MESON8B_SHARED_READY frames=3\n')
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'SW_MIX'):
+                            shared.main()
+                        self.assertEqual(stderr.getvalue(), '')
+                        device.assert_not_called()
+                        execute.assert_not_called()
 
     def test_explicit_gop_overrides_the_existing_two_second_default(self):
         args = SimpleNamespace(gst_launch='gst-launch-1.0', input=Path('/input.mp4'),
@@ -647,6 +696,52 @@ int main(void) {
             broken['streams'][0][key] = value
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 shared.source_info(broken)
+
+    def test_display_matrices_and_rotation_tags_decline_before_pixel_transforms(self):
+        data = {'streams': [{'codec_type': 'video', 'codec_name': 'h264',
+                             'width': 64, 'height': 48, 'avg_frame_rate': '30/1',
+                             'nb_read_packets': '3'}],
+                'format': {'format_name': 'mov,mp4', 'duration': '0.1'}}
+        for rotation in ('90', '-90', '180', '270', '45', 'nan', 'N/A'):
+            broken = copy.deepcopy(data)
+            broken['streams'][0]['tags'] = {'rotate': rotation}
+            with self.subTest(rotation=rotation), self.assertRaisesRegex(ValueError, 'rotation'):
+                shared.source_info(broken)
+        for rotation in (0, 90, -90, 180):
+            broken = copy.deepcopy(data)
+            # A reflection or shear can report zero rotation: decline every display matrix.
+            broken['streams'][0]['side_data_list'] = [
+                {'side_data_type': 'Display Matrix', 'rotation': rotation}]
+            with self.subTest(matrix_rotation=rotation), \
+                    self.assertRaisesRegex(ValueError, 'display matrices'):
+                shared.source_info(broken)
+        for rotation in ('0', '360', '-720'):
+            accepted = copy.deepcopy(data)
+            accepted['streams'][0]['tags'] = {'rotate': rotation}
+            self.assertEqual(shared.source_info(accepted)[3], 3)
+
+    def test_real_rotated_mp4_keeps_official_ffmpeg_autorotation(self):
+        if not all(shared.shutil.which(tool) for tool in ('ffmpeg', 'ffprobe')):
+            self.skipTest('official FFmpeg and ffprobe are required')
+        with tempfile.TemporaryDirectory() as directory:
+            source, rotated = (Path(directory) / name for name in ('plain.mp4', 'rotated.mp4'))
+            subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                            'testsrc2=size=64x48:rate=30', '-frames:v', '3', '-c:v', 'libx264',
+                            '-threads', '1', '-pix_fmt', 'yuv420p', str(source)],
+                           check=True, capture_output=True, timeout=15)
+            subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-display_rotation', '90',
+                            '-i', str(source), '-map', '0', '-c', 'copy', str(rotated)],
+                           check=True, capture_output=True, timeout=15)
+            self.assertEqual(shared.source_info(shared.probe('ffprobe', source))[3], 3)
+            data = shared.probe('ffprobe', rotated)
+            self.assertTrue(any(item.get('side_data_type') == 'Display Matrix'
+                                for item in data['streams'][0].get('side_data_list', [])))
+            with self.assertRaisesRegex(ValueError, 'display matrices'):
+                shared.source_info(data)
+            auto = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(rotated),
+                                   '-frames:v', '1', '-f', 'framehash', 'pipe:1'],
+                                  check=True, capture_output=True, text=True, timeout=15)
+            self.assertIn('#dimensions 0: 48x64', auto.stdout)
 
     def test_complete_packet_count_does_not_hide_wrong_output_format(self):
         video = {'codec_type': 'video', 'codec_name': 'hevc', 'width': 1920, 'height': 1080}

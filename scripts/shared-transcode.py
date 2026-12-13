@@ -44,6 +44,17 @@ def source_info(data):
     if 'mov' not in data['format']['format_name'].split(','):
         raise ValueError('input must use the MP4 container')
     video = videos[0]
+    # qtdemux forwards orientation tags; this pipeline does not transform pixels.
+    # Preserve ordinary FFmpeg's autorotation by declining these inputs before READY.
+    if any(item.get('side_data_type') == 'Display Matrix'
+           for item in video.get('side_data_list', [])):
+        raise ValueError('shared transcoding cannot preserve MP4 display matrices')
+    try:
+        rotation = Fraction(str(video.get('tags', {}).get('rotate', 0)))
+    except (TypeError, ValueError, ZeroDivisionError) as error:
+        raise ValueError('input has invalid video rotation metadata') from error
+    if rotation % 360:
+        raise ValueError('shared transcoding cannot preserve video rotation')
     try:
         rate = Fraction(video['avg_frame_rate'])
         frames = int(video['nb_read_packets'])
@@ -359,6 +370,12 @@ def main():
             raise ValueError('GE2D supports up to 4:1 downscaling per axis')
         expected_video = dict(video, width=output_size[0], height=output_size[1])
     if args.stream_ts:
+        width, height = output_size or source_size
+        # The native client uses NV12M with default rate control. This low-rate
+        # configuration selects software motion estimation, which strict input rejects.
+        if (width <= 640 and height <= 360 and args.bitrate <= 500000 and
+                Path('/sys/module/meson_venc/parameters/sw_mix').read_text().strip() != 'N'):
+            raise ValueError('shared direct input cannot use SW_MIX at this size and bitrate')
         args.encoder_device = video_device('meson-video-encoder')
         require_direct_input(args.encoder_device)
     budget_options = {'encoder_staging': False} if args.stream_ts else {}
