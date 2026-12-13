@@ -235,8 +235,7 @@ class SharedTranscodeTests(unittest.TestCase):
         self.assertIn('extra-controls=controls,video_bitrate=4000000,video_gop_size=90,'
                       'meson8b_direct_input=1', shared.gst_command(args, video, [], rate=30))
         self.assertIn('name=meson8b-encoder', shared.gst_command(args, video, [], rate=30))
-        self.assertIn('device="/dev/video-decoder"', shared.gst_command(args, video, [], rate=30))
-        self.assertIn('device="/dev/video-encoder"', shared.gst_command(args, video, [], rate=30))
+        self.assertFalse(any(arg.startswith('device=') for arg in shared.gst_command(args, video, [], rate=30)))
         args.stream_ts = False
         self.assertNotIn('name=meson8b-encoder', shared.gst_command(args, video, [], rate=30))
 

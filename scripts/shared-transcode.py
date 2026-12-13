@@ -145,8 +145,6 @@ def gst_command(args, video, audio, rate, output_size=None):
     command += [
         '!', 'v4l2' + codec + 'dec',
         'capture-io-mode=dmabuf', 'output-io-mode=mmap']
-    if getattr(args, 'stream_ts', False):
-        command += ['device=' + gst_path(args.decoder_device)]
     raw_caps = 'video/x-raw,format=NV12'
     if output_size:
         width, height = output_size
@@ -156,7 +154,7 @@ def gst_command(args, video, audio, rate, output_size=None):
         raw_caps += f',colorimetry={color}'
     command += ['!', raw_caps, '!', 'v4l2h264enc']
     if getattr(args, 'stream_ts', False):
-        command += ['name=meson8b-encoder', 'device=' + gst_path(args.encoder_device)]
+        command += ['name=meson8b-encoder']
     command += [
         'output-io-mode=dmabuf-import',
         # GStreamer stops on the first rejected level; firmware emits only 4.0.
