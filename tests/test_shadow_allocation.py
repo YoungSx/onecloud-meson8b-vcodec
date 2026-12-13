@@ -1,4 +1,4 @@
-"""GE2D slots need no cache alias; NEON and capture_stage keep a read alias."""
+"""Real source-slot allocation preserves DMA ownership and coherent CPU paths."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ShadowAllocationTests(unittest.TestCase):
-    def test_coherent_ge2d_and_cached_neon_cleanup(self):
+    def test_coherent_and_hardware_only_fallback_cleanup(self):
         source = (ROOT / 'vdec/meson8b-capture.c').read_text()
         body = source[source.index('static void amvdec_shadow_free('):
                       source.index('typedef void (*amvdec_swap64_t)')]
@@ -19,35 +19,74 @@ class ShadowAllocationTests(unittest.TestCase):
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-typedef uint32_t u32;typedef uintptr_t dma_addr_t;
+typedef uint32_t u32;typedef uint64_t u64;typedef uint64_t dma_addr_t;
 #define PAGE_SIZE 4096
 #define PAGE_SHIFT 12
 #define PAGE_ALIGN(n) (((n)+PAGE_SIZE-1)&~(PAGE_SIZE-1))
 #define GFP_KERNEL 0
+#define U32_MAX UINT32_MAX
+#define __GFP_NOWARN 1
+#define __GFP_HIGHMEM 2
+#define __GFP_DIRECT_RECLAIM 4
+#define __GFP_IO 8
+#define __GFP_NORETRY 16
+#define __GFP_ZERO 32
+#define __GFP_FS 64
+#define __GFP_KSWAPD_RECLAIM 128
+#define __GFP_MOVABLE 256
+#define DMA_BIDIRECTIONAL 3
+#define VDEC_REVISION_MESON8B 1
+#define V4L2_PIX_FMT_MJPEG 1
+#define IS_ALIGNED(n,a) (!((n)&((a)-1)))
 #define VM_MAP 1
 #define PAGE_KERNEL 2
 #define dev_err(...) ((void)0)
 struct page {int index;};
 struct device {int unused;};
-struct amvdec_core {struct device *dev;void *ge2d_dev;u32 pool_slots,pool_bytes;};
+struct platform {int revision;};
+struct format {u32 pixfmt;};
+struct amvdec_core {struct device *dev;struct platform *platform;void *ge2d_dev;u32 pool_slots,pool_bytes;};
 
-struct amvdec_shadow {void *vaddr,*cached;dma_addr_t paddr;u32 size,luma,width,height;};
+struct amvdec_shadow {void *vaddr,*cached;struct page *pages;dma_addr_t paddr;u32 size,luma,width,height;};
 struct amvdec_frame_pool {struct amvdec_shadow slot[2],capture_stage;int state;};
-struct amvdec_session {struct amvdec_core *core;struct amvdec_frame_pool pool;};
+struct amvdec_session {struct amvdec_core *core;struct format *fmt_out;struct amvdec_frame_pool pool;};
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 static void amvdec_pool_forget_pictures(struct amvdec_frame_pool *p){(void)p;}
 static void meson8b_pool_reset(int *state,int n){*state=n;}
 static unsigned allocations,frees,arrays,maps,unmaps,pages_seen;
 static int fail_at;
-static bool highmem;
+static bool highmem,page_fail,map_fail,mapped,hardware_active;
+static unsigned page_allocations,page_frees,dma_maps,dma_unmaps,barriers;
+static dma_addr_t address=0x30000000;
+static struct page ordinary_page;
+static unsigned char ordinary[4194304];
+#define dma_wmb() (barriers++)
 static unsigned char canvas[3145728],cached_buf[3145728];
 static struct page pages[768];
 static void *dma_alloc_coherent(struct device *d,u32 n,dma_addr_t *a,int g){
- (void)d;assert(n==sizeof(canvas)&&!g);allocations++;if(fail_at==1)return NULL;*a=0x30000000;return canvas;
+ (void)d;assert(n==sizeof(canvas)&&!g);allocations++;if(fail_at==1)return NULL;*a=address;return canvas;
 }
 static void dma_free_coherent(struct device *d,u32 n,void *v,dma_addr_t a){
- (void)d;assert(n==sizeof(canvas)&&v==canvas&&a==0x30000000);frees++;
+ (void)d;assert(!hardware_active&&n==sizeof(canvas)&&v==canvas&&a==address);frees++;
 }
+static unsigned get_order(u32 n){unsigned order=0;n=(n-1)/PAGE_SIZE;while(n){n>>=1;order++;}return order;}
+static struct page *alloc_pages(unsigned flags,unsigned order){
+ assert(fail_at==1&&order==10);
+ assert(flags==(__GFP_HIGHMEM|__GFP_DIRECT_RECLAIM|__GFP_IO|__GFP_NORETRY|__GFP_NOWARN|__GFP_ZERO));
+ assert(!(flags&(__GFP_FS|__GFP_KSWAPD_RECLAIM|__GFP_MOVABLE)));
+ page_allocations++;if(page_fail)return NULL;memset(ordinary,0,sizeof(ordinary));return &ordinary_page;
+}
+static dma_addr_t dma_map_page(struct device *d,struct page *p,unsigned offset,u32 size,int dir){
+ (void)d;assert(p==&ordinary_page&&!offset&&size==sizeof(canvas)&&dir==DMA_BIDIRECTIONAL&&!mapped);
+ for(unsigned i=0;i<sizeof(ordinary);i++)assert(!ordinary[i]);
+ dma_maps++;mapped=!map_fail;return map_fail?UINT64_MAX:address;
+}
+static bool dma_mapping_error(struct device *d,dma_addr_t a){(void)d;assert(a==(map_fail?UINT64_MAX:address));return map_fail;}
+static void dma_unmap_page(struct device *d,dma_addr_t a,u32 size,int dir){
+ (void)d;assert(!hardware_active&&mapped&&a==address&&size==sizeof(canvas)&&dir==DMA_BIDIRECTIONAL);
+ mapped=false;dma_unmaps++;
+}
+static void __free_pages(struct page *p,unsigned order){assert(!hardware_active&&!mapped&&p==&ordinary_page&&order==10);page_frees++;}
 static void *kmalloc_array(unsigned n,unsigned size,int g){
  assert(n==768&&size==sizeof(struct page *)&&!g);arrays++;return fail_at==2?NULL:calloc(n,size);
 }
@@ -58,10 +97,11 @@ static struct page *virt_to_page(void *p){assert(!highmem);pages_seen++;return &
 static void *vmap(struct page **p,unsigned n,int flags,int prot){
  assert(n==768&&flags==VM_MAP&&prot==PAGE_KERNEL);for(unsigned i=0;i<n;i++)assert(p[i]==&pages[i]);maps++;return fail_at==3?NULL:cached_buf;
 }
-static void vunmap(void *p){assert(p==cached_buf);unmaps++;}
+static void vunmap(void *p){assert(!hardware_active&&p==cached_buf);unmaps++;}
 ''' + body + source[source.index('static void amvdec_pool_free_slots('):source.index('static void amvdec_pool_work(')] + r'''
 int main(void){
- struct device d={0};struct amvdec_core c={.dev=&d};struct amvdec_session s={.core=&c};
+ struct device d={0};struct platform platform={1};struct format format={2};
+ struct amvdec_core c={.dev=&d,.platform=&platform};struct amvdec_session s={.core=&c,.fmt_out=&format};
  for(unsigned cached=0;cached<2;cached++)for(unsigned high=0;high<2;high++){
   c.ge2d_dev=cached?NULL:&c;highmem=high;fail_at=0;struct amvdec_shadow sh={0};
   unsigned a=arrays,m=maps,u=unmaps,f=frees,p=pages_seen;
@@ -86,7 +126,46 @@ int main(void){
  c.pool_slots=1;c.pool_bytes=sizeof(canvas)*2;s.pool.state=1;unsigned before=frees;
  amvdec_pool_free_slots(&s);
  assert(frees==before+2&&!c.pool_bytes&&!c.pool_slots&&!s.pool.state);
- assert(!s.pool.slot[0].vaddr&&!s.pool.capture_stage.vaddr);return 0;
+ assert(!s.pool.slot[0].vaddr&&!s.pool.capture_stage.vaddr);
+ /* Ordinary HIGHMEM pages never acquire a CPU alias, and keep DMA ownership. */
+ fail_at=1;unsigned arrays_before=arrays,maps_before=maps,frees_before=frees;
+ assert(!amvdec_shadow_alloc(&s,&s.pool.slot[0],2097152,false));
+ assert(s.pool.slot[0].pages==&ordinary_page&&!s.pool.slot[0].vaddr&&!s.pool.slot[0].cached&&mapped);
+ assert(s.pool.slot[0].paddr==address&&s.pool.slot[0].size==sizeof(canvas)&&s.pool.slot[0].luma==2097152);
+ assert(arrays==arrays_before&&maps==maps_before&&frees==frees_before&&dma_maps==1);
+ hardware_active=true;ordinary[2097152]=0x5a;assert(mapped&&ordinary[2097152]==0x5a);
+ hardware_active=false;c.pool_slots=1;c.pool_bytes=sizeof(canvas);s.pool.state=1;
+ amvdec_pool_free_slots(&s);assert(!mapped&&dma_unmaps==1&&page_frees==1&&!c.pool_bytes&&!c.pool_slots&&!s.pool.slot[0].size);
+ amvdec_pool_free_slots(&s);assert(dma_unmaps==1&&page_frees==1);
+ /* CMA failure cannot introduce pages into CPU-read sources or staging. */
+ unsigned attempts_before=page_allocations;
+ for(unsigned mode=0;mode<4;mode++){
+  struct amvdec_shadow sh={0};c.ge2d_dev=mode==0?NULL:&c;platform.revision=mode==1?2:1;format.pixfmt=mode==2?1:2;
+  assert(amvdec_shadow_alloc(&s,&sh,2097152,mode==3)==-ENOMEM);
+  assert(!sh.size&&!sh.vaddr&&!sh.cached&&!sh.pages);
+ }
+ assert(page_allocations==attempts_before);c.ge2d_dev=&c;platform.revision=1;format.pixfmt=2;
+ for(unsigned failure=0;failure<2;failure++){
+  struct amvdec_shadow sh={0};page_fail=failure==0;map_fail=failure==1;
+  unsigned pf=page_frees,du=dma_unmaps;
+  assert(amvdec_shadow_alloc(&s,&sh,2097152,false)==-ENOMEM);
+  assert(!sh.size&&!sh.pages&&!mapped&&page_frees==pf+(failure==1)&&dma_unmaps==du);
+ }
+ page_fail=map_fail=false;
+ /* Reject DMA addresses outside the canvas aperture, unwinding once. */
+ for(unsigned backend=0;backend<2;backend++)for(unsigned invalid=0;invalid<2;invalid++){
+  struct amvdec_shadow sh={0};fail_at=backend?1:0;address=invalid?UINT64_C(0xffe00000):UINT64_C(0x30000001);
+  unsigned cf=frees,pf=page_frees,du=dma_unmaps;
+  assert(amvdec_shadow_alloc(&s,&sh,2097152,false)==-EINVAL);
+  assert(!sh.size&&!sh.pages&&!sh.vaddr&&!mapped&&frees==cf+!backend&&page_frees==pf+backend&&dma_unmaps==du+backend);
+ }
+ for(unsigned backend=0;backend<2;backend++){
+  struct amvdec_shadow sh={0};fail_at=backend?1:0;address=UINT64_C(0xffd00000);
+  assert(!amvdec_shadow_alloc(&s,&sh,2097152,false));amvdec_shadow_free(&s,&sh);
+ }
+ unsigned attempts=allocations;struct amvdec_shadow sh={0};
+ assert(amvdec_shadow_alloc(&s,&sh,0,false)==-EINVAL&&amvdec_shadow_alloc(&s,&sh,UINT32_MAX,false)==-EINVAL);
+ assert(allocations==attempts&&!sh.size&&!mapped&&barriers==9);return 0;
 }
 '''
         with tempfile.TemporaryDirectory() as directory:

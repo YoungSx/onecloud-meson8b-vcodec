@@ -385,7 +385,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_h264.c
-@@ -0,0 +1,802 @@
+@@ -0,0 +1,867 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2019 BayLibre, SAS
@@ -554,6 +554,7 @@
 +
 +	/* Buffer for the H.264 references MV */
 +	void      *ref_vaddr;
++	struct page *ref_pages;
 +	dma_addr_t ref_paddr;
 +	u32	   ref_size;
 +
@@ -593,6 +594,76 @@
 +		amvdec_write_dos(core, AV_SCRATCH_7, buf_idx + 1);
 +	else
 +		amvdec_write_dos(core, AV_SCRATCH_8, buf_idx + 1);
++}
++
++/* Called while firmware waits for source-change acknowledgement, or after stop. */
++static void codec_h264_free_references(struct amvdec_core *core,
++				       struct codec_h264 *h264)
++{
++	if (h264->ref_pages) {
++		dma_unmap_page(core->dev, h264->ref_paddr, h264->ref_size, DMA_BIDIRECTIONAL);
++		__free_pages(h264->ref_pages, get_order(h264->ref_size));
++	} else if (h264->ref_vaddr) {
++		dma_free_coherent(core->dev, h264->ref_size, h264->ref_vaddr,
++				  h264->ref_paddr);
++	}
++
++	h264->ref_vaddr = NULL;
++	h264->ref_pages = NULL;
++	h264->ref_paddr = 0;
++	h264->ref_size = 0;
++}
++
++static int codec_h264_alloc_references(struct amvdec_core *core,
++				      struct codec_h264 *h264, u32 size)
++{
++	struct page *pages = NULL;
++	dma_addr_t address;
++	void *buffer;
++
++	if (!size || size > U32_MAX - (PAGE_SIZE - 1))
++		return -EINVAL;
++
++	buffer = dma_alloc_coherent(core->dev, size, &address, GFP_KERNEL);
++	if (!buffer && core->platform->revision == VDEC_REVISION_MESON8B) {
++		/*
++		 * Firmware reads and writes one contiguous MV region; the CPU
++		 * never accesses it after initialization. Ordinary unmovable pages
++		 * avoid CMA; HIGHMEM needs no persistent CPU alias. ZERO initializes
++		 * every page before DMA mapping transfers ownership to the device.
++		 * IO is required for async compaction in 5.15; NORETRY bounds its
++		 * attempts. Reclaim may use swap, but no FS or KSWAPD flag is set.
++		 */
++		pages = alloc_pages(__GFP_HIGHMEM | __GFP_DIRECT_RECLAIM | __GFP_IO |
++				    __GFP_NORETRY | __GFP_NOWARN | __GFP_ZERO,
++				    get_order(size));
++		if (!pages)
++			return -ENOMEM;
++		address = dma_map_page(core->dev, pages, 0, size, DMA_BIDIRECTIONAL);
++		if (dma_mapping_error(core->dev, address)) {
++			__free_pages(pages, get_order(size));
++			return -ENOMEM;
++		}
++	} else if (!buffer) {
++		return -ENOMEM;
++	}
++
++	/* AV_SCRATCH_4 contains an exclusive end address, also in 32 bits. */
++	if (!IS_ALIGNED(address, PAGE_SIZE) || (u64)address > (u64)U32_MAX - size) {
++		if (pages) {
++			dma_unmap_page(core->dev, address, size, DMA_BIDIRECTIONAL);
++			__free_pages(pages, get_order(size));
++		} else {
++			dma_free_coherent(core->dev, size, buffer, address);
++		}
++		return -EINVAL;
++	}
++	dma_wmb();
++	h264->ref_vaddr = buffer;
++	h264->ref_pages = pages;
++	h264->ref_paddr = address;
++	h264->ref_size = size;
++	return 0;
 +}
 +
 +static int codec_h264_start(struct amvdec_session *sess)
@@ -684,9 +755,7 @@
 +		dma_free_coherent(core->dev, SIZE_WORKSPACE,
 +				  h264->workspace_vaddr, h264->workspace_paddr);
 +
-+	if (h264->ref_vaddr)
-+		dma_free_coherent(core->dev, h264->ref_size,
-+				  h264->ref_vaddr, h264->ref_paddr);
++	codec_h264_free_references(core, h264);
 +
 +	if (h264->sei_vaddr)
 +		dma_free_coherent(core->dev, SIZE_SEI,
@@ -821,14 +890,10 @@
 +	mb_height = ALIGN(h264->mb_height, 4);
 +	mb_total = mb_width * mb_height;
 +
-+	if (h264->ref_vaddr) {
-+		dma_free_coherent(core->dev, h264->ref_size, h264->ref_vaddr, h264->ref_paddr);
-+		h264->ref_vaddr = NULL;
-+	}
-+	h264->ref_size = mb_total * MB_MV_SIZE * h264->max_refs;
-+	h264->ref_vaddr =
-+	    dma_alloc_coherent(core->dev, h264->ref_size, &h264->ref_paddr, GFP_KERNEL);
-+	if (!h264->ref_vaddr) {
++	codec_h264_free_references(core, h264);
++	ret = codec_h264_alloc_references(core, h264, mb_total * MB_MV_SIZE * h264->max_refs);
++	if (ret) {
++		dev_err(core->dev, "Failed to allocate H.264 MV references: %d\n", ret);
 +		amvdec_abort(sess);
 +		return;
 +	}
@@ -17823,7 +17888,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,863 @@
+@@ -0,0 +1,906 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -17855,45 +17920,84 @@
 +{
 +	if (shadow->cached)
 +		vunmap(shadow->cached);
-+	dma_free_coherent(sess->core->dev, shadow->size,
-+			  shadow->vaddr, shadow->paddr);
++	if (shadow->pages) {
++		dma_unmap_page(sess->core->dev, shadow->paddr, shadow->size,
++			       DMA_BIDIRECTIONAL);
++		__free_pages(shadow->pages, get_order(shadow->size));
++	} else if (shadow->vaddr) {
++		dma_free_coherent(sess->core->dev, shadow->size,
++				  shadow->vaddr, shadow->paddr);
++	}
 +	memset(shadow, 0, sizeof(*shadow));
 +}
 +
 +/*
-+ * The VDEC canvas must be physically contiguous, so it lives in a
-+ * dma_alloc_coherent() block. On this non-coherent SoC that mapping is
++ * The VDEC canvas must be physically contiguous. Its coherent mapping is
 + * uncached, which made the CPU byte-order copy read at uncached speed and
 + * dominate the whole decode cost. Hardware is the only writer of this
 + * buffer; the CPU only reads it. The default NEON path retains a cached
-+ * read alias pending a HighMem-capable noncoherent allocator. VDEC->GE2D
-+ * slots need no alias (their rare CPU fallback reads the coherent mapping);
-+ * capture_stage keeps a read-only cached alias invalidated before CPU copy.
++ * read alias. VDEC->GE2D source slots need no CPU mapping and may fall back
++ * to ordinary contiguous pages if CMA is fragmented. DMA owns those pages
++ * from their zeroed initialization until hardware stops; CPU fallback is
++ * unavailable for them. capture_stage always retains the coherent mapping
++ * and a read-only cached alias invalidated before CPU copy.
 + */
 +static int amvdec_shadow_alloc(struct amvdec_session *sess,
 +			       struct amvdec_shadow *shadow, u32 luma,
 +			       bool cached)
 +{
-+	unsigned int npages = PAGE_ALIGN(luma + luma / 2) >> PAGE_SHIFT;
++	unsigned int npages;
 +	struct page **pages;
 +	unsigned int i;
 +	struct device *dev = sess->core->dev;
 +
++	if (!luma || (u64)luma + luma / 2 > U32_MAX - (PAGE_SIZE - 1))
++		return -EINVAL;
++	npages = PAGE_ALIGN(luma + luma / 2) >> PAGE_SHIFT;
 +	shadow->size = luma + luma / 2;
 +	shadow->vaddr = dma_alloc_coherent(dev, shadow->size,
 +					   &shadow->paddr, GFP_KERNEL);
 +	if (!shadow->vaddr) {
-+		/* CMA exhaustion: fail loudly rather than decode into
-+		 * missing canvases (observed as silent tail-frame loss). */
-+		dev_err(dev, "shadow canvas alloc of %u bytes failed (CMA pressure?)\n",
-+			shadow->size);
-+		return -ENOMEM;
++		if (!cached && sess->core->ge2d_dev &&
++		    sess->core->platform->revision == VDEC_REVISION_MESON8B &&
++		    sess->fmt_out->pixfmt != V4L2_PIX_FMT_MJPEG) {
++			/*
++			 * HIGHMEM needs no persistent CPU alias. IO permits bounded
++			 * compaction on 5.15; reclaim may use swap, but not filesystem
++			 * reclaim or kswapd. ZERO completes before DMA takes ownership.
++			 */
++			shadow->pages = alloc_pages(__GFP_HIGHMEM | __GFP_DIRECT_RECLAIM |
++						    __GFP_IO | __GFP_NORETRY |
++						    __GFP_NOWARN | __GFP_ZERO,
++						    get_order(shadow->size));
++			if (shadow->pages) {
++				shadow->paddr = dma_map_page(dev, shadow->pages, 0,
++							    shadow->size, DMA_BIDIRECTIONAL);
++				if (dma_mapping_error(dev, shadow->paddr)) {
++					__free_pages(shadow->pages, get_order(shadow->size));
++					shadow->pages = NULL;
++				}
++			}
++		}
++		if (!shadow->pages) {
++			dev_err(dev, "shadow canvas alloc of %u contiguous bytes failed\n",
++				shadow->size);
++			memset(shadow, 0, sizeof(*shadow));
++			return -ENOMEM;
++		}
++	}
++	if (!IS_ALIGNED(shadow->paddr, PAGE_SIZE) ||
++	    (u64)shadow->paddr + shadow->size > (u64)U32_MAX + 1) {
++		amvdec_shadow_free(sess, shadow);
++		return -EINVAL;
 +	}
 +	shadow->luma = luma;
 +	shadow->width = 0;
 +	shadow->height = 0;
-+	if (!cached)
++	if (!cached) {
++		dma_wmb();
 +		return 0;
++	}
 +
 +	pages = kmalloc_array(npages, sizeof(*pages), GFP_KERNEL);
 +	if (!pages) {
@@ -17916,6 +18020,7 @@
 +		return -ENOMEM;
 +	}
 +
++	dma_wmb();
 +	return 0;
 +}
 +
@@ -18059,6 +18164,9 @@
 +	unsigned int i, acquired = 0;
 +	int ret;
 +
++	/* A pages-backed source stays DMA-owned throughout its reference life. */
++	if (!shadow->vaddr)
++		return -EOPNOTSUPP;
 +	/* A DMA-BUF fallback writes through its CPU mapping after GE2D has stopped. */
 +	for (i = 0; i < vb->num_planes; i++) {
 +		if (!vb->planes[i].dbuf)
@@ -18177,7 +18285,7 @@
 +	ret = -EOPNOTSUPP;
 +	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MJPEG)
 +		goto fallback;
-+	if (!shadow->vaddr || shadow->luma < stride * height ||
++	if (!shadow->size || shadow->luma < stride * height ||
 +	    shadow->size < shadow->luma + stride * height / 2 ||
 +	    (u64)shadow->paddr + shadow->size > (u64)U32_MAX + 1)
 +		return -EINVAL;
@@ -18342,7 +18450,7 @@
 +
 +	amvdec_pool_forget_pictures(pool);
 +	for (i = 0; i < ARRAY_SIZE(pool->slot); i++)
-+		if (pool->slot[i].vaddr)
++		if (pool->slot[i].size)
 +			amvdec_shadow_free(sess, &pool->slot[i]);
 +	if (pool->capture_stage.vaddr)
 +		amvdec_shadow_free(sess, &pool->capture_stage);
@@ -18391,7 +18499,7 @@
 +					  !sess->core->ge2d_dev);
 +		if (ret) {
 +			dev_err(sess->core->dev,
-+				"frame pool of %u slots needs %u bytes of CMA each; got %u slots\n",
++				"frame pool of %u slots needs %u contiguous bytes each; got %u slots\n",
 +				count, luma + luma / 2, i);
 +			/* Hardware may still reference every previously published slot. */
 +			while (i > pool->state.count) {
@@ -21415,7 +21523,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,448 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -21482,6 +21590,8 @@
 +struct amvdec_shadow {
 +	void *vaddr;
 +	void *cached;
++	/* Streaming DMA backing for hardware-only GE2D source slots. */
++	struct page *pages;
 +	dma_addr_t paddr;
 +	u32 size;
 +	u32 luma;
@@ -21534,7 +21644,7 @@
 + *
 + * The canvases point at these slots, not at the CAPTURE buffers: a picture
 + * is converted into the next CAPTURE buffer userspace queues. Firmware pool
-+ * CMA depends on the stream; contiguous CAPTURE allocations/imports add their
++ * memory depends on the stream; contiguous CAPTURE allocations/imports add their
 + * own memory on top, according to the buffers userspace requests.
 + *
 + * @lock: protects the members below

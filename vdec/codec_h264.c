@@ -166,6 +166,7 @@ struct codec_h264 {
 
 	/* Buffer for the H.264 references MV */
 	void      *ref_vaddr;
+	struct page *ref_pages;
 	dma_addr_t ref_paddr;
 	u32	   ref_size;
 
@@ -205,6 +206,76 @@ static void codec_h264_recycle(struct amvdec_core *core, u32 buf_idx)
 		amvdec_write_dos(core, AV_SCRATCH_7, buf_idx + 1);
 	else
 		amvdec_write_dos(core, AV_SCRATCH_8, buf_idx + 1);
+}
+
+/* Called while firmware waits for source-change acknowledgement, or after stop. */
+static void codec_h264_free_references(struct amvdec_core *core,
+				       struct codec_h264 *h264)
+{
+	if (h264->ref_pages) {
+		dma_unmap_page(core->dev, h264->ref_paddr, h264->ref_size, DMA_BIDIRECTIONAL);
+		__free_pages(h264->ref_pages, get_order(h264->ref_size));
+	} else if (h264->ref_vaddr) {
+		dma_free_coherent(core->dev, h264->ref_size, h264->ref_vaddr,
+				  h264->ref_paddr);
+	}
+
+	h264->ref_vaddr = NULL;
+	h264->ref_pages = NULL;
+	h264->ref_paddr = 0;
+	h264->ref_size = 0;
+}
+
+static int codec_h264_alloc_references(struct amvdec_core *core,
+				      struct codec_h264 *h264, u32 size)
+{
+	struct page *pages = NULL;
+	dma_addr_t address;
+	void *buffer;
+
+	if (!size || size > U32_MAX - (PAGE_SIZE - 1))
+		return -EINVAL;
+
+	buffer = dma_alloc_coherent(core->dev, size, &address, GFP_KERNEL);
+	if (!buffer && core->platform->revision == VDEC_REVISION_MESON8B) {
+		/*
+		 * Firmware reads and writes one contiguous MV region; the CPU
+		 * never accesses it after initialization. Ordinary unmovable pages
+		 * avoid CMA; HIGHMEM needs no persistent CPU alias. ZERO initializes
+		 * every page before DMA mapping transfers ownership to the device.
+		 * IO is required for async compaction in 5.15; NORETRY bounds its
+		 * attempts. Reclaim may use swap, but no FS or KSWAPD flag is set.
+		 */
+		pages = alloc_pages(__GFP_HIGHMEM | __GFP_DIRECT_RECLAIM | __GFP_IO |
+				    __GFP_NORETRY | __GFP_NOWARN | __GFP_ZERO,
+				    get_order(size));
+		if (!pages)
+			return -ENOMEM;
+		address = dma_map_page(core->dev, pages, 0, size, DMA_BIDIRECTIONAL);
+		if (dma_mapping_error(core->dev, address)) {
+			__free_pages(pages, get_order(size));
+			return -ENOMEM;
+		}
+	} else if (!buffer) {
+		return -ENOMEM;
+	}
+
+	/* AV_SCRATCH_4 contains an exclusive end address, also in 32 bits. */
+	if (!IS_ALIGNED(address, PAGE_SIZE) || (u64)address > (u64)U32_MAX - size) {
+		if (pages) {
+			dma_unmap_page(core->dev, address, size, DMA_BIDIRECTIONAL);
+			__free_pages(pages, get_order(size));
+		} else {
+			dma_free_coherent(core->dev, size, buffer, address);
+		}
+		return -EINVAL;
+	}
+	dma_wmb();
+	h264->ref_vaddr = buffer;
+	h264->ref_pages = pages;
+	h264->ref_paddr = address;
+	h264->ref_size = size;
+	return 0;
 }
 
 static int codec_h264_start(struct amvdec_session *sess)
@@ -296,9 +367,7 @@ static int codec_h264_stop(struct amvdec_session *sess)
 		dma_free_coherent(core->dev, SIZE_WORKSPACE,
 				  h264->workspace_vaddr, h264->workspace_paddr);
 
-	if (h264->ref_vaddr)
-		dma_free_coherent(core->dev, h264->ref_size,
-				  h264->ref_vaddr, h264->ref_paddr);
+	codec_h264_free_references(core, h264);
 
 	if (h264->sei_vaddr)
 		dma_free_coherent(core->dev, SIZE_SEI,
@@ -433,14 +502,10 @@ static void codec_h264_resume(struct amvdec_session *sess)
 	mb_height = ALIGN(h264->mb_height, 4);
 	mb_total = mb_width * mb_height;
 
-	if (h264->ref_vaddr) {
-		dma_free_coherent(core->dev, h264->ref_size, h264->ref_vaddr, h264->ref_paddr);
-		h264->ref_vaddr = NULL;
-	}
-	h264->ref_size = mb_total * MB_MV_SIZE * h264->max_refs;
-	h264->ref_vaddr =
-	    dma_alloc_coherent(core->dev, h264->ref_size, &h264->ref_paddr, GFP_KERNEL);
-	if (!h264->ref_vaddr) {
+	codec_h264_free_references(core, h264);
+	ret = codec_h264_alloc_references(core, h264, mb_total * MB_MV_SIZE * h264->max_refs);
+	if (ret) {
+		dev_err(core->dev, "Failed to allocate H.264 MV references: %d\n", ret);
 		amvdec_abort(sess);
 		return;
 	}

@@ -29,45 +29,84 @@ static void amvdec_shadow_free(struct amvdec_session *sess,
 {
 	if (shadow->cached)
 		vunmap(shadow->cached);
-	dma_free_coherent(sess->core->dev, shadow->size,
-			  shadow->vaddr, shadow->paddr);
+	if (shadow->pages) {
+		dma_unmap_page(sess->core->dev, shadow->paddr, shadow->size,
+			       DMA_BIDIRECTIONAL);
+		__free_pages(shadow->pages, get_order(shadow->size));
+	} else if (shadow->vaddr) {
+		dma_free_coherent(sess->core->dev, shadow->size,
+				  shadow->vaddr, shadow->paddr);
+	}
 	memset(shadow, 0, sizeof(*shadow));
 }
 
 /*
- * The VDEC canvas must be physically contiguous, so it lives in a
- * dma_alloc_coherent() block. On this non-coherent SoC that mapping is
+ * The VDEC canvas must be physically contiguous. Its coherent mapping is
  * uncached, which made the CPU byte-order copy read at uncached speed and
  * dominate the whole decode cost. Hardware is the only writer of this
  * buffer; the CPU only reads it. The default NEON path retains a cached
- * read alias pending a HighMem-capable noncoherent allocator. VDEC->GE2D
- * slots need no alias (their rare CPU fallback reads the coherent mapping);
- * capture_stage keeps a read-only cached alias invalidated before CPU copy.
+ * read alias. VDEC->GE2D source slots need no CPU mapping and may fall back
+ * to ordinary contiguous pages if CMA is fragmented. DMA owns those pages
+ * from their zeroed initialization until hardware stops; CPU fallback is
+ * unavailable for them. capture_stage always retains the coherent mapping
+ * and a read-only cached alias invalidated before CPU copy.
  */
 static int amvdec_shadow_alloc(struct amvdec_session *sess,
 			       struct amvdec_shadow *shadow, u32 luma,
 			       bool cached)
 {
-	unsigned int npages = PAGE_ALIGN(luma + luma / 2) >> PAGE_SHIFT;
+	unsigned int npages;
 	struct page **pages;
 	unsigned int i;
 	struct device *dev = sess->core->dev;
 
+	if (!luma || (u64)luma + luma / 2 > U32_MAX - (PAGE_SIZE - 1))
+		return -EINVAL;
+	npages = PAGE_ALIGN(luma + luma / 2) >> PAGE_SHIFT;
 	shadow->size = luma + luma / 2;
 	shadow->vaddr = dma_alloc_coherent(dev, shadow->size,
 					   &shadow->paddr, GFP_KERNEL);
 	if (!shadow->vaddr) {
-		/* CMA exhaustion: fail loudly rather than decode into
-		 * missing canvases (observed as silent tail-frame loss). */
-		dev_err(dev, "shadow canvas alloc of %u bytes failed (CMA pressure?)\n",
-			shadow->size);
-		return -ENOMEM;
+		if (!cached && sess->core->ge2d_dev &&
+		    sess->core->platform->revision == VDEC_REVISION_MESON8B &&
+		    sess->fmt_out->pixfmt != V4L2_PIX_FMT_MJPEG) {
+			/*
+			 * HIGHMEM needs no persistent CPU alias. IO permits bounded
+			 * compaction on 5.15; reclaim may use swap, but not filesystem
+			 * reclaim or kswapd. ZERO completes before DMA takes ownership.
+			 */
+			shadow->pages = alloc_pages(__GFP_HIGHMEM | __GFP_DIRECT_RECLAIM |
+						    __GFP_IO | __GFP_NORETRY |
+						    __GFP_NOWARN | __GFP_ZERO,
+						    get_order(shadow->size));
+			if (shadow->pages) {
+				shadow->paddr = dma_map_page(dev, shadow->pages, 0,
+							    shadow->size, DMA_BIDIRECTIONAL);
+				if (dma_mapping_error(dev, shadow->paddr)) {
+					__free_pages(shadow->pages, get_order(shadow->size));
+					shadow->pages = NULL;
+				}
+			}
+		}
+		if (!shadow->pages) {
+			dev_err(dev, "shadow canvas alloc of %u contiguous bytes failed\n",
+				shadow->size);
+			memset(shadow, 0, sizeof(*shadow));
+			return -ENOMEM;
+		}
+	}
+	if (!IS_ALIGNED(shadow->paddr, PAGE_SIZE) ||
+	    (u64)shadow->paddr + shadow->size > (u64)U32_MAX + 1) {
+		amvdec_shadow_free(sess, shadow);
+		return -EINVAL;
 	}
 	shadow->luma = luma;
 	shadow->width = 0;
 	shadow->height = 0;
-	if (!cached)
+	if (!cached) {
+		dma_wmb();
 		return 0;
+	}
 
 	pages = kmalloc_array(npages, sizeof(*pages), GFP_KERNEL);
 	if (!pages) {
@@ -90,6 +129,7 @@ static int amvdec_shadow_alloc(struct amvdec_session *sess,
 		return -ENOMEM;
 	}
 
+	dma_wmb();
 	return 0;
 }
 
@@ -233,6 +273,9 @@ static int amvdec_cpu_capture(struct amvdec_session *sess,
 	unsigned int i, acquired = 0;
 	int ret;
 
+	/* A pages-backed source stays DMA-owned throughout its reference life. */
+	if (!shadow->vaddr)
+		return -EOPNOTSUPP;
 	/* A DMA-BUF fallback writes through its CPU mapping after GE2D has stopped. */
 	for (i = 0; i < vb->num_planes; i++) {
 		if (!vb->planes[i].dbuf)
@@ -351,7 +394,7 @@ static int amvdec_ge2d_capture(struct amvdec_session *sess,
 	ret = -EOPNOTSUPP;
 	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_MJPEG)
 		goto fallback;
-	if (!shadow->vaddr || shadow->luma < stride * height ||
+	if (!shadow->size || shadow->luma < stride * height ||
 	    shadow->size < shadow->luma + stride * height / 2 ||
 	    (u64)shadow->paddr + shadow->size > (u64)U32_MAX + 1)
 		return -EINVAL;
@@ -516,7 +559,7 @@ static void amvdec_pool_free_slots(struct amvdec_session *sess)
 
 	amvdec_pool_forget_pictures(pool);
 	for (i = 0; i < ARRAY_SIZE(pool->slot); i++)
-		if (pool->slot[i].vaddr)
+		if (pool->slot[i].size)
 			amvdec_shadow_free(sess, &pool->slot[i]);
 	if (pool->capture_stage.vaddr)
 		amvdec_shadow_free(sess, &pool->capture_stage);
@@ -565,7 +608,7 @@ int amvdec_pool_prepare(struct amvdec_session *sess, u32 count)
 					  !sess->core->ge2d_dev);
 		if (ret) {
 			dev_err(sess->core->dev,
-				"frame pool of %u slots needs %u bytes of CMA each; got %u slots\n",
+				"frame pool of %u slots needs %u contiguous bytes each; got %u slots\n",
 				count, luma + luma / 2, i);
 			/* Hardware may still reference every previously published slot. */
 			while (i > pool->state.count) {

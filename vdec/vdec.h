@@ -64,6 +64,8 @@ struct amvdec_session;
 struct amvdec_shadow {
 	void *vaddr;
 	void *cached;
+	/* Streaming DMA backing for hardware-only GE2D source slots. */
+	struct page *pages;
 	dma_addr_t paddr;
 	u32 size;
 	u32 luma;
@@ -116,7 +118,7 @@ enum amvdec_pool_end {
  *
  * The canvases point at these slots, not at the CAPTURE buffers: a picture
  * is converted into the next CAPTURE buffer userspace queues. Firmware pool
- * CMA depends on the stream; contiguous CAPTURE allocations/imports add their
+ * memory depends on the stream; contiguous CAPTURE allocations/imports add their
  * own memory on top, according to the buffers userspace requests.
  *
  * @lock: protects the members below

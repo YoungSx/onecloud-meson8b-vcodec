@@ -356,6 +356,30 @@ int main(void){
    assert(c.ge2d_direct_frames==before_direct&&c.capture_copy_ns==before_copy);
   }
  }
+ /* DMA-only references convert in every GE2D destination mode without CPU reads. */
+ sh.vaddr=NULL;conversion_error=0;
+ for(unsigned mode=0;mode<3;mode++){
+  b.memory=mode==2?V4L2_MEMORY_DMABUF:1;
+  queue.mem_ops=mode==1?&vb2_dma_contig_memops:&cached_memops;
+  b.planes[0].dbuf=mode==2?&dbuf[0]:NULL;
+  b.planes[1].dbuf=mode==2?&dbuf[1]:NULL;
+  staged=mode==0;calls=cpu_calls;old_gpu=gpu_calls;
+  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b));
+  assert(cpu_calls==calls&&gpu_calls==old_gpu+1&&!cpu_access);
+ }
+ /* Unsupported CPU formats reject DMA-only sources before acquiring a plane. */
+ f.pixfmt=V4L2_PIX_FMT_MJPEG;
+ calls=cpu_calls;old_gpu=gpu_calls;old_begin=begin_calls;old_end=end_calls;
+ assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EOPNOTSUPP);
+ assert(cpu_calls==calls&&gpu_calls==old_gpu&&begin_calls==old_begin&&end_calls==old_end&&!cpu_access);
+ f.pixfmt=2;
+ /* An unavailable MMAP staging destination cannot force a CPU source read. */
+ b.memory=1;queue.mem_ops=&cached_memops;b.planes[0].dbuf=b.planes[1].dbuf=NULL;
+ output_luma=2048;b.planes[0].size=2048;b.planes[1].size=1024;allocation_error=-ENOMEM;
+ calls=cpu_calls;old_gpu=gpu_calls;old_begin=begin_calls;old_end=end_calls;
+ assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EOPNOTSUPP);
+ assert(cpu_calls==calls&&gpu_calls==old_gpu&&begin_calls==old_begin&&end_calls==old_end&&!cpu_access);
+ assert(!s.pool.capture_stage.vaddr&&!c.pool_bytes);
  if(s.pool.capture_stage.vaddr){
   c.pool_bytes-=s.pool.capture_stage.size;
   amvdec_shadow_free(&s,&s.pool.capture_stage);
