@@ -1229,6 +1229,8 @@ static int venc_configure_sw_mix(struct venc_ctx *ctx)
 		      ctx->rc_enable && ctx->rc_config.bitrate &&
 		      ctx->rc_config.bitrate <= 500000;
 	ctx->sw_reference_ready = false;
+	if (ctx->sw_mix && ctx->require_direct_input)
+		return -EOPNOTSUPP;
 	if (!ctx->sw_mix)
 		return 0;
 	return venc_sw_layout_init(&ctx->sw_layout, ctx->width, ctx->height, ctx->coded_width);
@@ -1727,6 +1729,8 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 			ctx->core->direct_frames++;
 			return 0;
 		}
+		if (ctx->require_direct_input)
+			return -EINVAL;
 		ret = venc_alloc_staging(ctx);
 		if (ret)
 			return ret;
@@ -1786,6 +1790,8 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 		ctx->core->direct_frames++;
 		return 0;
 	}
+	if (ctx->require_direct_input)
+		return -EINVAL;
 	ret = venc_alloc_staging(ctx);
 	if (ret)
 		return ret;
@@ -2651,6 +2657,10 @@ static int venc_try_ctrl(struct v4l2_ctrl *ctrl)
 	struct venc_ctx *ctx =
 		container_of(ctrl->handler, struct venc_ctx, ctrl_handler);
 
+	if (ctrl->id == V4L2_CID_MESON8B_DIRECT_INPUT && ctx->m2m_ctx &&
+	    vb2_is_busy(v4l2_m2m_get_src_vq(ctx->m2m_ctx)) &&
+	    ctx->require_direct_input != !!ctrl->val)
+		return -EBUSY;
 	/* MIN_QP masters the QP range cluster; both values are the new ones. */
 	if (ctrl->id == V4L2_CID_MPEG_VIDEO_H264_MIN_QP &&
 	    ctx->qp_range[0]->val > ctx->qp_range[1]->val)
@@ -2684,6 +2694,9 @@ static int venc_s_ctrl(struct v4l2_ctrl *ctrl)
 		container_of(ctrl->handler, struct venc_ctx, ctrl_handler);
 
 	switch (ctrl->id) {
+	case V4L2_CID_MESON8B_DIRECT_INPUT:
+		ctx->require_direct_input = ctrl->val;
+		break;
 	case V4L2_CID_JPEG_COMPRESSION_QUALITY:
 		ctx->jpeg_quality = ctrl->val;
 		break;
@@ -2739,6 +2752,17 @@ static const struct v4l2_ctrl_ops venc_ctrl_ops = {
 	.s_ctrl = venc_s_ctrl,
 };
 
+static const struct v4l2_ctrl_config venc_direct_input_ctrl = {
+	.ops = &venc_ctrl_ops,
+	.id = V4L2_CID_MESON8B_DIRECT_INPUT,
+	.name = "Meson8b direct input",
+	.type = V4L2_CTRL_TYPE_BOOLEAN,
+	.min = 0,
+	.max = 1,
+	.step = 1,
+	.def = 0,
+};
+
 static int venc_open(struct file *file)
 {
 	struct video_device *vdev = video_devdata(file);
@@ -2775,6 +2799,7 @@ static int venc_open(struct file *file)
 	ret = v4l2_ctrl_handler_init(hdl, 24);
 	if (ret)
 		goto err_free;
+	v4l2_ctrl_new_custom(hdl, &venc_direct_input_ctrl, NULL);
 	v4l2_ctrl_new_std(hdl, &venc_ctrl_ops, V4L2_CID_JPEG_COMPRESSION_QUALITY,
 			  1, 100, 1, 90);
 

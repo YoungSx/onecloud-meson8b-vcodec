@@ -176,7 +176,8 @@ def parameter_sets(trace, decoder):
     return result
 
 
-def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib=8):
+def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib=8,
+                 encoder_staging=True):
     if cma_mib <= 0 or not 0 <= reserve_mib < cma_mib:
         raise ValueError('invalid CMA capacity or reserve')
     if decoder not in ('h264', 'hevc'):
@@ -219,7 +220,7 @@ def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib
         plans.append(budget(decoder, item['source'], output,
                             coded=item['coded'], dpb_slots=max(p['dpb_slots'] for p in parameters),
                             h264_mv_refs=max(p['h264_mv_refs'] for p in parameters),
-                            staged_output_bytes=fetch, encoder_staging=True,
+                            staged_output_bytes=fetch, encoder_staging=encoder_staging,
                             retained=retained, cma_mib=cma_mib))
     total = max(p['total_bytes'] for p in plans) + 2 * PAGE  # transient drain buffer
     capacity = cma_mib * MIB

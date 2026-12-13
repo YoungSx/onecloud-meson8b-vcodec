@@ -8,6 +8,46 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class EncoderInputTransactionTests(unittest.TestCase):
+    def test_direct_only_refuses_sw_mix_before_layout_or_dma_setup(self):
+        source = (ROOT / 'venc/venc.c').read_text()
+        body = source[source.index('static int venc_configure_sw_mix('):
+                      source.index('static int venc_hw_start(')]
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <linux/videodev2.h>
+struct format {unsigned fourcc;};
+struct venc_ctx {unsigned dst_fmt,coded_width,width,height;struct format *src;
+ bool rc_enable,sw_mix,sw_reference_ready,require_direct_input;
+ struct {unsigned bitrate;} rc_config;int sw_layout;};
+static bool venc_sw_mix=true;
+static unsigned layouts;
+static int venc_sw_layout_init(int *layout,unsigned width,unsigned height,unsigned coded)
+{(void)layout;(void)width;(void)height;(void)coded;layouts++;return 0;}
+''' + body + r'''
+int main(void){
+ struct format nv12={V4L2_PIX_FMT_NV12M};
+ struct venc_ctx c={.dst_fmt=V4L2_PIX_FMT_H264,.coded_width=320,.width=320,.height=240,
+  .src=&nv12,.rc_enable=true,.rc_config={300000}};
+ assert(!venc_configure_sw_mix(&c)&&c.sw_mix&&layouts==1);
+ c.require_direct_input=true;layouts=0;
+ assert(venc_configure_sw_mix(&c)==-EOPNOTSUPP&&layouts==0);
+ c.coded_width=c.width=1920;c.height=1080;
+ assert(!venc_configure_sw_mix(&c)&&!c.sw_mix&&!layouts);
+ c.coded_width=c.width=320;c.height=240;c.dst_fmt=V4L2_PIX_FMT_JPEG;
+ assert(!venc_configure_sw_mix(&c)&&!c.sw_mix&&!layouts);
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / 'test.c').write_text(code)
+            subprocess.run(['cc', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
+                            str(path / 'test.c'), '-o', str(path / 'test')], check=True)
+            subprocess.run([str(path / 'test')], check=True)
+
     def test_staging_sync_failures_never_start_either_codec(self):
         source = (ROOT / 'venc/venc.c').read_text()
         canvas = source[source.index('static u32 venc_canvas_bytes('):
@@ -61,7 +101,7 @@ struct venc_core {u64 copied_frames,direct_frames,copy_ns;u32 hw_status;int done
 struct venc_ctx {struct venc_core *core;const struct venc_format *src;u32 src_fourcc,width,height,coded_width;
  struct {dma_addr_t paddr;u8 *vaddr;u32 size;} buffers[2];dma_addr_t input[3];u32 quant,jpeg_quality;
  u32 idr_pic_id,poc_lsb,frame_number,dblk_canvas,ref_canvas;
- bool picture_rc;struct venc_rc rc;struct venc_rate_limit limit;
+ bool picture_rc,require_direct_input;struct venc_rc rc;struct venc_rate_limit limit;
  bool sw_mix,sw_reference_ready,sw_prev_y_ready;bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps,*sw_prev_y;struct {u32 bitstream_start;} mem;};
 static bool venc_input_contiguous;
 static void venc_buffer_for_cpu(struct venc_ctx *c,int id,u32 size){(void)id;(void)size;assert(!c->sw_mix);}
@@ -188,6 +228,15 @@ int main(void){
    assert(waits==1&&!staging_requests&&!begins&&!ends&&kicks==1&&core.direct_frames==1&&!core.copied_frames);
    assert(syncs==planes);
    assert(c.input[0]==0x200000&&c.input[1]==0x200000+(layout?0x10000:32*16));
+  }
+  c.require_direct_input=true;
+  reset();core=(struct venc_core){0};
+  assert((jpeg?venc_encode_jpeg(&c,&src,&dst):venc_encode_frame(&c,&src,&dst,false))==-EINVAL);
+  assert(!staging_requests&&!begins&&!ends&&!syncs&&!kicks&&!core.copied_frames);
+  if(layout<2){
+   reset();core=(struct venc_core){0};direct=true;
+   assert(!(jpeg?venc_encode_jpeg(&c,&src,&dst):venc_encode_frame(&c,&src,&dst,false)));
+   assert(!staging_requests&&!begins&&!ends&&core.direct_frames==1&&syncs==planes);
   }
  }
  /*
@@ -365,6 +414,11 @@ int main(void){
   assert(venc_stage_input(&c,&b)==-EINVAL&&!begins&&!ends&&!core.direct_frames&&!core.copied_frames);
   b.payload[0]=bytes;wait_error=-EINTR;
   assert(venc_stage_input(&c,&b)==-EINTR&&!begins&&!ends&&!core.direct_frames&&!core.copied_frames);
+  reset();core=(struct venc_core){0};direct=cases[k].mapped;imported_address=cases[k].address;
+  c.require_direct_input=true;
+  assert(venc_stage_input(&c,&b)==(cases[k].expected?0:-EINVAL));
+  assert(!staging_requests&&!begins&&!ends&&!core.copied_frames);
+  assert(core.direct_frames==cases[k].expected&&syncs==cases[k].expected);
  }
  free(input);free(stage_buffer);
  return 0;
@@ -446,7 +500,7 @@ struct venc_ctx {
  u32 src_fourcc,width,height,coded_width;struct {dma_addr_t paddr;u8 *vaddr;u32 size;} buffers[2];
  dma_addr_t input[3];u32 quant,jpeg_quality,gop_idx,gop_size;
  u32 idr_pic_id,poc_lsb,frame_number,dblk_canvas,ref_canvas;
- bool picture_rc,rc_unreachable_reported;struct venc_rc rc;struct venc_rc_recovery recovery;
+ bool picture_rc,rc_unreachable_reported,require_direct_input;struct venc_rc rc;struct venc_rc_recovery recovery;
  struct venc_rc_measurement rc_measure;struct venc_rate_limit limit;
  bool sw_mix,sw_reference_ready,sw_prev_y_ready;bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps,*sw_prev_y;struct {u32 bitstream_start;} mem;
 };

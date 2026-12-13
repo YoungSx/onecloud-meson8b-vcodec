@@ -66,6 +66,21 @@ class CmaBudgetTests(unittest.TestCase):
         self.assertEqual(fast, original)
         self.assertEqual(fast['input_sha256'], CMA.input_sha256(source))
 
+    def test_direct_only_input_omits_only_the_forbidden_staging_allocation(self):
+        source = ROOT / 'samples/h264-320x240-smoke.mp4'
+        fallback = CMA.input_budget('ffmpeg', 'h264', source)
+        direct = CMA.input_budget('ffmpeg', 'h264', source, encoder_staging=False)
+        before = fallback['plans'][0]['allocations_bytes']
+        after = direct['plans'][0]['allocations_bytes']
+        self.assertGreater(before['encoder_input_staging'], 0)
+        self.assertEqual(after['encoder_input_staging'], 0)
+        self.assertEqual({k:v for k,v in before.items() if k != 'encoder_input_staging'},
+                         {k:v for k,v in after.items() if k != 'encoder_input_staging'})
+        self.assertEqual(fallback['total_bytes'] - direct['total_bytes'],
+                         before['encoder_input_staging'])
+        self.assertEqual(fallback['reserve_bytes'], direct['reserve_bytes'])
+        self.assertEqual(fallback['input_sha256'], direct['input_sha256'])
+
     def test_real_hevc_scan_uses_sps_geometry_and_driver_extra_slot(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'test.mp4'

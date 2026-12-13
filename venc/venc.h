@@ -31,6 +31,7 @@
 #define VENC_FW_NAME		"meson/venc/meson8b_avc_enc.bin"
 #define VENC_SW_FW_NAME		"meson/venc/meson8b_avc_sw_mix.bin"
 #define VENC_JPEG_FW_NAME	"meson/venc/meson8b_jpeg_enc.bin"
+#define V4L2_CID_MESON8B_DIRECT_INPUT	(V4L2_CID_USER_BASE + 0x2001)
 
 struct venc_core {
 	struct device *dev;
@@ -114,6 +115,7 @@ struct venc_ctx {
 	u32 gop_size;			/* 0: only the first and forced pictures are IDR */
 	u32 gop_idx;			/* pictures since the last IDR */
 	bool force_key;
+	bool require_direct_input;	/* reject a picture that needs staging */
 	s32 i_qp, p_qp;			/* fixed QPs; the P QP also seeds rate control */
 	bool rc_enable;			/* V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE */
 	bool rc_restart;		/* reset the rate control before the next picture */

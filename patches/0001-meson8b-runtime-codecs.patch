@@ -27853,7 +27853,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,3103 @@
+@@ -0,0 +1,3128 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -29085,6 +29085,8 @@
 +		      ctx->rc_enable && ctx->rc_config.bitrate &&
 +		      ctx->rc_config.bitrate <= 500000;
 +	ctx->sw_reference_ready = false;
++	if (ctx->sw_mix && ctx->require_direct_input)
++		return -EOPNOTSUPP;
 +	if (!ctx->sw_mix)
 +		return 0;
 +	return venc_sw_layout_init(&ctx->sw_layout, ctx->width, ctx->height, ctx->coded_width);
@@ -29583,6 +29585,8 @@
 +			ctx->core->direct_frames++;
 +			return 0;
 +		}
++		if (ctx->require_direct_input)
++			return -EINVAL;
 +		ret = venc_alloc_staging(ctx);
 +		if (ret)
 +			return ret;
@@ -29642,6 +29646,8 @@
 +		ctx->core->direct_frames++;
 +		return 0;
 +	}
++	if (ctx->require_direct_input)
++		return -EINVAL;
 +	ret = venc_alloc_staging(ctx);
 +	if (ret)
 +		return ret;
@@ -30507,6 +30513,10 @@
 +	struct venc_ctx *ctx =
 +		container_of(ctrl->handler, struct venc_ctx, ctrl_handler);
 +
++	if (ctrl->id == V4L2_CID_MESON8B_DIRECT_INPUT && ctx->m2m_ctx &&
++	    vb2_is_busy(v4l2_m2m_get_src_vq(ctx->m2m_ctx)) &&
++	    ctx->require_direct_input != !!ctrl->val)
++		return -EBUSY;
 +	/* MIN_QP masters the QP range cluster; both values are the new ones. */
 +	if (ctrl->id == V4L2_CID_MPEG_VIDEO_H264_MIN_QP &&
 +	    ctx->qp_range[0]->val > ctx->qp_range[1]->val)
@@ -30540,6 +30550,9 @@
 +		container_of(ctrl->handler, struct venc_ctx, ctrl_handler);
 +
 +	switch (ctrl->id) {
++	case V4L2_CID_MESON8B_DIRECT_INPUT:
++		ctx->require_direct_input = ctrl->val;
++		break;
 +	case V4L2_CID_JPEG_COMPRESSION_QUALITY:
 +		ctx->jpeg_quality = ctrl->val;
 +		break;
@@ -30595,6 +30608,17 @@
 +	.s_ctrl = venc_s_ctrl,
 +};
 +
++static const struct v4l2_ctrl_config venc_direct_input_ctrl = {
++	.ops = &venc_ctrl_ops,
++	.id = V4L2_CID_MESON8B_DIRECT_INPUT,
++	.name = "Meson8b direct input",
++	.type = V4L2_CTRL_TYPE_BOOLEAN,
++	.min = 0,
++	.max = 1,
++	.step = 1,
++	.def = 0,
++};
++
 +static int venc_open(struct file *file)
 +{
 +	struct video_device *vdev = video_devdata(file);
@@ -30631,6 +30655,7 @@
 +	ret = v4l2_ctrl_handler_init(hdl, 24);
 +	if (ret)
 +		goto err_free;
++	v4l2_ctrl_new_custom(hdl, &venc_direct_input_ctrl, NULL);
 +	v4l2_ctrl_new_std(hdl, &venc_ctrl_ops, V4L2_CID_JPEG_COMPRESSION_QUALITY,
 +			  1, 100, 1, 90);
 +
@@ -30959,7 +30984,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.h
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,220 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Amlogic Meson8b (S805) HCODEC H.264 hardware encoder,
@@ -30993,6 +31018,7 @@
 +#define VENC_FW_NAME		"meson/venc/meson8b_avc_enc.bin"
 +#define VENC_SW_FW_NAME		"meson/venc/meson8b_avc_sw_mix.bin"
 +#define VENC_JPEG_FW_NAME	"meson/venc/meson8b_jpeg_enc.bin"
++#define V4L2_CID_MESON8B_DIRECT_INPUT	(V4L2_CID_USER_BASE + 0x2001)
 +
 +struct venc_core {
 +	struct device *dev;
@@ -31076,6 +31102,7 @@
 +	u32 gop_size;			/* 0: only the first and forced pictures are IDR */
 +	u32 gop_idx;			/* pictures since the last IDR */
 +	bool force_key;
++	bool require_direct_input;	/* reject a picture that needs staging */
 +	s32 i_qp, p_qp;			/* fixed QPs; the P QP also seeds rate control */
 +	bool rc_enable;			/* V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE */
 +	bool rc_restart;		/* reset the rate control before the next picture */

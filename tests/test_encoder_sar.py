@@ -32,24 +32,28 @@ class EncoderSarTests(unittest.TestCase):
 #include <stddef.h>
 #include <stdint.h>
 #include <linux/v4l2-controls.h>
+#include <linux/videodev2.h>
+#define V4L2_CID_MESON8B_DIRECT_INPUT (V4L2_CID_USER_BASE+0x2001)
 typedef uint32_t u32;typedef int32_t s32;
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 struct v4l2_ctrl_handler {int error;};
 struct v4l2_ctrl {u32 id;int val,min,max,step;struct v4l2_ctrl_handler *handler;};
 struct v4l2_ctrl_ops {int (*try_ctrl)(struct v4l2_ctrl *);int (*s_ctrl)(struct v4l2_ctrl *);};
-struct queue {bool streaming;};struct m2m {struct queue src,dst;};
+struct v4l2_ctrl_config {const struct v4l2_ctrl_ops *ops;u32 id;const char *name;u32 type;int min,max,step,def;};
+struct queue {bool streaming,busy;};struct m2m {struct queue src,dst;};
 struct venc_ctx {
  struct v4l2_ctrl_handler ctrl_handler;struct m2m *m2m_ctx;
  struct v4l2_ctrl *qp_range[2],*rate_controls[3],*sar_controls[4];
  struct {u32 bitrate,qp_min,qp_max;} rc_config;
  u32 jpeg_quality,gop_size,peak_bitrate,cpb_size,slice_max_mb;
- s32 i_qp,p_qp;bool rc_restart,rc_enable,force_key,multi_slice,sar_enable;
+ s32 i_qp,p_qp;bool rc_restart,rc_enable,force_key,multi_slice,sar_enable,require_direct_input;
  s32 sar_idc,sar_width,sar_height;
 };
 static struct queue *v4l2_m2m_get_src_vq(struct m2m *p){return &p->src;}
 static struct queue *v4l2_m2m_get_dst_vq(struct m2m *p){return &p->dst;}
 static bool vb2_is_streaming(struct queue *p){return p->streaming;}
+static bool vb2_is_busy(struct queue *p){return p->busy;}
 static struct v4l2_ctrl controls[4];static int count;
 static struct v4l2_ctrl *v4l2_ctrl_new_std(struct v4l2_ctrl_handler *h,const struct v4l2_ctrl_ops *o,u32 id,int min,int max,int step,int def){
  assert(count<4&&o&&min<=def&&def<=max);struct v4l2_ctrl *c=&controls[count++];
@@ -81,6 +85,15 @@ int main(void){struct venc_ctx state={0};struct venc_ctx *ctx=&state;
  assert(!venc_ctrl_ops.try_ctrl(controls)&&!venc_ctrl_ops.s_ctrl(controls));
  assert(!ctx->sar_enable&&!ctx->sar_idc&&ctx->sar_width==1&&ctx->sar_height==1);
  struct m2m queues={0};ctx->m2m_ctx=&queues;
+ assert(venc_direct_input_ctrl.id==0x00982901&&venc_direct_input_ctrl.type==V4L2_CTRL_TYPE_BOOLEAN);
+ assert(venc_direct_input_ctrl.min==0&&venc_direct_input_ctrl.max==1&&venc_direct_input_ctrl.step==1&&venc_direct_input_ctrl.def==0);
+ struct v4l2_ctrl direct={.id=V4L2_CID_MESON8B_DIRECT_INPUT,.val=1,.handler=hdl};
+ assert(!venc_ctrl_ops.try_ctrl(&direct)&&!venc_ctrl_ops.s_ctrl(&direct)&&ctx->require_direct_input);
+ queues.src.busy=true;direct.val=0;
+ assert(venc_ctrl_ops.try_ctrl(&direct)==-EBUSY&&ctx->require_direct_input);
+ direct.val=1;assert(!venc_ctrl_ops.try_ctrl(&direct));
+ queues.src.busy=false;direct.val=0;
+ assert(!venc_ctrl_ops.try_ctrl(&direct)&&!venc_ctrl_ops.s_ctrl(&direct)&&!ctx->require_direct_input);
  assert(!submit(ctx,1,2,1,1)&&ctx->sar_enable&&ctx->sar_idc==2);
  assert(!submit(ctx,1,17,17,13)&&ctx->sar_width==17&&ctx->sar_height==13);
  queues.src.streaming=true;
