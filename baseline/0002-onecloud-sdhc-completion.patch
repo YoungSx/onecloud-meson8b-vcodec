@@ -19,6 +19,10 @@ Apply after 0001-armbian-onecloud-5.15.79.patch to the pinned Linux
 5.15.79 sources. This changes completion bookkeeping and error handling;
 it does not establish the cause of hardware read corruption.
 
+Clear old pending interrupt status before enabling the new request IRQs.
+Otherwise an old status can complete and unmap the newly published request
+before SEND; the interrupted starter then continues using that unmapped request.
+
 ---
 diff --git a/drivers/mmc/host/meson-mx-sdhc-mmc.c b/drivers/mmc/host/meson-mx-sdhc-mmc.c
 --- a/drivers/mmc/host/meson-mx-sdhc-mmc.c
@@ -56,6 +60,18 @@ diff --git a/drivers/mmc/host/meson-mx-sdhc-mmc.c b/drivers/mmc/host/meson-mx-sd
  }
  
  static void meson_mx_sdhc_start_cmd(struct mmc_host *mmc,
+@@ -211,9 +214,9 @@
+ 	if (cmd->flags & MMC_RSP_BUSY)
+ 		send |= MESON_SDHC_SEND_R1B;
+ 
+-	/* enable the new IRQs and mask all pending ones */
++	/* Clear old pending IRQs before enabling this request's interrupts. */
++	regmap_write(host->regmap, MESON_SDHC_ISTA, MESON_SDHC_ISTA_ALL_IRQS);
+ 	regmap_write(host->regmap, MESON_SDHC_ICTL, ictl);
+-	regmap_write(host->regmap, MESON_SDHC_ISTA, MESON_SDHC_ISTA_ALL_IRQS);
+ 
+ 	regmap_write(host->regmap, MESON_SDHC_ARGU, cmd->arg);
+ 
 @@ -224,8 +227,6 @@
  	if (cmd->data)
  		regmap_write(host->regmap, MESON_SDHC_ADDR,

@@ -49,6 +49,7 @@ class SourcePackageTests(unittest.TestCase):
             for name in (
                 'baseline/0002-onecloud-sdhc-completion.patch',
                 'tests/test_sdhc_completion.py', 'tests/sdhc-completion.c',
+                'tests/test_sdhc_pending_irq.py', 'tests/sdhc-pending-irq.c',
                 'tests/fixtures/sdhc-5.15.79/meson-mx-sdhc-mmc.c',
                 'tests/fixtures/sdhc-5.15.79/meson-mx-sdhc.h',
                 'tests/fixtures/sdhc-5.15.79/block-completion.c',
@@ -72,5 +73,5 @@ class SourcePackageTests(unittest.TestCase):
                            check=True, capture_output=True)
             subprocess.run([
                 'python3', '-m', 'unittest', 'discover', '-s', 'tests',
-                '-p', 'test_sdhc_completion.py', '-v',
+                '-p', 'test_sdhc_*.py', '-v',
             ], cwd=output / 'source', check=True, capture_output=True, text=True)
