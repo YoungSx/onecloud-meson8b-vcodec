@@ -1,6 +1,24 @@
 # 生产部署快照 / Deployment snapshot
 
-**当前在役 v0.6.42**（源 `80f23d5baaadd108e300ff9356550a6a7120c479`）。
+**当前在役 v0.6.43**（源 `4a7629b78652dd123391a79f990f87e07712d7c9`）。
+12-14 10:45:34 UTC 接受热部署。标签运行包 SHA-256 为
+`c7ff8d7cfdeba31b2c2ad8d9045889fa1d7d13aa04dad10926f2eafa8a5534b4`；
+main/tag CI 全通过，运行与源码归档各自逐字节相同。默认 NEON 下，首次
+切换和正式安装后的 H.264 硬解与硬转码均为 12/12；解码完整 YUV/PTS 与
+软件参考一致，转码最低 Y/U/V PSNR 为 44.73/43.62/42.71 dB，MMC
+错误和跟踪丢失均为零。
+
+已实际回退 v0.6.42、完成两轮完整健康检查，再重新安装新版并通过两轮
+最终健康。包、模块 build ID/cookie、原启动文件/固件/state、帧池与引用
+归零、五服务、原在役容器和三 HTTP、containerd 全文件缓存/O_DIRECT
+核对通过。完整 v0.6.42 回退包保留，两个回退计时器已停止，部署身份已
+持久记录。原 Linux 5.15.79-meson、`/boot` 和 CMA 配置未改；OpenList
+仍运行 v4.2.10-5。完整共享音频实机链、持续 CMA、1080p 1.3× 和独立
+启动失败恢复继续开放。
+[标签源码](https://github.com/YoungSx/onecloud-meson8b-vcodec/tree/v0.6.43) ·
+[本次验收](validation-records.md#v0643-正式发行包与热部署)
+
+**此前在役 v0.6.42**（源 `80f23d5baaadd108e300ff9356550a6a7120c479`）。
 12-13 16:28:27 UTC 接受热部署。正式运行包 SHA-256 为
 `7543f04d064956c78d0519e1ec89ec2450b44484523aa7b677e1f1ae2547714c`，
 main/tag CI 全通过，运行与源码归档各自逐字节相同。默认 NEON 上 H.264
