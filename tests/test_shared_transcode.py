@@ -24,6 +24,30 @@ spec.loader.exec_module(shared)
 
 
 class SharedTranscodeTests(unittest.TestCase):
+    def test_source_replacement_during_probe_never_publishes_admission(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source.mp4'
+            source.write_bytes(b'original source')
+
+            def replaced(*args):
+                source.write_bytes(b'replaced source')
+                return {'streams': [], 'packets': [], 'format': {}}
+
+            def parameter(path, *args, **kwargs):
+                return '5' if path.name == 'capture_buffers' else 'Y'
+
+            with patch.object(sys, 'argv', ['shared-transcode.py', str(source), '--stream-ts']), \
+                    patch.object(shared.shutil, 'which', return_value='/launcher'), \
+                    patch.object(shared, 'validate_stream_launcher'), \
+                    patch.object(shared.Path, 'read_text', autospec=True, side_effect=parameter), \
+                    patch.object(shared, 'probe', side_effect=replaced), \
+                    patch.object(shared.os, 'execvp') as execute, \
+                    patch.object(sys, 'stderr', new_callable=io.StringIO) as stderr:
+                with self.assertRaisesRegex(ValueError, 'source changed'):
+                    shared.main()
+                self.assertNotIn('MESON8B_SHARED_', stderr.getvalue())
+                execute.assert_not_called()
+
     def test_streaming_exec_preserves_binary_stdout_and_marks_admission_once(self):
         bootstrap = dedent('''\
             from pathlib import Path
@@ -38,9 +62,16 @@ class SharedTranscodeTests(unittest.TestCase):
                 {'index': 0, 'codec_type': 'video', 'codec_name': 'h264',
                  'width': 1920, 'height': 1080, 'avg_frame_rate': '30/1',
                  'time_base': '1/90000', 'nb_read_packets': '3'},
-                {'index': 1, 'codec_type': 'audio', 'codec_name': 'aac'}],
+                {'index': 1, 'codec_type': 'audio', 'codec_name': 'aac', 'profile': 'LC',
+                 'sample_rate': '48000', 'channels': 2, 'time_base': '1/48000',
+                 'nb_read_packets': '6'}],
                 'format': {'format_name': 'mov,mp4', 'duration': '0.1'},
-                'packets': [{'stream_index': 0, 'pts': pts} for pts in (0, 6000, 3000)]}
+                'packets': [{'stream_index': 0, 'pts': pts} for pts in (0, 6000, 3000)] +
+                    [{'stream_index': 1, 'pts': -1024+i*1024, 'duration': 1024,
+                      'size': '10', 'data_hash': 'adler32:00000001',
+                      **({'side_data_list': [{'side_data_type': 'Skip Samples',
+                                             'skip_samples': 1024, 'discard_padding': 0}]}
+                         if i == 0 else {})} for i in range(6)]}
             def budget(ffmpeg, codec, path, size, *, encoder_staging):
                 assert codec == 'h264' and size == (1280, 720) and encoder_staging is False
                 return {'parameter_sets': [{'source': (1920, 1080)}],
@@ -88,8 +119,12 @@ class SharedTranscodeTests(unittest.TestCase):
                  str(source), str(launcher), str(record)],
                 check=True, capture_output=True, timeout=10)
             self.assertEqual(result.stdout, bytes([0x47]) + bytes(187))
-            self.assertEqual(result.stderr.splitlines(),
-                             [b'MESON8B_SHARED_READY frames=3', b'gst diagnostic'])
+            lines = result.stderr.splitlines()
+            self.assertTrue(lines[0].startswith(b'MESON8B_SHARED_AUDIO '))
+            manifest = shared.json.loads(lines[0].split(b' ', 1)[1])
+            self.assertEqual(manifest['version'], 2)
+            self.assertEqual(manifest['decoded_samples'], 5120)
+            self.assertEqual(lines[1:], [b'MESON8B_SHARED_READY frames=3', b'gst diagnostic'])
             observed = shared.json.loads(record.read_text())
             self.assertEqual(observed['pid'], int(record.with_suffix('.json.before').read_text()))
             self.assertEqual(observed['argv'][:3], [str(launcher), '-q', '-e'])
@@ -97,7 +132,7 @@ class SharedTranscodeTests(unittest.TestCase):
                           'meson8b_direct_input=1,aspect_ratio_vui_enable=1,vui_aspect_ratio_idc=17,'
                           'horizontal_size_of_sar=1,vertical_size_of_sar=1', observed['argv'])
             self.assertIn('extra-controls=controls,meson8b_capture_size=83886800', observed['argv'])
-            self.assertIn('demux.audio_0', observed['argv'])
+            self.assertNotIn('demux.audio_0', observed['argv'])
             self.assertIn('name=meson8b-encoder', observed['argv'])
             self.assertEqual(observed['argv'][-3:], ['fdsink', 'fd=1', 'sync=false'])
             self.assertEqual({path.name for path in root.iterdir()},
@@ -112,7 +147,8 @@ class SharedTranscodeTests(unittest.TestCase):
                 capture_output=True, timeout=10)
             self.assertEqual(closed_pipe.returncode, -signal.SIGPIPE)
             self.assertEqual(closed_pipe.stdout, b'')
-            self.assertEqual(closed_pipe.stderr, b'MESON8B_SHARED_READY frames=3\n')
+            self.assertTrue(closed_pipe.stderr.startswith(b'MESON8B_SHARED_AUDIO '))
+            self.assertTrue(closed_pipe.stderr.endswith(b'MESON8B_SHARED_READY frames=3\n'))
             launcher.write_text('#!/bin/sh\nprintf "gst-launch-1.0\\n"\n')
             unsupported = subprocess.run(
                 [sys.executable, '-c', bootstrap, str(ROOT / 'scripts/shared-transcode.py'),

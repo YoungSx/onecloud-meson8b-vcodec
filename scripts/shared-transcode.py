@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import signal
@@ -26,12 +27,134 @@ DIRECT_INPUT_ID = 0x00982901
 def probe(ffprobe, path):
     result = subprocess.run(
         [ffprobe, '-v', 'error', '-count_packets', '-show_streams',
-         '-show_format', '-show_packets', '-show_entries', 'packet=stream_index,pts',
+         '-show_format', '-show_packets',
+         '-show_entries', 'packet=stream_index,pts,duration,size,side_data_list',
          '-of', 'json', str(path)],
         check=True, capture_output=True, text=True, timeout=60)
     if result.stderr.strip():
         raise ValueError('media probe reported errors: ' + result.stderr[-2000:])
     return json.loads(result.stdout)
+
+
+def _audio_integer(value, name):
+    if isinstance(value, bool) or not isinstance(value, (int, str)) or (
+            isinstance(value, str) and not re.fullmatch(r'-?\d+', value)):
+        raise ValueError('invalid AAC ' + name)
+    result = int(value)
+    if not -(1 << 63) < result < (1 << 63):
+        raise ValueError('invalid AAC ' + name)
+    return result
+
+
+def _audio_tick(stream):
+    value = stream.get('time_base')
+    if not isinstance(value, str) or not re.fullmatch(r'\d+/\d+', value):
+        raise ValueError('invalid AAC timestamp time base')
+    try:
+        tick = Fraction(value)
+    except (ValueError, ZeroDivisionError) as error:
+        raise ValueError('invalid AAC timestamp time base') from error
+    if tick <= 0:
+        raise ValueError('invalid AAC timestamp time base')
+    return tick
+
+
+def source_audio_manifest(data):
+    """Describe direct-source AAC decode extent without decoding or rebasing it.
+
+    The known LC configuration decodes 1024 samples per complete packet. MP4's
+    clipped final packet duration describes nominal media time, not the complete
+    decoded frame. Explicit skip/discard metadata, unlike duration clipping,
+    changes the decoded extent. Output expectations use the same source audio
+    through the official 48 kHz AAC consumer.
+    """
+    streams = data.get('streams', [])
+    audio = [stream for stream in streams if stream.get('codec_type') == 'audio']
+    if not audio:
+        return None
+    video = [stream for stream in streams if stream.get('codec_type') == 'video']
+    if len(audio) != 1 or len(video) != 1:
+        raise ValueError('AAC manifest requires one video and one audio stream')
+    sound = audio[0]
+    if sound.get('codec_name') != 'aac' or sound.get('profile') != 'LC':
+        raise ValueError('AAC manifest requires the LC profile')
+    rate = _audio_integer(sound.get('sample_rate'), 'sample rate')
+    channels = _audio_integer(sound.get('channels'), 'channel count')
+    audio_index = _audio_integer(sound.get('index'), 'stream index')
+    video_index = _audio_integer(video[0].get('index'), 'video stream index')
+    if audio_index < 0 or video_index < 0 or audio_index == video_index:
+        raise ValueError('invalid AAC audio/video stream indexes')
+    if rate not in (7350, 8000, 11025, 12000, 16000, 22050, 24000, 32000,
+                    44100, 48000, 64000, 88200, 96000) or not 1 <= channels <= 8:
+        raise ValueError('invalid AAC sample rate or channel count')
+    tick, video_tick = _audio_tick(sound), _audio_tick(video[0])
+    packets = [packet for packet in data.get('packets', [])
+               if packet.get('stream_index') == audio_index]
+    video_pts = [_audio_integer(packet.get('pts'), 'video timestamp') * video_tick
+                 for packet in data.get('packets', [])
+                 if packet.get('stream_index') == video_index]
+    if len(packets) < 2 or not video_pts:
+        raise ValueError('AAC manifest requires complete audio/video timestamps')
+    if 'nb_read_packets' in sound and _audio_integer(
+            sound['nb_read_packets'], 'packet count') != len(packets):
+        raise ValueError('AAC packet count differs from source metadata')
+    pts = [_audio_integer(packet.get('pts'), 'timestamp') * tick for packet in packets]
+    durations = [_audio_integer(packet.get('duration'), 'duration') * tick
+                 for packet in packets]
+    rounding = tick + Fraction(1, rate)
+    candidates = [count for count in (960, 1024)
+                  if abs(pts[1] - pts[0] - Fraction(count, rate)) <= rounding]
+    if len(candidates) != 1:
+        raise ValueError('AAC packet clock does not establish a 960/1024-sample frame')
+    frame_samples = candidates[0]
+    if frame_samples != 1024:
+        raise ValueError('direct-source AAC requires a proven 1024-sample frame')
+    frame_time = Fraction(frame_samples, rate)
+    skip, discard = 0, 0
+    for index, (packet, timestamp, duration) in enumerate(zip(packets, pts, durations)):
+        if (_audio_integer(packet.get('size'), 'packet size') <= 0 or
+                duration <= 0 or duration > frame_time + rounding or
+                (index < len(packets) - 1 and abs(duration - frame_time) > rounding) or
+                (index and timestamp <= pts[index - 1]) or
+                abs(timestamp - pts[0] - index * frame_time) > rounding):
+            raise ValueError('AAC source timestamps or durations are discontinuous')
+        side = [item for item in packet.get('side_data_list', [])
+                if item.get('side_data_type') == 'Skip Samples']
+        if len(side) > 1:
+            raise ValueError('multiple AAC skip-sample records')
+        if side:
+            first = _audio_integer(side[0].get('skip_samples', 0), 'priming samples')
+            last = _audio_integer(side[0].get('discard_padding', 0), 'discard padding')
+            if (first not in (0, frame_samples) or (first and index != 0) or
+                    not 0 <= last < frame_samples or
+                    (last and index != len(packets) - 1)):
+                raise ValueError('unsupported AAC priming or discard padding')
+            skip += first
+            discard += last
+    initial = _audio_integer(sound.get('initial_padding', 0), 'initial padding')
+    if initial not in (0, skip):
+        raise ValueError('AAC initial padding differs from explicit packet priming')
+    decoded_samples = len(packets) * frame_samples - skip - discard
+    if decoded_samples <= 0:
+        raise ValueError('AAC source has no decoded samples')
+    origin = min(video_pts)
+    effective_start = pts[0] + Fraction(skip, rate) - origin
+    start_time = data.get('format', {}).get('start_time', str(origin))
+    try:
+        input_offset = Fraction(start_time) - origin
+    except (TypeError, ValueError, ZeroDivisionError) as error:
+        raise ValueError('invalid MP4 source start time') from error
+    output_samples = (decoded_samples * 48000 + rate - 1) // rate
+    # One encoder priming packet precedes the complete rounded-up AAC frames.
+    expected_packets = (output_samples + 1023) // 1024 + 1
+    return {'version': 2, 'codec': 'aac', 'profile': 'LC', 'sample_rate': rate,
+            'channels': channels, 'frame_samples': frame_samples,
+            'time_base': str(tick), 'video_origin': str(origin),
+            'decoded_samples': decoded_samples, 'output_samples': output_samples,
+            'expected_packets': expected_packets, 'effective_start': str(effective_start),
+            'input_offset': str(input_offset),
+            'logical_end': str(pts[-1] + min(durations[-1], Fraction(frame_samples - discard, rate)) - origin),
+            'priming_samples': skip, 'discard_padding': discard}
 
 
 def sample_aspect_ratio(video):
@@ -219,7 +342,7 @@ def gst_command(args, video, audio, rate, output_size=None):
         # GStreamer stops on the first rejected level; firmware emits only 4.0.
         controls, '!', 'video/x-h264,profile=baseline,level=(string)4',
         '!', 'h264parse', 'config-interval=-1', '!', 'mux.']
-    if audio:
+    if audio and not getattr(args, 'direct_audio', False):
         command += [
             'demux.audio_0', '!', 'queue', 'max-size-buffers=0',
             'max-size-bytes=0', 'max-size-time=2000000000',
@@ -406,10 +529,17 @@ def main():
             raise ValueError('load the shared capture configuration before transcoding')
     if Path('/sys/module/meson_vdec/parameters/capture_buffers').read_text().strip() != '5':
         raise ValueError('shared transcoding requires the fixed five-buffer CAPTURE pool')
+    input_identity = CMA['input_sha256'](args.input) if args.stream_ts else None
     input_data = probe(args.ffprobe, args.input)
+    if args.stream_ts and CMA['input_sha256'](args.input) != input_identity:
+        raise ValueError('source changed during shared admission probe')
     video, audio, rate, frames, duration = source_info(input_data)
     if args.stream_ts:
         validate_stream_timestamps(input_data, video, rate, frames)
+        manifest = source_audio_manifest(input_data)
+        if manifest is not None:
+            manifest['source_sha256'] = input_identity
+            args.direct_audio = True
     if (video['codec_name'] == 'h264' and
             Path('/sys/module/meson_vdec/parameters/h264_extra_buffers').read_text().strip() != '2'):
         raise ValueError('shared budgeting requires the default two H.264 extra reference slots')
@@ -444,6 +574,11 @@ def main():
         video_device('meson-video-decoder')
         video_device('meson-video-encoder')
     if args.stream_ts:
+        if manifest is not None:
+            if CMA['input_sha256'](args.input) != manifest['source_sha256']:
+                raise ValueError('source changed before shared audio admission')
+            print('MESON8B_SHARED_AUDIO ' + json.dumps(manifest, separators=(',', ':')),
+                  file=sys.stderr, flush=True)
         print('MESON8B_SHARED_READY frames=' + str(frames), file=sys.stderr, flush=True)
         # exec retains Python's ignored SIGPIPE unless it is restored explicitly.
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)

@@ -284,6 +284,24 @@ staging 或 SW_MIX 的输入，并禁止在 OUTPUT 队列已分配时改变模�
 流式预算因此可排除被禁止的 staging，参考槽与 8 MiB 预留保持不变。
 此为准入与分配契约，完整应用收益、实际分配能力和发行包仍需实机验收。
 
+带音频的流式 OpenList 链现在只从共享 TS 取视频，音频由官方 FFmpeg
+直接读原 MP4，保留 AAC 预热、edit list 和原音画偏移。helper 在 READY
+前发送版本 2 源音频清单；缺失或不兼容时走既有普通路径。AAC LC 的
+1024 样本帧、原始样本数和输入起点用于核对同一批 HLS/tee 编码包的
+48 kHz 节奏、完整尾部和源相对偏移；不在设备额外软解整片音频。
+
+主机完整内容验收可运行：
+
+```sh
+python3 scripts/verify-audio-sync.py input.mp4 output-hls/index.m3u8 \
+  --report build/reports/audio-sync.json
+```
+
+报告必须是新文件。入口独立解码完整 PCM，比较全部样本和半秒窗口、
+尾部、波形延迟及原音画 PTS，先后核对播放列表与每个本地片段的身份。
+AAC 延迟/填充单独记录；波形相似不能抵消错误时间戳。此为主机验收，
+不计入设备吞吐，也不替代完整硬件和播放验证。
+
 运行包的 `runtime-device.py load --shared-capture` 加载上述共享配置。默认
 服务加载 NEON，原版 FFmpeg 的普通 V4L2 命令使用既有缓存 MMAP 入口。
 直接 V4L2 客户端可继续通过 selection 和格式协商调用硬件 CAPTURE 缩放。用法见
