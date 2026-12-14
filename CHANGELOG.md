@@ -7,6 +7,34 @@ changed.
 
 ## Unreleased
 
+## v0.6.43 — 2026-12-14
+
+- Bind shared audio admission to the complete original AAC sample clock and
+  source identity. The OpenList fork reads audio directly from the original
+  MP4, preserving decoder warmup, edit metadata and original A/V offsets.
+  Its tee output checks the same encoded packets delivered to HLS.
+- Add independent full PCM, source-relative timing, tail and local HLS
+  identity verification. The 60-second/1800-picture software chain and
+  offset, resampling and fractional-rate cases match the ordinary path.
+- Preserve exact display aspect ratio through hardware scaling and verify
+  direct input, bitrate, GOP and SAR controls on the encoder fd.
+- Reject inconsistent H.264 field pairs transactionally and prefer ordinary
+  contiguous pages for hardware-only GE2D reference slots, with coherent
+  fallback and unchanged stop-before-free requirements.
+- Add bounded AVS/RealVideo input and MVC protocol components without
+  registering unverified hardware formats. Report MVC ANC limits separately
+  from memory capacity and require explicit complete CAPTURE bytes.
+- Clear old SDHC pending status before enabling request interrupts. The
+  rebuilt kernel remains unbooted; this fix does not enter the running kernel
+  through a codec-module hot deployment.
+- Include the optional FFmpeg packet-flag bugfix patch and isolate CI package
+  setup from unrelated third-party repositories. Production FFmpeg remains
+  the unmodified upstream build.
+
+The release retains Linux 5.15.79-meson, `/boot`, the original CMA size and
+default NEON conversion. Full hardware shared-audio playback, sustained CMA,
+1080p 1.3× throughput and independent boot-failure recovery remain open.
+
 ## v0.6.42 — 2026-12-13
 
 - Add an admitted MPEG-TS streaming producer and an optional native GStreamer
