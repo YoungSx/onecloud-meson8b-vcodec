@@ -18,7 +18,7 @@ class EncoderDrainTests(unittest.TestCase):
                         source.index(" * V4L2 ioctls")]
         worker = worker[:worker.rindex("/*")]
         command = source[source.index("static int venc_encoder_cmd("):
-                         source.index("static const struct v4l2_ioctl_ops venc_ioctl_ops")]
+                         source.index("static int venc_create_bufs(")]
         code = r"""
 #include <assert.h>
 #include <errno.h>

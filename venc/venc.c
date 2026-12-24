@@ -62,6 +62,10 @@ bool venc_input_contiguous;
 module_param_named(input_contiguous, venc_input_contiguous, bool, 0444);
 MODULE_PARM_DESC(input_contiguous, "Allocate raw MMAP input in CMA for direct hardware reads");
 
+static unsigned int venc_input_buffers;
+module_param_named(input_buffers, venc_input_buffers, uint, 0444);
+MODULE_PARM_DESC(input_buffers, "Fixed raw input queue size (0 permits growth)");
+
 static char *autoload_cookie = "";
 module_param(autoload_cookie, charp, 0400);
 MODULE_PARM_DESC(autoload_cookie, "Systemd invocation that loaded this module");
@@ -1709,6 +1713,11 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 	ret = venc_input_wait(b);
 	if (ret)
 		return ret;
+	if (direct || (ctx->src_fourcc == V4L2_PIX_FMT_NV12 && rows == ctx->height)) {
+		ret = venc_input_prepare(b);
+		if (ret)
+			return ret;
+	}
 	venc_fill_out_fmt(&pix, fmt);
 	if (ctx->src_fourcc == V4L2_PIX_FMT_NV12) {
 		u32 stride = pix.plane_fmt[0].bytesperline;
@@ -2008,6 +2017,11 @@ static int venc_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
 
 	unsigned int i;
 
+	if (venc_input_buffers && V4L2_TYPE_IS_OUTPUT(vq->type)) {
+		if (vq->num_buffers >= venc_input_buffers)
+			return -EOPNOTSUPP;
+		*nbuffers = min(*nbuffers, venc_input_buffers - vq->num_buffers);
+	}
 	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
 		pix.width = ctx->width;
 		pix.height = ctx->height;
@@ -2624,6 +2638,14 @@ static int venc_encoder_cmd(struct file *file, void *fh,
 	return ret;
 }
 
+static int venc_create_bufs(struct file *file, void *fh,
+			    struct v4l2_create_buffers *buffers)
+{
+	if (venc_input_buffers && V4L2_TYPE_IS_OUTPUT(buffers->format.type))
+		return -EOPNOTSUPP;
+	return v4l2_m2m_ioctl_create_bufs(file, fh, buffers);
+}
+
 static const struct v4l2_ioctl_ops venc_ioctl_ops = {
 	.vidioc_querycap = venc_querycap,
 	.vidioc_enum_fmt_vid_cap = venc_enum_fmt,
@@ -2641,7 +2663,7 @@ static const struct v4l2_ioctl_ops venc_ioctl_ops = {
 	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
 	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
 	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
-	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
+	.vidioc_create_bufs = venc_create_bufs,
 	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
 	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
 	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
@@ -2987,6 +3009,9 @@ static int venc_probe(struct platform_device *pdev)
 	int irq;
 	int ret;
 
+	if (venc_input_buffers && (venc_input_buffers < 2 ||
+				 venc_input_buffers > VIDEO_MAX_FRAME))
+		return -EINVAL;
 	if (!meson8b_runtime_ready())
 		return -EPROBE_DEFER;
 

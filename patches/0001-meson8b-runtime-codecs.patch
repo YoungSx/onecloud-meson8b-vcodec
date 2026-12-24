@@ -27675,7 +27675,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/input.c
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,264 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * OUTPUT (raw frame) buffer memory. MMAP defaults to vmalloc with a
@@ -27739,6 +27739,8 @@
 +	unsigned long contiguous = 0;
 +	unsigned int i;
 +
++	buf->dma_addr = 0;
++	buf->contiguous = false;
 +	buf->sgt = dma_buf_map_attachment(buf->attach, DMA_TO_DEVICE);
 +	if (IS_ERR(buf->sgt)) {
 +		int ret = PTR_ERR(buf->sgt);
@@ -27776,7 +27778,8 @@
 +	struct venc_import *buf = buf_priv;
 +
 +	venc_in_vunmap(buf);
-+	dma_buf_unmap_attachment(buf->attach, buf->sgt, DMA_TO_DEVICE);
++	if (buf->sgt)
++		dma_buf_unmap_attachment(buf->attach, buf->sgt, DMA_TO_DEVICE);
 +	buf->sgt = NULL;
 +}
 +
@@ -27841,6 +27844,38 @@
 +	.vaddr = venc_in_vaddr,
 +};
 +
++/*
++ * Transfer imports back to the exporter before each hardware use. Cached
++ * exporters refresh CPU-written data when remapping; coherent exporters can
++ * reuse their DMA mappings without cleaning every cache line of the frame.
++ * Drop the CPU view as well, since a remap can change the backing storage.
++ * Callers validate the refreshed DMA addresses before programming MFDIN.
++ */
++int venc_input_prepare(struct vb2_buffer *vb)
++{
++	unsigned int i;
++
++	if (vb->memory != V4L2_MEMORY_DMABUF)
++		return 0;
++	/* Staging reads through CPU access; keep its existing pinned mappings. */
++	for (i = 0; i < vb->num_planes; i++) {
++		struct venc_import *buf = vb->planes[i].mem_priv;
++
++		if (buf->sgt && !buf->contiguous)
++			return 0;
++	}
++	for (i = 0; i < vb->num_planes; i++) {
++		void *buf = vb->planes[i].mem_priv;
++		int ret;
++
++		venc_in_unmap(buf);
++		ret = venc_in_map(buf);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
 +/* A pinned mapping does not wait for the producer's implicit write fence. */
 +int venc_input_wait(struct vb2_buffer *vb)
 +{
@@ -27870,7 +27905,7 @@
 +	return buf->dma_addr;
 +}
 +
-+/* Refresh validated direct planes before MFDIN reads them. */
++/* MMAP keeps vb2 cache preparation; imports were prepared by their exporter. */
 +void venc_input_sync_for_device(struct vb2_buffer *vb)
 +{
 +	unsigned int i;
@@ -27880,9 +27915,9 @@
 +
 +		if (vb->memory == V4L2_MEMORY_MMAP && venc_input_contiguous)
 +			vb2_dma_contig_memops.prepare(buf);
-+		else
-+			dma_sync_sgtable_for_device(buf->attach->dev, buf->sgt, DMA_TO_DEVICE);
 +	}
++	/* Coherent mapping does not replace ordering before the DMA command. */
++	dma_wmb();
 +}
 +
 +/* CPU view of a plane for the copy path; imports are bracketed for access. */
@@ -28936,7 +28971,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,3128 @@
+@@ -0,0 +1,3153 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -29000,6 +29035,10 @@
 +bool venc_input_contiguous;
 +module_param_named(input_contiguous, venc_input_contiguous, bool, 0444);
 +MODULE_PARM_DESC(input_contiguous, "Allocate raw MMAP input in CMA for direct hardware reads");
++
++static unsigned int venc_input_buffers;
++module_param_named(input_buffers, venc_input_buffers, uint, 0444);
++MODULE_PARM_DESC(input_buffers, "Fixed raw input queue size (0 permits growth)");
 +
 +static char *autoload_cookie = "";
 +module_param(autoload_cookie, charp, 0400);
@@ -30648,6 +30687,11 @@
 +	ret = venc_input_wait(b);
 +	if (ret)
 +		return ret;
++	if (direct || (ctx->src_fourcc == V4L2_PIX_FMT_NV12 && rows == ctx->height)) {
++		ret = venc_input_prepare(b);
++		if (ret)
++			return ret;
++	}
 +	venc_fill_out_fmt(&pix, fmt);
 +	if (ctx->src_fourcc == V4L2_PIX_FMT_NV12) {
 +		u32 stride = pix.plane_fmt[0].bytesperline;
@@ -30947,6 +30991,11 @@
 +
 +	unsigned int i;
 +
++	if (venc_input_buffers && V4L2_TYPE_IS_OUTPUT(vq->type)) {
++		if (vq->num_buffers >= venc_input_buffers)
++			return -EOPNOTSUPP;
++		*nbuffers = min(*nbuffers, venc_input_buffers - vq->num_buffers);
++	}
 +	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
 +		pix.width = ctx->width;
 +		pix.height = ctx->height;
@@ -31563,6 +31612,14 @@
 +	return ret;
 +}
 +
++static int venc_create_bufs(struct file *file, void *fh,
++			    struct v4l2_create_buffers *buffers)
++{
++	if (venc_input_buffers && V4L2_TYPE_IS_OUTPUT(buffers->format.type))
++		return -EOPNOTSUPP;
++	return v4l2_m2m_ioctl_create_bufs(file, fh, buffers);
++}
++
 +static const struct v4l2_ioctl_ops venc_ioctl_ops = {
 +	.vidioc_querycap = venc_querycap,
 +	.vidioc_enum_fmt_vid_cap = venc_enum_fmt,
@@ -31580,7 +31637,7 @@
 +	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
 +	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
 +	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
-+	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
++	.vidioc_create_bufs = venc_create_bufs,
 +	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
 +	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
 +	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
@@ -31926,6 +31983,9 @@
 +	int irq;
 +	int ret;
 +
++	if (venc_input_buffers && (venc_input_buffers < 2 ||
++				 venc_input_buffers > VIDEO_MAX_FRAME))
++		return -EINVAL;
 +	if (!meson8b_runtime_ready())
 +		return -EPROBE_DEFER;
 +
@@ -32067,7 +32127,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.h
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,221 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Amlogic Meson8b (S805) HCODEC H.264 hardware encoder,
@@ -32256,6 +32316,7 @@
 +extern const struct vb2_mem_ops venc_input_memops;
 +extern bool venc_input_contiguous;
 +int venc_input_wait(struct vb2_buffer *vb);
++int venc_input_prepare(struct vb2_buffer *vb);
 +dma_addr_t venc_input_dma(struct vb2_buffer *vb, unsigned int plane);
 +void venc_input_sync_for_device(struct vb2_buffer *vb);
 +void *venc_input_begin_cpu(struct vb2_buffer *vb, unsigned int plane);

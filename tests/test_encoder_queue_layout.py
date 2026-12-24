@@ -24,11 +24,13 @@ class EncoderQueueLayoutTests(unittest.TestCase):
 typedef uint32_t u32;
 #define ALIGN(x,a) (((x)+(a)-1)&~((a)-1))
 #define max(a,b) ((a)>(b)?(a):(b))
+#define min(a,b) ((a)<(b)?(a):(b))
 static bool venc_input_contiguous;
+static unsigned venc_input_buffers;
 struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3];};
 struct venc_ctx {u32 width,height,src_fourcc,dst_fmt;const struct venc_format *src;};
 struct device {int unused;};
-struct vb2_queue {u32 type,memory;const void *mem_ops;struct venc_ctx *ctx;};
+struct vb2_queue {u32 type,memory,num_buffers;const void *mem_ops;struct venc_ctx *ctx;};
 struct vb2_buffer {struct vb2_queue *vb2_queue;u32 type,size[3],used[3];struct {u32 data_offset;} planes[3];};
 static struct venc_ctx *vb2_get_drv_priv(struct vb2_queue *q){return q->ctx;}
 static u32 vb2_plane_size(struct vb2_buffer *b,unsigned p){return b->size[p];}
@@ -83,6 +85,16 @@ int main(void){
   }
   venc_input_contiguous=false;
  }
+ /* Imported input wrappers must not retain the whole decoder capture pool. */
+ q.memory=V4L2_MEMORY_DMABUF;venc_input_buffers=2;
+ u32 planes=0,buffers=4,sizes[3]={0};
+ assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL)&&buffers==2);
+ q.num_buffers=1;planes=0;buffers=4;
+ assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL)&&buffers==1);
+ q.num_buffers=2;planes=0;buffers=1;
+ assert(venc_queue_setup(&q,&buffers,&planes,sizes,NULL)==-EOPNOTSUPP);
+ q.type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;planes=0;buffers=4;
+ assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL)&&buffers==4);
  return 0;
 }
 '''

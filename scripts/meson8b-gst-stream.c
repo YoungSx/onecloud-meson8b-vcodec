@@ -201,6 +201,8 @@ int main(int argc, char **argv)
 
 				gst_message_parse_error(message, &error, &debug);
 				fprintf(stderr, "stream pipeline error: %s\n", error->message);
+				if (debug)
+					fprintf(stderr, "stream pipeline detail: %s\n", debug);
 				g_clear_error(&error);
 				g_free(debug);
 			} else {

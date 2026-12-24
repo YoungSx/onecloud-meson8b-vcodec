@@ -71,7 +71,7 @@ class RuntimeDeviceTests(unittest.TestCase):
                             self.assertEqual(args[2:], ['capture_ge2d=1', 'capture_contiguous=1',
                                                        'capture_buffers=5'])
                         elif name == 'meson_venc':
-                            self.assertEqual(args[2:], [])
+                            self.assertEqual(args[2:], ['input_buffers=2'])
                             if fail:
                                 raise runtime.subprocess.CalledProcessError(1, args)
                         modules.add(name)

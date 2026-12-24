@@ -334,7 +334,12 @@ def gst_command(args, video, audio, rate, output_size=None):
         command += [f'extra-controls=controls,meson8b_capture_size={width << 16 | height}']
         # The decoder also forwards raw size constraints to its compressed sink.
         raw_caps += f',colorimetry={color}'
-    command += ['!', raw_caps, '!', 'v4l2h264enc']
+    # Separate decoder delivery from encoder input waits. This queue retains
+    # existing DMA-BUF references; the fixed CAPTURE pool bounds allocation.
+    # Keep one queued picture and preserve EOS rather than dropping frames.
+    command += ['!', raw_caps, '!', 'queue', 'name=meson8b-video-queue',
+                'max-size-buffers=1', 'max-size-bytes=0', 'max-size-time=0',
+                '!', 'v4l2h264enc']
     if getattr(args, 'stream_ts', False):
         command += ['name=meson8b-encoder']
     command += [
@@ -529,6 +534,8 @@ def main():
             raise ValueError('load the shared capture configuration before transcoding')
     if Path('/sys/module/meson_vdec/parameters/capture_buffers').read_text().strip() != '5':
         raise ValueError('shared transcoding requires the fixed five-buffer CAPTURE pool')
+    if Path('/sys/module/meson_venc/parameters/input_buffers').read_text().strip() != '2':
+        raise ValueError('shared transcoding requires the fixed two-buffer encoder input queue')
     input_identity = CMA['input_sha256'](args.input) if args.stream_ts else None
     input_data = probe(args.ffprobe, args.input)
     if args.stream_ts and CMA['input_sha256'](args.input) != input_identity:

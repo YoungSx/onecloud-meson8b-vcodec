@@ -186,6 +186,7 @@ void venc_jpeg_init(struct venc_ctx *ctx);
 extern const struct vb2_mem_ops venc_input_memops;
 extern bool venc_input_contiguous;
 int venc_input_wait(struct vb2_buffer *vb);
+int venc_input_prepare(struct vb2_buffer *vb);
 dma_addr_t venc_input_dma(struct vb2_buffer *vb, unsigned int plane);
 void venc_input_sync_for_device(struct vb2_buffer *vb);
 void *venc_input_begin_cpu(struct vb2_buffer *vb, unsigned int plane);

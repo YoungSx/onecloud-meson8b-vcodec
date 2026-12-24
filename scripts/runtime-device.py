@@ -304,6 +304,8 @@ def load_modules(package, overlay_file, temporary_overlay=False, shared_capture=
             arguments = overlay_arguments if module == 'meson8b_runtime' else []
             if shared_capture and module == 'meson_vdec':
                 arguments = ['capture_ge2d=1', 'capture_contiguous=1', 'capture_buffers=5']
+            if shared_capture and module == 'meson_venc':
+                arguments = ['input_buffers=2']
             if cookie is not None:
                 arguments = [*arguments, 'autoload_cookie=' + cookie]
             subprocess.run(['insmod', str(package / 'modules' / name), *arguments], check=True)

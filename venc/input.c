@@ -61,6 +61,8 @@ static int venc_in_map(void *buf_priv)
 	unsigned long contiguous = 0;
 	unsigned int i;
 
+	buf->dma_addr = 0;
+	buf->contiguous = false;
 	buf->sgt = dma_buf_map_attachment(buf->attach, DMA_TO_DEVICE);
 	if (IS_ERR(buf->sgt)) {
 		int ret = PTR_ERR(buf->sgt);
@@ -98,7 +100,8 @@ static void venc_in_unmap(void *buf_priv)
 	struct venc_import *buf = buf_priv;
 
 	venc_in_vunmap(buf);
-	dma_buf_unmap_attachment(buf->attach, buf->sgt, DMA_TO_DEVICE);
+	if (buf->sgt)
+		dma_buf_unmap_attachment(buf->attach, buf->sgt, DMA_TO_DEVICE);
 	buf->sgt = NULL;
 }
 
@@ -163,6 +166,38 @@ const struct vb2_mem_ops venc_input_memops = {
 	.vaddr = venc_in_vaddr,
 };
 
+/*
+ * Transfer imports back to the exporter before each hardware use. Cached
+ * exporters refresh CPU-written data when remapping; coherent exporters can
+ * reuse their DMA mappings without cleaning every cache line of the frame.
+ * Drop the CPU view as well, since a remap can change the backing storage.
+ * Callers validate the refreshed DMA addresses before programming MFDIN.
+ */
+int venc_input_prepare(struct vb2_buffer *vb)
+{
+	unsigned int i;
+
+	if (vb->memory != V4L2_MEMORY_DMABUF)
+		return 0;
+	/* Staging reads through CPU access; keep its existing pinned mappings. */
+	for (i = 0; i < vb->num_planes; i++) {
+		struct venc_import *buf = vb->planes[i].mem_priv;
+
+		if (buf->sgt && !buf->contiguous)
+			return 0;
+	}
+	for (i = 0; i < vb->num_planes; i++) {
+		void *buf = vb->planes[i].mem_priv;
+		int ret;
+
+		venc_in_unmap(buf);
+		ret = venc_in_map(buf);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 /* A pinned mapping does not wait for the producer's implicit write fence. */
 int venc_input_wait(struct vb2_buffer *vb)
 {
@@ -192,7 +227,7 @@ dma_addr_t venc_input_dma(struct vb2_buffer *vb, unsigned int plane)
 	return buf->dma_addr;
 }
 
-/* Refresh validated direct planes before MFDIN reads them. */
+/* MMAP keeps vb2 cache preparation; imports were prepared by their exporter. */
 void venc_input_sync_for_device(struct vb2_buffer *vb)
 {
 	unsigned int i;
@@ -202,9 +237,9 @@ void venc_input_sync_for_device(struct vb2_buffer *vb)
 
 		if (vb->memory == V4L2_MEMORY_MMAP && venc_input_contiguous)
 			vb2_dma_contig_memops.prepare(buf);
-		else
-			dma_sync_sgtable_for_device(buf->attach->dev, buf->sgt, DMA_TO_DEVICE);
 	}
+	/* Coherent mapping does not replace ordering before the DMA command. */
+	dma_wmb();
 }
 
 /* CPU view of a plane for the copy path; imports are bracketed for access. */

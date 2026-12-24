@@ -7,6 +7,13 @@ changed.
 
 ## Unreleased
 
+- Bound the shared encoder input queue and separate decoder delivery from
+  encoder input waits while retaining the decoder's fixed DMA-BUF pool.
+- Prepare imported encoder planes through their DMA-BUF exporter instead of
+  cleaning coherent frame mappings on every picture; preserve MMAP preparation
+  and DMA ordering, and reject failed or changed mappings before hardware starts.
+- Include native shared-stream resource error details for diagnosis.
+
 ## v0.6.43 — 2026-12-14
 
 - Bind shared audio admission to the complete original AAC sample clock and

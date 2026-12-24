@@ -26,7 +26,8 @@ struct dma_resv {long result;};struct device {int unused;};
 struct dma_buf {struct dma_resv *resv;};
 struct dma_buf_attachment {struct dma_buf *dmabuf;struct device *dev;};
 struct venc_import {struct dma_buf_attachment *attach;void *sgt;bool contiguous;dma_addr_t dma_addr;};
-static unsigned dc_syncs;
+static unsigned dc_syncs, dma_barriers;
+static void dma_wmb(void){dma_barriers++;}
 static bool venc_input_contiguous;
 static dma_addr_t cma_address=0x200000;
 static void dc_prepare(void *p){assert(p);dc_syncs++;}
@@ -40,7 +41,7 @@ static unsigned msecs_to_jiffies(unsigned ms){assert(ms==1000);return 100;}
 static long dma_resv_wait_timeout(struct dma_resv *r,bool all,bool intr,unsigned timeout){
  assert(!all&&intr&&timeout==100&&!cpu_access);waits++;return r->result;
 }
-static void dma_sync_sgtable_for_device(struct device *dev,void *sgt,int dir){
+static void __attribute__((unused)) dma_sync_sgtable_for_device(struct device *dev,void *sgt,int dir){
  assert(dev&&sgt==expected_sgt[syncs%3]&&dir==DMA_TO_DEVICE&&!cpu_access);syncs++;
 }
 static int dma_buf_begin_cpu_access(struct dma_buf *d,int dir){
@@ -67,17 +68,17 @@ int main(void){
  /* Each queued read checks the producer fence and refreshes its DMA view. */
  for(unsigned frame=0;frame<4;frame++){
   assert(!venc_input_wait(&b));assert(venc_input_dma(&b,0)==0x100000);
-  assert(syncs==3*frame);
+  assert(syncs==0);
   venc_input_sync_for_device(&b);
  }
- assert(syncs==12&&waits==15);
+ assert(syncs==0&&waits==15&&dma_barriers==4);
  resv[0].result=0;unsigned before=waits;
  assert(venc_input_wait(&b)==-ETIMEDOUT&&waits==before+1);
  resv[0].result=1;resv[1].result=-EINTR;before=waits;
  assert(venc_input_wait(&b)==-EINTR&&waits==before+2);
  resv[1].result=1;imports[0].contiguous=false;
- assert(!venc_input_dma(&b,0)&&syncs==12);imports[0].contiguous=true;
- imports[0].sgt=NULL;assert(!venc_input_dma(&b,0)&&syncs==12);imports[0].sgt=&attach[0];
+ assert(!venc_input_dma(&b,0)&&syncs==0);imports[0].contiguous=true;
+ imports[0].sgt=NULL;assert(!venc_input_dma(&b,0)&&syncs==0);imports[0].sgt=&attach[0];
  assert(venc_input_begin_cpu(&b,0)==&data&&begins==1&&vmaps==1&&cpu_access);
  end_error=-EIO;assert(venc_input_end_cpu(&b,0)==-EIO&&ends==1&&!cpu_access);
  begin_error=-EINTR;before=vmaps;
@@ -88,13 +89,13 @@ int main(void){
  assert(venc_input_begin_cpu(&b,0)==&data&&!venc_input_end_cpu(&b,0)&&ends==3&&!cpu_access);
  b.memory=1;unsigned old_waits=waits,old_begins=begins,old_ends=ends;
  assert(!venc_input_wait(&b)&&waits==old_waits);
- assert(!venc_input_dma(&b,0)&&syncs==12);
+ assert(!venc_input_dma(&b,0)&&syncs==0);
  assert(venc_input_begin_cpu(&b,0)==&data&&!venc_input_end_cpu(&b,0));
  assert(begins==old_begins&&ends==old_ends&&!cpu_access);
  venc_input_contiguous=true;
  assert(venc_input_dma(&b,0)==0x200000);
  venc_input_sync_for_device(&b);
- assert(dc_syncs==3&&syncs==12);
+ assert(dc_syncs==3&&syncs==0);
  b.memory=V4L2_MEMORY_DMABUF;
  assert(venc_input_dma(&b,0)==0x100000);
  imports[0].contiguous=false;assert(!venc_input_dma(&b,0));

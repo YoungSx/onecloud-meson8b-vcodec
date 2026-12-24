@@ -116,6 +116,7 @@ static u32 command_bytes[2],accounted_quant;static int command_error[2];
 struct command {u32 cmd,quant,idr_pic_id,frame_number,poc_lsb,dblk_canvas,ref_canvas;unsigned accounts;};
 static struct command started[2];
 static dma_addr_t imported_address=0x200000;
+static unsigned input_prepares;static int input_prepare_error;static dma_addr_t refreshed_address;
 static int venc_alloc_staging(struct venc_ctx *c){
  assert(c->buffers[VENC_INPUT].vaddr&&!active);staging_requests++;return staging_error;
 }
@@ -127,7 +128,17 @@ static int venc_input_end_cpu(struct vb2_buffer *b,unsigned i){
  (void)b;assert(active==(1u<<i));active=0;ends++;return (int)i==end_fail?-EIO:0;
 }
 static dma_addr_t venc_input_dma(struct vb2_buffer *b,unsigned i){
- assert(!active&&i<b->num_planes);return direct?imported_address+i*0x10000:0;
+ assert(!active&&i<b->num_planes);
+ if(b->memory==V4L2_MEMORY_DMABUF)assert(input_prepares==1);
+ return direct?imported_address+i*0x10000:0;
+}
+static int venc_input_prepare(struct vb2_buffer *b){
+ assert(waits==1&&!active&&!begins&&!kicks);
+ if(b->memory==V4L2_MEMORY_DMABUF){
+  input_prepares++;if(input_prepare_error)return input_prepare_error;
+  if(refreshed_address)imported_address=refreshed_address;
+ }
+ return 0;
 }
 static void venc_input_sync_for_device(struct vb2_buffer *b){
  assert(waits==1&&direct&&!active&&!begins&&!kicks);syncs+=b->num_planes;
@@ -184,6 +195,7 @@ static int venc_account_picture(struct venc_ctx *c,bool idr,u32 bytes,int ret){
 }
 static void reset(void){
  waits=begins=ends=kicks=barriers=active=staging_requests=accounts=resets=syncs=0;
+ input_prepares=0;input_prepare_error=0;refreshed_address=0;
  wait_commands=0;wait_error=staging_error=publish_error=start_error=0;begin_fail=end_fail=-1;direct=false;
  memset(started,0,sizeof(started));command_bytes[0]=128;command_bytes[1]=0;
  command_error[0]=command_error[1]=0;accounted_quant=0;
@@ -420,6 +432,24 @@ int main(void){
   assert(!staging_requests&&!begins&&!ends&&!core.copied_frames);
   assert(core.direct_frames==cases[k].expected&&syncs==cases[k].expected);
  }
+ /* The actual encode transaction must use remapped addresses and abort on failure. */
+ {
+  struct venc_core core={0};
+  struct venc_ctx c={.core=&core,.src=&formats[0],.src_fourcc=V4L2_PIX_FMT_NV12M,
+   .width=32,.height=16,.coded_width=32,
+   .buffers={{0x100000,stage_buffer,4*1024*1024},{0x300000,input,4*1024*1024}}};
+  struct vb2_buffer src={.num_planes=2,.memory=V4L2_MEMORY_DMABUF,
+   .data={input,input+512},.size={512,256},.payload={512,256}};
+  struct vb2_buffer dst={.num_planes=1,.data={stage_buffer},.size={4*1024*1024}};
+  reset();direct=true;refreshed_address=0x280000;
+  assert(!venc_encode_frame(&c,&src,&dst,false)&&input_prepares==1&&kicks==1);
+  assert(c.input[0]==0x280000&&c.input[1]==0x290000&&core.direct_frames==1&&!begins);
+  reset();core=(struct venc_core){0};direct=true;input_prepare_error=-EIO;
+  assert(venc_encode_frame(&c,&src,&dst,false)==-EIO&&input_prepares==1);
+  assert(!kicks&&!begins&&!ends&&!core.direct_frames&&!core.copied_frames);
+  reset();core=(struct venc_core){0};direct=true;wait_error=-EINTR;
+  assert(venc_encode_frame(&c,&src,&dst,false)==-EINTR&&!input_prepares&&!kicks);
+ }
  free(input);free(stage_buffer);
  return 0;
 }
@@ -514,6 +544,7 @@ static inline int venc_input_wait(struct vb2_buffer *b){(void)b;return 0;}
 static void *venc_input_begin_cpu(struct vb2_buffer *b,unsigned i){return b->data[i];}
 static int venc_input_end_cpu(struct vb2_buffer *b,unsigned i){(void)b;(void)i;return 0;}
 static dma_addr_t venc_input_dma(struct vb2_buffer *b,unsigned i){(void)b;(void)i;return 0;}
+static int venc_input_prepare(struct vb2_buffer *b){(void)b;return 0;}
 static void venc_input_sync_for_device(struct vb2_buffer *b){(void)b;}
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,unsigned i){return b->payload[i];}
 static u32 vb2_plane_size(struct vb2_buffer *b,unsigned i){return b->size[i];}
