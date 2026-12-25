@@ -405,8 +405,12 @@ static int codec_h264_load_extended_firmware(struct amvdec_session *sess, const 
 		if (!h264->input->tx || !h264->input->entries)
 			goto free_input;
 		mutex_init(&h264->input->lock);
+		/* Active metadata can outlive one 4 MiB VIFIFO wrap while the
+		 * parser queues ahead; 4 GiB u32 offsets remain unambiguous
+		 * while live ranges stay below INT_MAX.
+		 */
 		h264_metadata_init(&h264->input->q, h264->input->entries,
-				   H264_METADATA_MAX, MESON8B_POOL_MAX, SZ_4M);
+				   H264_METADATA_MAX, MESON8B_POOL_MAX, INT_MAX);
 	}
 
 	h264->ext_fw_vaddr =

@@ -17,6 +17,7 @@ class H264AllocationTests(unittest.TestCase):
 #include <stdint.h>
 #include <stdbool.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 typedef uint8_t u8;typedef uint32_t u32;typedef uintptr_t dma_addr_t;
@@ -38,7 +39,7 @@ static void release(void *p){if(p){assert(live);live--;free(p);}}
 #define kvfree release
 static bool amvdec_has_pool(struct amvdec_session*s){(void)s;return pool;}
 static void mutex_init(int*p){*p=1;}
-static int h264_metadata_init(int*q,void*entries,u32 capacity,u32 slots,u32 span){assert(entries&&capacity==2048&&slots==24&&span==4194304);*q=1;initializations++;return 0;}
+static int h264_metadata_init(int*q,void*entries,u32 capacity,u32 slots,u32 span){assert(entries&&capacity==2048&&slots==24&&span==INT_MAX);*q=1;initializations++;return 0;}
 static void *dma_alloc_coherent(void*dev,size_t size,dma_addr_t*addr,int flags){(void)dev;assert(size==SIZE_EXT_FW&&!flags);*addr=0x1000;return alloc(size);}
 ''' + source[start:end] + r'''
 int main(void){
