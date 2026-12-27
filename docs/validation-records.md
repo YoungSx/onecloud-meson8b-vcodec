@@ -7637,10 +7637,36 @@ v0.6.44 生产包为基线）：
   CAPTURE 链上最低余量仍为 0；因此不能凭 1800 帧内容通过就宣布生产
   shared 默认可接受，需先解释排队来源并完成持续余量/正式包验收。
 
-未完成/保持开放：OpenList 真实 API 的共享播放、完整音频 HLS、持续
-CMA 余量、shared 模式下编码空档优化，以及把默认 `shared` 包正式发版/
-热部署。当前生产仍是 v0.6.44 默认 NEON，本记录只完成候选模式、加载器、
-容器内容与 1800 帧有界检查。正式发版前需重新执行完整包验收和回退演练。
+- OpenList 真实 API 链：用 OpenList fork `feat/transcode-v4l2m2m` 的
+  本地源码定位到共享准入此前依赖的 `ffprobe` 探测被移除（`23c9a23`），
+  导致 `/api/fs/transcode/play` 调度时 `Probe` 为空、共享 producer 永远不会
+  被选中。修复将本地源探测限定在显式 `OPENLIST_MESON8B_SHARED=true` 且
+  `transcode_run_mode=local` 时进行，远程/普通会话继续不探测；同时给
+  shared producer 增加 pixel-format 必须已知的准入守卫。修复提交
+  `b86e09cd29b4da169813768846b17397486307c8`，CI 镜像
+  `openlist-onecloud:v0.0.0-ci.b86e09cd29b4`（镜像 ID
+  `sha256:c41155812dea843e6fe918e1452942627ea22663c540da61bb384b1d4a8d0208`，
+  前端 `1b8dac5149587d3b993e9312c99a915f5a3c1ae1`）构建和全部主机单元
+  测试通过。
+- 用该镜像在设备上运行真实 `/api/fs/transcode/play`、HLS playlist、切片
+  下载全链：`full-source.mp4` 60.000 s 输入，输出 10 个 6 s 分段、1800 帧
+  H.264 1920×1080 和 AAC 48 kHz 双声道（总时长 60.032 s）。主机独立
+  软解最低 Y/U/V PSNR 35.11/43.01/36.92 dB；`verify-audio-sync.py` 完整
+  PCM 验收通过：源样本 2,880,512、输出样本 2,881,536、未解释尾部 0、
+  音画时钟误差 0.0 s、最低窗口相关 0.98。设备侧计数
+  `ge2d_frames=ge2d_direct_frames=1800`（GE2D 直通），`converted_frames=1800`；
+  容器内墙钟约 59.8 s，包括 API/分段拉取，不是同口径 1.3× 计时。
+- API 链此前失败原因已定位：旧镜像 `23c9a232a2bc` 的
+  `/api/fs/transcode/play` 在没有 probe 时调度的普通 FFmpeg 路径，且
+  共享配置下普通硬解被关闭，因此 API 接口返回过普通 FFmpeg 失败/慢路径；
+  上述 `b86e09cd29b4` 才使共享 producer 真正被选中。
+- 仍开放：持续 CMA 余量（1800 帧容器采样 321 次，7 次为 0，P10/P50/P90
+  为 48/384/4780 kB）、shared 模式下编码 `idle_ns` 排队来源、OpenList
+  生产 compose 的只读运行包/SDK 挂载和 `OPENLIST_MESON8B_SHARED=true`
+  切换（本轮试验容器已映射三视频节点、root 运行并验证 API，但生产
+  compose 尚未修改），以及正式 `v0.6.45` 默认 `shared` 发版/热部署和回退。
+  当前生产仍是 v0.6.44 默认 NEON；本记录完成的是候选模式、加载器、API
+  共享链与 1800 帧内容/音频验收，不是生产默认启用。
 
 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)
 
