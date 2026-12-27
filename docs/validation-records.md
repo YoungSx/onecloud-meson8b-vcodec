@@ -7581,6 +7581,56 @@ SDHC 新内核仍未试启动，`/boot` 与 CMA 配置未改。
 原件已在工作区外本地 SHA-256 归档，没有永久公开硬件附件。
 [标签源码](https://github.com/YoungSx/onecloud-meson8b-vcodec/tree/v0.6.43)
 
+## 12-28 GE2D 共享模式默认上线准备
+
+按用户要求推进 GE2D 上线：把运行包开机模式做成可审计的
+`config/autoload-mode`，新包默认 `shared`，旧包缺省为 `neon`。`shared`
+模式由 `runtime-device.py` 校验包清单、共享 Overlay 和 GE2D 模块，按
+runtime→GE2D→decoder→encoder 顺序加载，decoder 带
+`capture_ge2d=1 capture_contiguous=1 capture_buffers=5`，encoder 带
+`input_buffers=2`；GE2D 模块新增只读 `autoload_cookie`，卸载/重试仍按
+cookie 归属，混入其他模块时拒绝。`restore-autoload` 按模式核对四个
+模块、三个设备节点、帧池归零和上述参数，失败保留独立重试。`load --neon`
+可在共享包上做有界 NEON 对照。
+
+有界实机验证（OneCloud S805、已部署 Linux 5.15.79-meson、64 MiB CMA、
+v0.6.44 生产包为基线）：
+
+- 候选模块 `meson8b-ge2d.ko` SHA-256
+  `68096379c1e065b40b29eb06a7d8af3557d8895109bdef7bdd6ac123ca89f9d8`
+  （含 `autoload_cookie` 和已验证的 32 位字复制）；候选加载器
+  `runtime-device.py` SHA-256
+  `8fac5881cdd7ef5f96f817aecf24083317ff0db599801d834f04494c44529cc9`。
+- 用真实加载器加载候选包后，GE2D/decoder/encoder 三个节点和四个模块
+  齐全，参数为 `capture_ge2d=Y`、`capture_contiguous=Y`、
+  `capture_buffers=5`、`input_buffers=2`；错误 cookie 的卸载被拒绝，
+  正确 cookie 按 encoder→decoder→GE2D→runtime 全部卸载，随后
+  `restore-autoload` 恢复 v0.6.44 默认 NEON（`capture_ge2d=N`、
+  `pool_bytes=0`）。试验前均建立独立恢复计时器。
+- OpenList 共享运行时：v0.6.44 运行包脚本与 OpenList 镜像
+  `openlist-onecloud:v0.0.0-ci.23c9a232a2bc` 在隔离只读容器中通过
+  `test-onecloud-shared-runtime.sh`（Python 3.14、官方 FFmpeg 8.1.3、
+  SDK 插件与协议 3 启动器）。设备安装了从本仓库 `GST_BUILD_STREAM=1`
+  产物复制并逐文件校验的 `/opt/meson8b-gst-sdk`（69 项清单，SHA256SUMS
+  全通过）；试装目录里另有一个来源/契约不清的 SDK，未采用。
+- 同一容器以 root 映射三个 video 节点和只读 SDK，直接运行
+  `shared-transcode.py --stream-ts` 完成 1080p/4 Mbps/GOP60 的 60 帧：
+  `MESON8B_SHARED_READY frames=60`，输出 H.264 1920×1080、60 包、
+  PTS 单调、跨度 1.967 s；主机独立软解最低 Y/U/V PSNR
+  35.73/43.01/36.96 dB，与已有 GE2D 有界验收一致，音画起止偏差未超
+  系列门槛。该 TS 测试不含音频（`--stream-ts` 由官方 FFmpeg 另取源
+  音轨），完整音频链仍以 OpenList 实链为条件。
+- 容器权限边界：以镜像默认 `--user 1001` 映射设备时 `/dev/video2`
+  返回 EACCES；OpenList compose 本身以 root 运行，本次按相同边界改成
+  root 后通过。文档已写明不得用 1001 用户挂载设备。
+
+未完成/保持开放：OpenList 真实 API 的共享播放、完整音频 HLS、长片与
+持续 CMA、以及把默认 `shared` 包正式发版/热部署。当前生产仍是
+v0.6.44 默认 NEON，本记录只完成候选模式、加载器和实机内容边界。
+正式发版前需重新执行完整包验收和回退演练。
+
+[#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)
+
 ## v0.6.44 正式发行包与热部署
 
 标签源 `dd31d364542c2118c9830d9a3aad32ec6e4de5d0`；main CI
