@@ -7,12 +7,29 @@ changed.
 
 ## Unreleased
 
+## v0.6.44 — 2026-12-27
+
 - Bound the shared encoder input queue and separate decoder delivery from
   encoder input waits while retaining the decoder's fixed DMA-BUF pool.
 - Prepare imported encoder planes through their DMA-BUF exporter instead of
   cleaning coherent frame mappings on every picture; preserve MMAP preparation
   and DMA ordering, and reject failed or changed mappings before hardware starts.
 - Include native shared-stream resource error details for diagnosis.
+- Allow H.264 active-picture metadata spans across VIFIFO wraps without
+  rejecting valid streams.
+- Add a self-tested 32-bit GE2D copy for aligned big-endian NV12 planes and
+  correct the 32-bit color-map order; byte-plane copies remain the fallback.
+  The default service still loads NEON conversion and the GE2D module is not
+  enabled by default.
+- Reuse the admitted full-file SHA-256 in shared CMA preflight and retain the
+  post-scan identity check, avoiding two extra full input reads.
+- Add read-only encoder phase counters for worker, idle, queue, hardware wait,
+  staging, start/reset, capture, activation and stop time to debugfs and the
+  measurement report.
+- Force the embedded bpfilter user helper static in kernel builds and verify
+  its ELF has no interpreter, so it runs against the target's older glibc.
+- Record the 12-26 deployed kernel and the 12-27 encoder/scheduling
+  measurements.
 
 ## v0.6.43 — 2026-12-14
 
