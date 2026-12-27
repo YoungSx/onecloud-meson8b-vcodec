@@ -44,9 +44,12 @@ class AutoloadOwnershipTests(unittest.TestCase):
         self.killed_after = None
         self.busy = None
         self.old_module = None
+        self.mode = 'neon'
+        self.package_files = {}
         fixtures = ExitStack()
         self.addCleanup(fixtures.close)
-        fixtures.enter_context(patch.object(RUNTIME, 'checked_package', return_value={}))
+        fixtures.enter_context(patch.object(RUNTIME, 'checked_package',
+                                            side_effect=lambda package: self.package_files))
         fixtures.enter_context(patch.object(RUNTIME, 'check_target'))
         fixtures.enter_context(patch.object(RUNTIME, 'loaded', side_effect=self.modules.copy))
         fixtures.enter_context(patch.object(RUNTIME.subprocess, 'run', side_effect=self.run_command))
@@ -80,7 +83,17 @@ class AutoloadOwnershipTests(unittest.TestCase):
         elif args[0] == 'insmod':
             module = Path(args[1]).stem.replace('-', '_')
             self.assertNotIn(module, self.modules)
-            self.assertEqual(args[2:], ['autoload_cookie=' + self.invocation])
+            expected = []
+            if self.mode == 'shared':
+                if module == 'meson8b_runtime':
+                    expected.append('overlay_file=' + RUNTIME.SHARED_OVERLAY_FILE)
+                elif module == 'meson_vdec':
+                    expected.extend(['capture_ge2d=1', 'capture_contiguous=1',
+                                     'capture_buffers=5'])
+                elif module == 'meson_venc':
+                    expected.append('input_buffers=2')
+            expected.append('autoload_cookie=' + self.invocation)
+            self.assertEqual(args[2:], expected)
             self.assertEqual(self.cookie_file.read_text(), self.invocation + '\n')
             self.assertEqual(json.loads((self.state_directory / 'state.json').read_text()),
                              {'version': 1, 'status': 'loading', 'cookie': self.invocation})
@@ -105,6 +118,14 @@ class AutoloadOwnershipTests(unittest.TestCase):
     def stop(self, cookie=FIRST):
         self.invocation, self.state = cookie, 'deactivating'
         RUNTIME.unload_autoload(self.directory, cookie, self.sysfs)
+
+    def prepare_shared(self):
+        self.mode = 'shared'
+        (self.package / 'config').mkdir(parents=True, exist_ok=True)
+        (self.package / 'config/autoload-mode').write_text('shared\n')
+        node = self.sysfs / 'class/video4linux/video2/name'
+        node.parent.mkdir(parents=True, exist_ok=True)
+        node.write_text('meson8b-ge2d')
 
     def removals(self):
         return [args[1] for args in self.calls if args[0] == 'rmmod']
@@ -152,11 +173,35 @@ class AutoloadOwnershipTests(unittest.TestCase):
         self.assertEqual(self.modules, {'meson8b_runtime'})
         self.assertFalse(self.cookie_file.exists())
 
+    def test_shared_mode_loads_and_unloads_owned_ge2d(self):
+        self.prepare_shared()
+        with patch.object(RUNTIME, 'checked_overlay',
+                          return_value=RUNTIME.SHARED_OVERLAY_FILE) as checked:
+            self.start()
+        checked.assert_called_once_with(self.package, False, True)
+        self.assertEqual(self.modules, set(RUNTIME.MODULES) | {RUNTIME.SHARED_MODULE})
+        self.assertTrue(self.parameter('meson8b_ge2d').exists())
+        self.stop()
+        self.assertEqual(self.removals(),
+                         ['meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'])
+        self.assertFalse(self.modules)
+
+    def test_shared_mode_rejects_ge2d_without_ownership_parameter(self):
+        self.prepare_shared()
+        self.old_module = RUNTIME.SHARED_MODULE_FILE
+        with patch.object(RUNTIME, 'checked_overlay',
+                          return_value=RUNTIME.SHARED_OVERLAY_FILE):
+            with self.assertRaisesRegex(ValueError, 'does not support autoload ownership'):
+                self.start()
+        self.assertFalse(self.cookie_file.exists())
+        self.assertFalse(any(args[0] in ('insmod', 'rmmod') for args in self.calls))
+
     def test_stop_and_start_leave_mixed_groups_untouched(self):
         self.cookie_file.write_text(FIRST + '\n')
         self.add_module('meson8b_runtime', FIRST)
         for name, cookie in (('meson_vdec', None), ('meson_vdec', ''),
-                             ('meson_vdec', LATER), ('meson8b_ge2d', FIRST)):
+                             ('meson_vdec', LATER), ('meson8b_ge2d', None),
+                             ('meson8b_ge2d', ''), ('meson8b_ge2d', LATER)):
             with self.subTest(name=name, cookie=cookie):
                 self.add_module(name, cookie)
                 with self.assertRaisesRegex(ValueError, 'another load'):

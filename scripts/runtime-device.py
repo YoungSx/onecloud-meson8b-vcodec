@@ -23,6 +23,10 @@ import tempfile
 
 MODULES = ['meson8b_runtime', 'meson_vdec', 'meson_venc']
 MODULE_FILES = ['meson8b-runtime.ko', 'meson-vdec.ko', 'meson-venc.ko']
+SHARED_MODULE = 'meson8b_ge2d'
+SHARED_MODULE_FILE = 'meson8b-ge2d.ko'
+AUTOLOAD_MODE_FILE = Path('config/autoload-mode')
+AUTOLOAD_MODES = ('neon', 'shared')
 UNLOAD_ORDER = ('meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime')
 AUTOLOAD_UNIT = 'meson8b-vcodec.service'
 PROVIDERS = ['clkc', 'canvas', 'pmu', 'reset']
@@ -33,6 +37,19 @@ SHARED_OVERLAY_FILE = 'meson/vdec/meson8b-ge2d.dtbo'
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def autoload_mode(package):
+    """Return the package's autoload mode; older packages default to NEON."""
+    path = package / AUTOLOAD_MODE_FILE
+    if not path.exists():
+        return 'neon'
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('invalid autoload mode file')
+    mode = path.read_text().strip()
+    if mode not in AUTOLOAD_MODES:
+        raise ValueError('invalid autoload mode: ' + mode)
+    return mode
 
 
 def checked_package(package):
@@ -57,6 +74,7 @@ def checked_package(package):
     if actual != files.keys() or modules not in (
             required_modules, required_modules | {'modules/meson8b-ge2d.ko'}):
         raise ValueError('package manifest does not cover exactly its payload')
+    autoload_mode(package)
     expected_fw = {
         'firmware/meson/vdec/meson8b-runtime.dtbo',
         'firmware/meson/vdec/meson8b_h264.bin',
@@ -238,27 +256,52 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
     subprocess.run(['systemctl', 'stop', unit.name], check=True, timeout=45)
     # A damaged payload must not keep the candidate engines loaded.
     files = checked_package(package)
+    mode = autoload_mode(package)
     subprocess.run(['systemctl', 'reset-failed', unit.name], check=True, timeout=45)
     subprocess.run(['systemctl', 'start', unit.name], check=True, timeout=45)
     subprocess.run(['systemctl', 'is-active', '--quiet', unit.name], check=True, timeout=45)
     subprocess.run(['systemctl', 'is-enabled', '--quiet', unit.name], check=True, timeout=45)
     names = {p.read_text().strip() for p in (sysfs / 'class/video4linux').glob('*/name')}
     modules = loaded()
-    if (not set(MODULES) <= modules or 'meson8b_ge2d' in modules or
-            not {'meson-video-decoder', 'meson-video-encoder'} <= names or
-            (sysfs / 'kernel/debug/meson-vdec/pool_bytes').read_text().strip() != '0'):
-        raise ValueError('installed codec default state was not restored')
-    try:
-        ge2d_disabled = (sysfs / 'module/meson_vdec/parameters/capture_ge2d').read_text().strip() == 'N'
-    except FileNotFoundError:
-        # Older decoders predate GE2D. A missing declared parameter is a failure.
-        parameters = subprocess.run(
-            ['modinfo', '-F', 'parmtype', str(package / 'modules/meson-vdec.ko')],
-            check=True, capture_output=True, text=True, timeout=45)
-        ge2d_disabled = not any(line.startswith('capture_ge2d:')
-                                for line in parameters.stdout.splitlines())
-    if not ge2d_disabled:
-        raise ValueError('installed decoder GE2D capture default was not restored')
+    pool_bytes = (sysfs / 'kernel/debug/meson-vdec/pool_bytes').read_text().strip()
+    if mode == 'shared':
+        expected_modules = set(MODULES) | {SHARED_MODULE}
+        expected_names = {'meson-video-decoder', 'meson-video-encoder', 'meson8b-ge2d'}
+        if (not expected_modules <= modules or not expected_names <= names or
+                pool_bytes != '0'):
+            raise ValueError('installed codec shared state was not restored')
+        expected_parameters = {
+            ('meson_vdec', 'capture_ge2d'): 'Y',
+            ('meson_vdec', 'capture_contiguous'): 'Y',
+            ('meson_vdec', 'capture_buffers'): '5',
+            ('meson_venc', 'input_buffers'): '2',
+        }
+        for (module, parameter), value in expected_parameters.items():
+            path = sysfs / 'module' / module / 'parameters' / parameter
+            try:
+                actual = path.read_text().strip()
+            except FileNotFoundError as error:
+                raise ValueError('installed codec shared parameter is missing: ' +
+                                 module + '.' + parameter) from error
+            if actual != value:
+                raise ValueError('installed decoder shared parameter was not restored: ' +
+                                 module + '.' + parameter)
+    else:
+        if (not set(MODULES) <= modules or 'meson8b_ge2d' in modules or
+                not {'meson-video-decoder', 'meson-video-encoder'} <= names or
+                pool_bytes != '0'):
+            raise ValueError('installed codec default state was not restored')
+        try:
+            ge2d_disabled = (sysfs / 'module/meson_vdec/parameters/capture_ge2d').read_text().strip() == 'N'
+        except FileNotFoundError:
+            # Older decoders predate GE2D. A missing declared parameter is a failure.
+            parameters = subprocess.run(
+                ['modinfo', '-F', 'parmtype', str(package / 'modules/meson-vdec.ko')],
+                check=True, capture_output=True, text=True, timeout=45)
+            ge2d_disabled = not any(line.startswith('capture_ge2d:')
+                                    for line in parameters.stdout.splitlines())
+        if not ge2d_disabled:
+            raise ValueError('installed decoder GE2D capture default was not restored')
     if checked_package(package) != files:
         raise ValueError('installed package changed during restore')
 
@@ -331,7 +374,9 @@ def load_modules(package, overlay_file, temporary_overlay=False, shared_capture=
             overlay_directory.cleanup()
 
 
-def load_package(package, temporary_overlay=False, shared_capture=False):
+def load_package(package, temporary_overlay=False, shared_capture=None):
+    if shared_capture is None:
+        shared_capture = autoload_mode(package) == 'shared'
     overlay_file = checked_overlay(package, temporary_overlay, shared_capture)
     load_modules(package, overlay_file, temporary_overlay, shared_capture)
 
@@ -374,8 +419,9 @@ def module_has_cookie(sysfs, module, cookie):
 
 def unload_autoload_modules(cookie, sysfs):
     modules = loaded() & set(UNLOAD_ORDER)
+    owned = set(MODULES) | {SHARED_MODULE}
     if modules and (not re.fullmatch('[0-9a-f]{32}', cookie) or
-                    not modules <= set(MODULES) or
+                    not modules <= owned or
                     not all(module_has_cookie(sysfs, module, cookie) for module in modules)):
         raise ValueError('loaded codecs include modules from another load')
     for module in UNLOAD_ORDER:
@@ -414,8 +460,10 @@ def load_autoload(package, directory, cookie, sysfs=Path('/sys'), *, state_direc
         state = {'version': 1, 'status': 'loading', 'cookie': cookie}
         sync_parent_directories(state_directory)
         save_state(state_directory, state)
-        overlay_file = checked_overlay(package, False, False)
-        for name in MODULE_FILES:
+        shared_capture = autoload_mode(package) == 'shared'
+        overlay_file = checked_overlay(package, False, shared_capture)
+        ownership_files = MODULE_FILES + ([SHARED_MODULE_FILE] if shared_capture else [])
+        for name in ownership_files:
             parameters = subprocess.run(
                 ['modinfo', '-F', 'parmtype', str(package / 'modules' / name)],
                 check=True, capture_output=True, text=True, timeout=45)
@@ -426,7 +474,8 @@ def load_autoload(package, directory, cookie, sysfs=Path('/sys'), *, state_direc
         temporary = directory / 'cookie.tmp'
         temporary.write_text(cookie + '\n')
         temporary.replace(cookie_file)
-        load_modules(package, overlay_file, cookie=cookie, sysfs=sysfs)
+        load_modules(package, overlay_file, shared_capture=shared_capture,
+                     cookie=cookie, sysfs=sysfs)
         state['status'] = 'ready'
         save_state(state_directory, state)
 
@@ -460,8 +509,12 @@ def main():
         p = sub.add_parser(command)
         p.add_argument('package', type=Path)
         if command == 'load':
-            p.add_argument('--shared-capture', action='store_true',
-                           help='enable a fixed GE2D CAPTURE pool exported to the encoder')
+            mode_group = p.add_mutually_exclusive_group()
+            mode_group.add_argument('--shared-capture', dest='shared_capture',
+                                    action='store_true', default=None,
+                                    help='enable a fixed GE2D CAPTURE pool exported to the encoder')
+            mode_group.add_argument('--neon', dest='shared_capture', action='store_false',
+                                    help='force the NEON CAPTURE path for testing')
             p.add_argument('--temporary-overlay', action='store_true',
                            help='load the checked overlay without replacing the installed file; '
                                 'requires a runtime module with overlay_file support')

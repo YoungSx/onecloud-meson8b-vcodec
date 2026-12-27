@@ -46,6 +46,7 @@ typedef int64_t ktime_t;
 #include "ge2d-scale.h"
 ''' + macros + r'''
 struct completion {unsigned command;};
+static void test_use_autoload_cookie(void) { (void)autoload_cookie; }
 struct meson8b_ge2d {void *dev,*canvas,*reset;unsigned char *regs;unsigned char src_canvas,dst_canvas,src_uv_canvas,dst_uv_canvas,src_v_canvas,src2_canvas;void *blend_stage_vaddr;dma_addr_t blend_stage_dma;size_t blend_stage_size;bool offline,irq_enabled,word_copy;struct completion command_irq;};
 static unsigned char blend_stage_buf[4096];
 static void *dma_alloc_coherent(void *dev,size_t sz,dma_addr_t *dma,int gfp) {(void)dev;(void)sz;(void)gfp;*dma=0x400000;return blend_stage_buf;}
@@ -105,6 +106,7 @@ static void dma_wmb(void) {barriers++;}
 static void dma_rmb(void) {barriers++;}
 ''' + wait + stop + body + r'''
 int main(void) {
+ test_use_autoload_cookie();
  struct meson8b_ge2d c={.regs=(unsigned char *)registers,.src_canvas=3,.dst_canvas=4,.src_uv_canvas=5,.dst_uv_canvas=6,.src_v_canvas=7,.src2_canvas=8};
  assert(word_copy);
  assert(!ge2d_copy(&c,0x100000,0x200000,512,32,false));

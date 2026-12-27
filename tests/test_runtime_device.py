@@ -157,6 +157,29 @@ class RuntimeDeviceTests(unittest.TestCase):
                 self.assertEqual(deployed.read_bytes(), b'installed overlay')
                 self.assertEqual((firmware / codec).read_bytes(), b'installed microcode')
 
+    def test_autoload_mode_configuration_and_load_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            package = pathlib.Path(directory)
+            self.assertEqual(runtime.autoload_mode(package), 'neon')
+            (package / 'config').mkdir()
+            mode = package / 'config/autoload-mode'
+            mode.write_text('shared\n')
+            self.assertEqual(runtime.autoload_mode(package), 'shared')
+            with patch.object(runtime, 'checked_overlay', return_value='overlay') as checked, \
+                    patch.object(runtime, 'load_modules') as load:
+                runtime.load_package(package)
+            checked.assert_called_once_with(package, False, True)
+            load.assert_called_once_with(package, 'overlay', False, True)
+            mode.write_text('neon\n')
+            with patch.object(runtime, 'checked_overlay', return_value='overlay') as checked, \
+                    patch.object(runtime, 'load_modules') as load:
+                runtime.load_package(package, shared_capture=True)
+            checked.assert_called_once_with(package, False, True)
+            load.assert_called_once_with(package, 'overlay', False, True)
+            mode.write_text('unknown\n')
+            with self.assertRaisesRegex(ValueError, 'invalid autoload mode'):
+                runtime.autoload_mode(package)
+
     def test_bilingual_docs_are_checked_and_omissions_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)

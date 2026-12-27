@@ -88,6 +88,10 @@ static bool word_copy = true;
 module_param(word_copy, bool, 0444);
 MODULE_PARM_DESC(word_copy, "Try the self-tested 32-bit copy for big-endian NV12 planes");
 
+static char *autoload_cookie = "";
+module_param(autoload_cookie, charp, 0400);
+MODULE_PARM_DESC(autoload_cookie, "Systemd invocation that loaded this module");
+
 struct ge2d_ctx;
 
 struct meson8b_ge2d {

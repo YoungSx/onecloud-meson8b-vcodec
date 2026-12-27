@@ -32852,7 +32852,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/meson8b-ge2d.c
-@@ -0,0 +1,2022 @@
+@@ -0,0 +1,2026 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* S805 canvas GE2D; register protocol from Hardkernel Linux 5aed95d35d25.
 + * A byte-plane self-test proves endian conversion before exposing the device.
@@ -32942,6 +32942,10 @@
 +static bool word_copy = true;
 +module_param(word_copy, bool, 0444);
 +MODULE_PARM_DESC(word_copy, "Try the self-tested 32-bit copy for big-endian NV12 planes");
++
++static char *autoload_cookie = "";
++module_param(autoload_cookie, charp, 0400);
++MODULE_PARM_DESC(autoload_cookie, "Systemd invocation that loaded this module");
 +
 +struct ge2d_ctx;
 +

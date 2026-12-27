@@ -16,7 +16,8 @@ class RuntimeRestoreTests(unittest.TestCase):
     def scenario(self, failure=None, overrides='', wrong_unit=False, changed_package=False,
                  missing_module=False, ge2d=False, enabled='N', pool='0', missing_node=False,
                  wrong_fragment=False, stale=False, ge2d_parameter=True,
-                 declares_ge2d=True, package_error=False):
+                 declares_ge2d=True, package_error=False, mode='neon',
+                 shared_missing_ge2d=False, shared_wrong_parameter=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             package, sysfs = root / 'package', root / 'sys'
@@ -24,6 +25,9 @@ class RuntimeRestoreTests(unittest.TestCase):
             (package / 'systemd').mkdir(parents=True)
             unit.write_text('checked unit' if not wrong_unit else 'unexpected unit')
             (package / 'systemd' / unit.name).write_text('checked unit')
+            if mode == 'shared':
+                (package / 'config').mkdir()
+                (package / 'config/autoload-mode').write_text('shared\n')
             modules = {'meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'}
             calls = []
 
@@ -54,16 +58,35 @@ class RuntimeRestoreTests(unittest.TestCase):
                     modules.update(RUNTIME.MODULES)
                     if missing_module:
                         modules.remove('meson_vdec')
-                    if ge2d:
-                        modules.add('meson8b_ge2d')
-                    for relative, value in {
+                    if mode == 'shared':
+                        if not shared_missing_ge2d:
+                            modules.add(RUNTIME.SHARED_MODULE)
+                        values = {
+                            'module/meson_vdec/parameters/capture_ge2d':
+                                'N' if shared_wrong_parameter == 'capture_ge2d' else 'Y',
+                            'module/meson_vdec/parameters/capture_contiguous': 'Y',
+                            'module/meson_vdec/parameters/capture_buffers':
+                                '4' if shared_wrong_parameter == 'capture_buffers' else '5',
+                            'module/meson_venc/parameters/input_buffers':
+                                '1' if shared_wrong_parameter == 'input_buffers' else '2',
+                            'kernel/debug/meson-vdec/pool_bytes': pool,
+                            'class/video4linux/video0/name': 'meson-video-decoder',
+                            'class/video4linux/video1/name': 'meson-video-encoder',
+                            'class/video4linux/video2/name': 'meson8b-ge2d',
+                        }
+                    else:
+                        if ge2d:
+                            modules.add('meson8b_ge2d')
+                        values = {
                             'module/meson_vdec/parameters/capture_ge2d': enabled,
                             'kernel/debug/meson-vdec/pool_bytes': pool,
                             'class/video4linux/video0/name': 'meson-video-decoder',
-                            'class/video4linux/video1/name': 'meson-video-encoder'}.items():
+                            'class/video4linux/video1/name': 'meson-video-encoder',
+                        }
+                    for relative, value in values.items():
                         if missing_node and relative.endswith('video1/name'):
                             continue
-                        if not ge2d_parameter and relative.endswith('capture_ge2d'):
+                        if mode == 'neon' and not ge2d_parameter and relative.endswith('capture_ge2d'):
                             continue
                         p = sysfs / relative
                         p.parent.mkdir(parents=True, exist_ok=True)
@@ -78,9 +101,14 @@ class RuntimeRestoreTests(unittest.TestCase):
                     patch.object(RUNTIME, 'check_target'), \
                     patch.object(RUNTIME, 'loaded', side_effect=lambda: modules.copy()), \
                     patch.object(RUNTIME.subprocess, 'run', side_effect=run):
-                if (failure or overrides or wrong_unit or changed_package or missing_module or
-                        ge2d or enabled != 'N' or pool != '0' or missing_node or wrong_fragment or
-                        stale or package_error or (not ge2d_parameter and declares_ge2d)):
+                bad = (failure or overrides or wrong_unit or changed_package or missing_module or
+                       pool != '0' or missing_node or wrong_fragment or stale or package_error)
+                if mode == 'shared':
+                    bad = bad or shared_missing_ge2d or shared_wrong_parameter is not None
+                else:
+                    bad = bad or (ge2d or enabled != 'N' or
+                                  (not ge2d_parameter and declares_ge2d))
+                if bad:
                     with self.assertRaises((ValueError, subprocess.CalledProcessError,
                                             subprocess.TimeoutExpired)):
                         RUNTIME.restore_autoload(package, unit, sysfs)
@@ -116,6 +144,15 @@ class RuntimeRestoreTests(unittest.TestCase):
                         {'pool': '3145728'}, {'missing_node': True}, {'changed_package': True}]:
             with self.subTest(changes=changes):
                 self.scenario(**changes)
+
+    def test_shared_mode_restores_ge2d_nodes_modules_and_parameters(self):
+        self.scenario(mode='shared')
+        for change in ({'shared_missing_ge2d': True},
+                       {'shared_wrong_parameter': 'capture_ge2d'},
+                       {'shared_wrong_parameter': 'capture_buffers'},
+                       {'shared_wrong_parameter': 'input_buffers'}):
+            with self.subTest(change=change):
+                self.scenario(mode='shared', **change)
 
     def test_only_a_decoder_without_the_ge2d_parameter_may_omit_it_from_sysfs(self):
         self.scenario(ge2d_parameter=False, declares_ge2d=False)
