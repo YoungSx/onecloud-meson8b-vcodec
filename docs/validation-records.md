@@ -7624,10 +7624,23 @@ v0.6.44 生产包为基线）：
   返回 EACCES；OpenList compose 本身以 root 运行，本次按相同边界改成
   root 后通过。文档已写明不得用 1001 用户挂载设备。
 
-未完成/保持开放：OpenList 真实 API 的共享播放、完整音频 HLS、长片与
-持续 CMA、以及把默认 `shared` 包正式发版/热部署。当前生产仍是
-v0.6.44 默认 NEON，本记录只完成候选模式、加载器和实机内容边界。
-正式发版前需重新执行完整包验收和回退演练。
+- 同一共享配置的 1800 帧 1080p 容器长测：`full-source.mp4`（60.000 s，
+  H.264 High/AAC 48 kHz）经 `shared-transcode.py --stream-ts` 输出 1800 包，
+  PTS 单调、跨度 59.967 s；主机软解最低 Y/U/V PSNR
+  35.11/43.01/36.92 dB。容器内墙钟 71.352 s（含拉容器和在本机同时
+  运行的 CMA 采样；不是应用同口径 1.3× 计时）。解码计数
+  `convert_ns=17.300 s`、`ge2d_frames=ge2d_direct_frames=1800`、
+  `capture_copy_ns=0`；编码直读 1800、`wait_ns=34.293 s`、
+  `idle_ns=23.506 s`。CMA 200 ms 采样最低 `CmaFree=0`。
+- 该长测暴露两个明确门槛：共享模式下编码 `idle_ns` 明显高于独立
+  shared 试验（每帧约 13 ms 对比 4 ms），且 64 MiB CMA 在五缓冲连续
+  CAPTURE 链上最低余量仍为 0；因此不能凭 1800 帧内容通过就宣布生产
+  shared 默认可接受，需先解释排队来源并完成持续余量/正式包验收。
+
+未完成/保持开放：OpenList 真实 API 的共享播放、完整音频 HLS、持续
+CMA 余量、shared 模式下编码空档优化，以及把默认 `shared` 包正式发版/
+热部署。当前生产仍是 v0.6.44 默认 NEON，本记录只完成候选模式、加载器、
+容器内容与 1800 帧有界检查。正式发版前需重新执行完整包验收和回退演练。
 
 [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7)
 
