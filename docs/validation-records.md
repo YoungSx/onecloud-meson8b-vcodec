@@ -7055,7 +7055,8 @@ v0.6.43 默认 NEON。计数无行为变化；1800 帧试验输出 SHA-256 与�
   与解码转换/负载争用。
 - P4 结论：最好结果 50.442 s（1.190×，目标 46.15 s），1.3× 未达成；
   阶段计数表明队列等待和每帧初始化都不是主因，调度调整收益有限且
-  IRQ 拆分有害。未发布或部署新 codec 代码，生产仍为 v0.6.43 默认 NEON。
+  IRQ 拆分有害。该试验阶段未发布或部署新 codec 代码；随后按用户授权
+  发布并热部署 v0.6.44，见下节。
 - 构建脚本同步修复 `CONFIG_BPFILTER_UMH=m` 时内核 userprog 未加
   `-static` 的问题：`scripts/build-kernel.sh` 传入 `userldflags=-static`
   并用 `arm-linux-gnueabihf-readelf` 检查 `bpfilter_umh` 无 `INTERP`；
@@ -7579,3 +7580,53 @@ worker、官方 FFmpeg/ffprobe 和五个运行工具已通过主机 CI/字节核
 SDHC 新内核仍未试启动，`/boot` 与 CMA 配置未改。
 原件已在工作区外本地 SHA-256 归档，没有永久公开硬件附件。
 [标签源码](https://github.com/YoungSx/onecloud-meson8b-vcodec/tree/v0.6.43)
+
+## v0.6.44 正式发行包与热部署
+
+标签源 `dd31d364542c2118c9830d9a3aad32ec6e4de5d0`；main CI
+`52087127595` 与 tag Release `52091322166` 全通过，原配置 ARM 构建、
+打包和标签草稿生成通过。运行归档 SHA-256 为
+`3661a3ecd60104d563e18dd071238479258fe14e544b3c3a4515741b47cacd75`；
+源码归档为
+`bca4417e0b5fd064f34c2a2286020d5a464518d26dd8599dbb0ece2833a5d7dd`；
+外层与包内清单、来源 JSON 和源码提交核对通过。生产 FFmpeg 仍为未修改
+的 upstream 7.0.2。
+
+OneCloud S805、已部署 Linux 5.15.79-meson/64 MiB CMA、默认 NEON 上，
+以同一 320×240/30 fps/12 图 H.264 输入验证实际标签二进制。输入 SHA-256
+为 `52c7fd1a0cfffb69c9e8630d5ba4dbe2cb95b6333658dec37603b8805bd1a27f`。
+首次切换和正式安装后均独立核对硬解完整 YUV/PTS 与软件参考逐字节相同
+（仅 `#software` 字段不同）；1 Mbps、GOP 6 原始 MPEG-TS 硬转码各 12/12，
+H.264 320×240，最低逐帧 Y/U/V PSNR 均为 44.73/43.62/42.71 dB。
+两阶段各自解码/编码 trace 无 MMC 错误或事件丢失。不同次运行的编码 TS
+字节受码率控制窗口计时影响略有差异，逐帧解码与最低 PSNR 一致。
+
+实际 decoder/encoder/GE2D/runtime 模块 SHA-256 分别为：
+
+- `700f4e96a4a20e8b33b625d525826bb4af2fae1b22a683a422e01b9004032bd3`
+- `4fcc17b0c29323301328bda1cee3cb63cfc7299c620510150260e0679cf5655d`
+- `09446ded3a8cf8f4b5f1c502112847024086c0e294427e024c8c37f8561a6451`
+- `2574654bf22b5f296c566246b98e573ac1ba0b05e85562519b63646228904f54`
+
+切换前完整 v0.6.43 旧包、固件状态、autoload state、systemd unit 和
+启动/业务基线已取回主机并校验归档（`baseline-snapshot.tar.gz` SHA-256
+`9691a02c8177dd45077c595dd48e436f89d25d34fc5b4bfba32fd4d7290243e3`）。
+两个基线健康检查通过后，使用独立恢复计时器切换到 v0.6.44；内容通过后
+实际回退 v0.6.43，完成两轮回退后健康检查，再安装 v0.6.44 并完成两轮
+最终健康。11:57:49 UTC 接受常驻部署，恢复计时器停止。旧 v0.6.43 整包
+保留在 `/opt/meson8b-vcodec/rollback-v0.6.43-from-v0.6.44`。
+
+包、模块 build ID/cookie、原启动文件/固件/state、帧池与引用归零、根目录
+RW/ext4 错误 0、五服务、HTTP 5245/8800 以及包含 `containerd` 在内多轮
+全文件缓存/O_DIRECT 读取匹配官方 SHA-256
+`91d408a9957fd2b7f4ae7ba36749e6e651f58e53ba08e765714f2683167421f6`
+均通过。OpenList 容器未变；部署窗口内 arcane-agent 容器被外部镜像
+更新重建（`getarcaneapp/agent:next`，12:00:49 UTC），本次部署未操作 Docker。
+替换后的最终审计（12:18:02 UTC）与接受后健康补检（12:27:28 UTC）
+均通过。部署来源与验收范围已持久记录；默认 NEON、GE2D 未加载，
+内核、`/boot` 与 CMA 配置未改。
+
+这次默认 NEON 热部署不证明完整硬件共享音频、持续 CMA、1080p 1.3×
+或独立启动失败恢复。原件与部署日志保存在忽略目录，发行资产已随
+正式发布保留。
+[标签源码](https://github.com/YoungSx/onecloud-meson8b-vcodec/tree/v0.6.44)

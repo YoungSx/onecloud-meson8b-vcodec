@@ -7,9 +7,29 @@
 `/boot/uInitrd` 以同一构建的启动模块重建。原内核 `/boot` 文件与模块
 归档在设备外置盘备份。首次启动修正了 bpfilter helper 的宿主编译器依赖；
 详见[部署记录](validation-records.md#12-26-新内核正式部署与内核模块同步)。
-运行包仍为 v0.6.43。
 
-**当前在役 v0.6.43**（源 `4a7629b78652dd123391a79f990f87e07712d7c9`）。
+**当前在役 v0.6.44**（源 `dd31d364542c2118c9830d9a3aad32ec6e4de5d0`）。
+12-27 11:57:49 UTC 接受热部署。标签运行包 SHA-256 为
+`3661a3ecd60104d563e18dd071238479258fe14e544b3c3a4515741b47cacd75`；
+main CI `52087127595` 与 tag Release `52091322166` 全通过。默认 NEON
+下，首次切换和正式安装后的 H.264 硬解与硬转码均为 12/12；解码完整
+YUV/PTS 与软件参考一致，转码最低 Y/U/V PSNR 为 44.73/43.62/42.71 dB，
+MMC 错误和跟踪丢失均为零。
+
+已实际回退 v0.6.43、完成两轮基线健康检查，再重新安装新版并通过两轮
+最终健康及接受后补检。包、模块 build ID/cookie、原启动文件/固件/state、
+帧池与引用归零、根目录 RW/ext4 错误 0、五服务、HTTP 5245/8800 和
+containerd 全文件缓存/O_DIRECT 核对通过。OpenList 容器 ID 未变；
+arcane-agent 容器在部署窗口被外部镜像更新重建（镜像 `getarcaneapp/agent:next`），非本次部署操作，
+最终审计与接受后健康检查在替换后的容器上通过。完整 v0.6.43 回退包
+`/opt/meson8b-vcodec/rollback-v0.6.43-from-v0.6.44` 保留，两个恢复
+计时器和四个 trace 实例已停止/移除，部署身份已持久记录。默认仍为
+NEON、GE2D 未加载；CMA 配置与内核未改。完整硬件共享音频、持续 CMA、
+1080p 1.3× 和独立启动失败恢复继续开放。
+[标签源码](https://github.com/YoungSx/onecloud-meson8b-vcodec/tree/v0.6.44) ·
+[本次验收](validation-records.md#v0644-正式发行包与热部署)
+
+**此前在役 v0.6.43**（源 `4a7629b78652dd123391a79f990f87e07712d7c9`）。
 12-14 10:45:34 UTC 接受热部署。标签运行包 SHA-256 为
 `c7ff8d7cfdeba31b2c2ad8d9045889fa1d7d13aa04dad10926f2eafa8a5534b4`；
 main/tag CI 全通过，运行与源码归档各自逐字节相同。默认 NEON 下，首次
