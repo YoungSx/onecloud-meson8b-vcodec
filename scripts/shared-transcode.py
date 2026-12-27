@@ -566,8 +566,9 @@ def main():
         args.encoder_device = video_device('meson-video-encoder')
         require_direct_input(args.encoder_device)
     budget_options = {'encoder_staging': False} if args.stream_ts else {}
+    plan_options = {'identity': input_identity} if input_identity is not None else {}
     plan = CMA['input_budget'](args.ffmpeg, video['codec_name'], args.input, output_size,
-                              **budget_options)
+                              **plan_options, **budget_options)
     if (source_size not in {tuple(item['source']) for item in plan['parameter_sets']} or
             plan['video_packets'] != frames):
         raise ValueError('budget scan differs from input metadata')
@@ -582,6 +583,7 @@ def main():
         video_device('meson-video-encoder')
     if args.stream_ts:
         if manifest is not None:
+            # The hash before READY ends covers every byte read since admission.
             if CMA['input_sha256'](args.input) != manifest['source_sha256']:
                 raise ValueError('source changed before shared audio admission')
             print('MESON8B_SHARED_AUDIO ' + json.dumps(manifest, separators=(',', ':')),

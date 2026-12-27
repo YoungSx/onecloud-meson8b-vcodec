@@ -46,7 +46,7 @@ typedef int64_t ktime_t;
 #include "ge2d-scale.h"
 ''' + macros + r'''
 struct completion {unsigned command;};
-struct meson8b_ge2d {void *dev,*canvas,*reset;unsigned char *regs;unsigned char src_canvas,dst_canvas,src_uv_canvas,dst_uv_canvas,src_v_canvas,src2_canvas;void *blend_stage_vaddr;dma_addr_t blend_stage_dma;size_t blend_stage_size;bool offline,irq_enabled;struct completion command_irq;};
+struct meson8b_ge2d {void *dev,*canvas,*reset;unsigned char *regs;unsigned char src_canvas,dst_canvas,src_uv_canvas,dst_uv_canvas,src_v_canvas,src2_canvas;void *blend_stage_vaddr;dma_addr_t blend_stage_dma;size_t blend_stage_size;bool offline,irq_enabled,word_copy;struct completion command_irq;};
 static unsigned char blend_stage_buf[4096];
 static void *dma_alloc_coherent(void *dev,size_t sz,dma_addr_t *dma,int gfp) {(void)dev;(void)sz;(void)gfp;*dma=0x400000;return blend_stage_buf;}
 static void dma_free_coherent(void *dev,size_t sz,void *v,dma_addr_t dma) {(void)dev;(void)sz;(void)v;(void)dma;}
@@ -106,6 +106,7 @@ static void dma_rmb(void) {barriers++;}
 ''' + wait + stop + body + r'''
 int main(void) {
  struct meson8b_ge2d c={.regs=(unsigned char *)registers,.src_canvas=3,.dst_canvas=4,.src_uv_canvas=5,.dst_uv_canvas=6,.src_v_canvas=7,.src2_canvas=8};
+ assert(word_copy);
  assert(!ge2d_copy(&c,0x100000,0x200000,512,32,false));
  assert(registers[GEN_CTRL2/4]==BIT(23));
  assert(registers[SRC_CANVAS/4]==3u<<24 && registers[DST_CANVAS/4]==4);
@@ -159,6 +160,51 @@ int main(void) {
   assert(canvas_stride[c.src_canvas]==544 && canvas_stride[c.dst_canvas]==576);
   input.plane_stride[1]=0;
   output.plane_stride[1]=0;
+ }
+ /* A verified big->little plane copy uses 32-bit pixels, two commands, one reset. */
+ {
+  unsigned sb=starts,rb=resets;
+  input=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,
+   .address={0x100000,0x104000},.nv12=true};
+  output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=512,
+   .address={0x200000,0x204000},.nv12=true,.little_endian=true};
+  c.word_copy=true;
+  assert(!ge2d_blit(&c,&input,&output,&crop));
+  assert(starts==sb+2 && resets==rb+1);
+  assert(history[sb%6].gen0==0 && history[(sb+1)%6].gen0==0);
+  /* Source big-endian ARGB32 maps as ARGB8888, destination as BGRA8888. */
+  assert(history[sb%6].gen2==(BIT(23)|(3u<<19)|(3u<<16)|(1u<<3)|3));
+  assert(history[sb%6].gen3==BIT(0));
+  assert(history[sb%6].src_x==127 && history[sb%6].dst_x==127 && history[sb%6].read_y==32);
+  assert(history[(sb+1)%6].src_x==127 && history[(sb+1)%6].read_y==16);
+  assert(history[sb%6].src_addr==0x100000 && history[sb%6].dst_addr==0x200000);
+  assert(history[(sb+1)%6].src_addr==0x104000 && history[(sb+1)%6].dst_addr==0x204000);
+  assert(canvas_stride[c.src_canvas]==512 && canvas_stride[c.dst_canvas]==512);
+  /* Misaligned plane addresses and little->little copies keep the byte path. */
+  {
+   struct meson8b_ge2d_image odd=output;
+   unsigned sb=starts;
+   odd.address[0]=0x200004;
+   assert(ge2d_blit(&c,&input,&odd,&crop)==-EINVAL&&starts==sb);
+   sb=starts;input.little_endian=true;
+   assert(!ge2d_blit(&c,&input,&output,&crop));
+   assert(starts==sb+2 && history[sb%6].gen2==(BIT(23)|BIT(7)));
+   input.little_endian=false;
+  }
+  sb=starts;rb=resets;
+  struct meson8b_ge2d_image narrow=input;
+  struct meson8b_ge2d_crop narrow_crop=crop;
+  narrow.width=output.width=narrow_crop.width=508;
+  assert(!ge2d_blit(&c,&narrow,&output,&narrow_crop));
+  assert(starts==sb+2 && resets==rb+1);
+  assert(history[sb%6].gen0==0 && history[sb%6].gen2==BIT(23) && history[sb%6].gen3==BIT(0));
+  sb=starts;
+  input.little_endian=true;output.little_endian=true;
+  assert(!ge2d_blit(&c,&input,&output,&crop));
+  assert(starts==sb+2 && history[sb%6].gen2==(BIT(23)|BIT(7)) &&
+         history[sb%6].gen3==BIT(0));
+  c.word_copy=false;
+  input.little_endian=true;
  }
  crop=(struct meson8b_ge2d_crop){.left=2,.top=2,.width=256,.height=16};
  output.width=256;output.height=16;output.stride=256;output.address[1]=0x201000;

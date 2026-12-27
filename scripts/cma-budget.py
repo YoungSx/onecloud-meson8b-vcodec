@@ -199,12 +199,14 @@ def parameter_sets(trace, decoder):
 
 
 def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib=8,
-                 encoder_staging=True):
+                 encoder_staging=True, identity=None):
     if cma_mib <= 0 or not 0 <= reserve_mib < cma_mib:
         raise ValueError('invalid CMA capacity or reserve')
     if decoder not in ('h264', 'hevc'):
         raise ValueError('shared budget requires H.264 or HEVC')
-    before = input_sha256(path)
+    # Callers that already hashed these bytes pass their digest, so the same
+    # file is not read twice more for its identity.
+    before = input_sha256(path) if identity is None else identity
     annexb = decoder + '_mp4toannexb'
     sps_type = 7 if decoder == 'h264' else 33
     command = [ffmpeg, '-nostdin', '-v', 'verbose', '-i', str(path),
@@ -227,8 +229,7 @@ def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib
         sizes.append(int(parts[4]))
     if not sizes:
         raise ValueError('input contains no compressed video packets')
-    after = input_sha256(path)
-    if before != after:
+    if input_sha256(path) != before:
         raise ValueError('input changed during budget scan')
     fetch = max(max(sizes), 4096) + 512
     plans = []

@@ -83,6 +83,11 @@ static unsigned int command_timeout_us = COMMAND_TIMEOUT_US;
 module_param(command_timeout_us, uint, 0644);
 MODULE_PARM_DESC(command_timeout_us, "GE2D command timeout (1-100000 us)");
 
+/* Device A/B switch; the probe self-test must still pass before enabling. */
+static bool word_copy = true;
+module_param(word_copy, bool, 0444);
+MODULE_PARM_DESC(word_copy, "Try the self-tested 32-bit copy for big-endian NV12 planes");
+
 struct ge2d_ctx;
 
 struct meson8b_ge2d {
@@ -107,6 +112,7 @@ struct meson8b_ge2d {
 	bool irq_enabled;
 	bool offline;
 	bool ready;
+	bool word_copy; /* verified 32-bit RGB copy for big-endian NV12 planes */
 };
 
 struct ge2d_ctx {
@@ -201,15 +207,19 @@ static const struct ge2d_hw_fmt *ge2d_find_hw_fmt(enum meson8b_ge2d_format fmt)
 		[MESON8B_GE2D_FMT_UYVY] = { 1, 0, 0, false, true, false, false },
 		[MESON8B_GE2D_FMT_RGB24] = { 2, 5, 5, false, false, false, false },
 		[MESON8B_GE2D_FMT_BGR24] = { 2, 0, 0, false, false, false, false },
-		[MESON8B_GE2D_FMT_XBGR32] = { 3, 1, 1, false, false, false, false },
-		[MESON8B_GE2D_FMT_RGBX32] = { 3, 2, 2, false, false, false, false },
-		[MESON8B_GE2D_FMT_XRGB32] = { 3, 3, 3, false, false, false, false },
-		[MESON8B_GE2D_FMT_ABGR32] = { 3, 1, 1, false, false, false, false },
-		[MESON8B_GE2D_FMT_RGBA32] = { 3, 2, 2, false, false, false, false },
-		[MESON8B_GE2D_FMT_ARGB32] = { 3, 3, 3, false, false, false, false },
+		/*
+		 * Reversing a 32-bit pixel's four bytes also reverses the
+		 * hardware color-map order: RGBA<->ABGR and ARGB<->BGRA.
+		 */
+		[MESON8B_GE2D_FMT_XBGR32] = { 3, 1, 3, false, false, false, false },
+		[MESON8B_GE2D_FMT_RGBX32] = { 3, 2, 0, false, false, false, false },
+		[MESON8B_GE2D_FMT_XRGB32] = { 3, 3, 1, false, false, false, false },
+		[MESON8B_GE2D_FMT_ABGR32] = { 3, 1, 3, false, false, false, false },
+		[MESON8B_GE2D_FMT_RGBA32] = { 3, 2, 0, false, false, false, false },
+		[MESON8B_GE2D_FMT_ARGB32] = { 3, 3, 1, false, false, false, false },
 		[MESON8B_GE2D_FMT_RGB565] = { 1, 5, 5, false, false, false, false },
-		[MESON8B_GE2D_FMT_BGRA32] = { 3, 0, 0, false, false, false, false },
-		[MESON8B_GE2D_FMT_BGRX32] = { 3, 0, 0, false, false, false, false },
+		[MESON8B_GE2D_FMT_BGRA32] = { 3, 0, 2, false, false, false, false },
+		[MESON8B_GE2D_FMT_BGRX32] = { 3, 0, 2, false, false, false, false },
 	};
 
 	if (fmt <= MESON8B_GE2D_FMT_DEFAULT || fmt > MESON8B_GE2D_FMT_BGRX32)
@@ -679,6 +689,67 @@ static void ge2d_free_blend_stage(struct meson8b_ge2d *core)
 	core->blend_stage_size = 0;
 }
 
+/*
+ * Copy one 8-bit plane as 32-bit ARGB pixels when both big-endian source and
+ * little-endian destination are word-aligned. The S805 byte-order option
+ * reverses bytes per 64-bit memory word; a 32-bit same-format copy preserves
+ * all four bytes while advancing the engine four times faster than GREY.
+ * Enabled only after ge2d_selftest verifies both planes byte-exactly.
+ */
+static int ge2d_copy_plane32(struct meson8b_ge2d *core,
+			     const struct meson8b_ge2d_image *src,
+			     const struct meson8b_ge2d_image *dst,
+			     const struct meson8b_ge2d_crop *crop,
+			     u32 plane, bool do_reset)
+{
+	struct meson8b_ge2d_image input, output;
+	struct meson8b_ge2d_crop region = *crop;
+	u32 src_stride = meson8b_ge2d_plane_stride(src, plane);
+	u32 dst_stride = meson8b_ge2d_plane_stride(dst, plane);
+
+	/*
+	 * Luma starts on an 8-byte boundary; chroma starts at stride*height,
+	 * which only stays aligned when the destination stride is a multiple
+	 * of 8 and the plane height is even. Decoder slots can pad the stride
+	 * to 32 bytes with a macroblock-aligned height, so check the addresses
+	 * themselves rather than assuming one layout.
+	 */
+	if (src->little_endian || !dst->little_endian ||
+	    ((src->address[plane] | dst->address[plane]) & 7))
+		return -EOPNOTSUPP;
+	if (plane) {
+		region.top /= 2;
+		region.height /= 2;
+	}
+	if (region.left & 7 || region.width & 7 || region.height & 1 ||
+	    ((src->width | dst->width) & 7))
+		return -EOPNOTSUPP;
+	input = (struct meson8b_ge2d_image){
+		.width = src->width / 4,
+		.height = plane ? src->height / 2 : src->height,
+		.stride = src_stride,
+		.plane_stride = { src_stride },
+		.address = { src->address[plane] },
+		.little_endian = false,
+		.format = MESON8B_GE2D_FMT_ARGB32,
+		.colorspace = src->colorspace,
+	};
+	output = (struct meson8b_ge2d_image){
+		.width = dst->width / 4,
+		.height = plane ? dst->height / 2 : dst->height,
+		.stride = dst_stride,
+		.plane_stride = { dst_stride },
+		.address = { dst->address[plane] },
+		.little_endian = true,
+		.format = MESON8B_GE2D_FMT_ARGB32,
+		.colorspace = dst->colorspace,
+	};
+	region.left /= 4;
+	region.width /= 4;
+	return ge2d_blit_one_cmd(core, &input, &output, &region, do_reset,
+				  GE2D_PASS_ALL);
+}
+
 /* Keep native chroma sampling when converting or scaling 4:2:0. */
 static int ge2d_blit(struct meson8b_ge2d *core,
 		     const struct meson8b_ge2d_image *src,
@@ -784,6 +855,13 @@ static int ge2d_blit(struct meson8b_ge2d *core,
 		struct meson8b_ge2d_crop region = *crop;
 		int ret;
 
+		if (core->word_copy) {
+			ret = ge2d_copy_plane32(core, src, dst, crop, plane, plane == 0);
+			if (!ret)
+				continue;
+			if (ret != -EOPNOTSUPP)
+				return ret;
+		}
 		input.nv12 = false;
 		output.nv12 = false;
 		input.format = MESON8B_GE2D_FMT_GREY;
@@ -912,6 +990,52 @@ static int ge2d_selftest(struct meson8b_ge2d *core)
 						break;
 					}
 				}
+		}
+		if (!ret && word_copy) {
+			struct meson8b_ge2d_image input = {
+				.width = 512, .height = 32, .stride = 512,
+				.address = { src_dma, src_dma + luma }, .nv12 = true,
+			};
+			struct meson8b_ge2d_image output = input;
+			struct meson8b_ge2d_crop crop = { .width = 512, .height = 32 };
+			int wide;
+
+			for (i = 0; i < size; i++)
+				src[i ^ 7] = (i * 37 + (i >> 2) * 13 + (i >> 9) * 7) & 0xff;
+			output.address[0] = dst_dma;
+			output.address[1] = dst_dma + luma;
+			output.little_endian = true;
+			memset(dst, 0xa5, size);
+			core->word_copy = true;
+			wide = ge2d_blit(core, &input, &output, &crop);
+			if (!wide)
+				for (i = 0; i < size; i++)
+					if (dst[i] != src[i ^ 7]) {
+						wide = -EIO;
+						break;
+					}
+			if (wide) {
+				dev_warn(core->dev,
+					 "32-bit word copy unavailable (%d); using byte planes\n",
+					 wide);
+				core->word_copy = false;
+				if (core->offline) {
+					/*
+					 * Command errors quarantine the engine; re-open it
+					 * before the byte-plane tests. Recovery failure
+					 * rejects the probe instead of registering a dead
+					 * device.
+					 */
+					core->offline = false;
+					wide = reset_control_deassert(core->reset);
+					if (!wide)
+						wide = ge2d_reset(core);
+				} else if (wide == -EIO) {
+					/* Bytes differ, but the engine is healthy. */
+					wide = 0;
+				}
+				ret = wide;
+			}
 		}
 	}
 	dma_free_coherent(core->dev, size, dst, dst_dma);

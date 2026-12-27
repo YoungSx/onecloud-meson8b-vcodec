@@ -28,6 +28,7 @@ class EncoderDrainTests(unittest.TestCase):
 #include <linux/videodev2.h>
 
 typedef uint32_t u32;
+typedef uint64_t u64;
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define dev_err(...) ((void)0)
 enum vb2_buffer_state { VB2_BUF_STATE_DONE, VB2_BUF_STATE_ERROR };
@@ -47,12 +48,14 @@ struct venc_core {
     void *dev, *m2m_dev;
     int session_lock;
     bool need_reset;
+    u64 work_frames, queue_ns, work_ns, activate_ns;
 };
 struct venc_ctx {
     struct work_struct work;
     struct venc_core *core;
     struct v4l2_m2m_ctx *m2m_ctx;
     u32 dst_fmt;
+    u64 queued_ns, done_ns;
     int fh, drain_lock;
     bool initialized;
     struct { bool terminal; } recovery, limit;
@@ -65,6 +68,7 @@ static enum vb2_buffer_state completed_state;
 static int session_error, encode_error;
 static bool over_budget;
 
+static u64 ktime_get_ns(void) { return 0; }
 static void mutex_lock(int *lock) { assert(!(*lock)++); }
 static void mutex_unlock(int *lock) { assert((*lock)-- == 1); }
 static void v4l2_event_queue_fh(int *fh, const struct v4l2_event *event)

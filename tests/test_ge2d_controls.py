@@ -13,7 +13,7 @@ class Ge2dControlTests(unittest.TestCase):
         formats = source[source.index("struct ge2d_v4l2_fmt {"):
                          source.index("static u32 ge2d_ycbcr_encoding(")]
         free_stage = source[source.index("static void ge2d_free_blend_stage("):
-                            source.index("/* Keep native chroma sampling")]
+                            source.index("/*\n * Copy one 8-bit plane")]
         ctrl_open = source[source.index("static int ge2d_s_ctrl("):
                            source.index("static const struct v4l2_file_operations")]
         code = r'''

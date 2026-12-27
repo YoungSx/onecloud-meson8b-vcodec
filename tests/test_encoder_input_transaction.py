@@ -97,7 +97,7 @@ typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
 #define dev_warn_ratelimited(...) ((void)0)
 #define dev_err(...) ((void)0)
 struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3],align;};
-struct venc_core {u64 copied_frames,direct_frames,copy_ns;u32 hw_status;int done;bool done_pending;};
+struct venc_core {u64 copied_frames,direct_frames,copy_ns;u64 work_frames,queue_ns,work_ns,activate_ns,stage_ns,input_wait_ns,capture_ns,start_ns,reset_ns,wait_ns,stop_ns;u32 hw_status;int done;bool done_pending;};
 struct venc_ctx {struct venc_core *core;const struct venc_format *src;u32 src_fourcc,width,height,coded_width;
  struct {dma_addr_t paddr;u8 *vaddr;u32 size;} buffers[2];dma_addr_t input[3];u32 quant,jpeg_quality;
  u32 idr_pic_id,poc_lsb,frame_number,dblk_canvas,ref_canvas;
@@ -153,6 +153,7 @@ static int venc_capture_write(struct vb2_buffer *b,const void *hdr,u32 hn,const 
 static ktime_t ktime_get(void){return 10;}
 static ktime_t ktime_sub(ktime_t a,ktime_t b){return a-b;}
 static u64 ktime_to_ns(ktime_t t){return t;}
+static u64 ktime_get_ns(void){return 10;}
 static void dma_wmb(void){assert(!active);barriers++;}
 static void dma_rmb(void){}
 static void venc_log_sw_stall(struct venc_ctx *c){(void)c;}
@@ -519,7 +520,7 @@ typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
 #define dev_err(...) ((void)0)
 struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3],align;};
 struct venc_core {
- u64 copied_frames,direct_frames,copy_ns;u32 hw_status;int done;bool done_pending;int rc_stats_lock;
+ u64 copied_frames,direct_frames,copy_ns;u64 work_frames,queue_ns,work_ns,activate_ns,stage_ns,input_wait_ns,capture_ns,start_ns,reset_ns,wait_ns,stop_ns;u32 hw_status;int done;bool done_pending;int rc_stats_lock;
  struct {u64 frames,bytes,target_bps,current_bps,peak_bps,window_ns;
          u64 saturated_frames,saturated_ns,overshoots,overflows;
          u64 peak_limit_bps,cpb_bytes,credit_bits,budget_violations;
@@ -557,6 +558,7 @@ static int venc_alloc_staging(struct venc_ctx *c){(void)c;return 0;}
 static ktime_t ktime_get(void){return 10;}
 static ktime_t ktime_sub(ktime_t a,ktime_t b){return a-b;}
 static u64 ktime_to_ns(ktime_t t){return t;}
+static u64 ktime_get_ns(void){return 10;}
 static void dma_wmb(void){}
 static void venc_log_sw_stall(struct venc_ctx *c){(void)c;}
 static int venc_stage_sw_input(struct venc_ctx *c,struct vb2_buffer *b,bool idr){

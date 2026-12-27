@@ -67,8 +67,11 @@ int main(void){struct venc_core core={0};struct venc_ctx c={.core=&core};
 #include <stdbool.h>
 #include <errno.h>
 #include <stddef.h>
+#include <stdint.h>
+typedef uint64_t u64;
 struct venc_ctx;
-struct venc_core {struct venc_ctx *ctx;bool done_pending,running;int irq;};
+struct venc_core {struct venc_ctx *ctx;bool done_pending,running;int irq;u64 stop_ns;};
+static u64 ktime_get_ns(void){return 0;}
 struct venc_ctx {struct venc_core *core;bool initialized;int reference,starts,restores,releases;};
 #define WRITE_ONCE(x,v) ((x)=(v))
 #define HCODEC_ASSIST_MBOX2_MASK 1
@@ -99,18 +102,120 @@ int main(void){
 '''
         self.compile_run(code)
 
+    def test_work_measures_queued_and_idle_gaps(self):
+        source = (ROOT / "venc/venc.c").read_text()
+        worker = source[source.index("static void venc_work("):
+                        source.index(" * V4L2 ioctls")]
+        worker = worker[:worker.rindex("/*")]
+        code = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <linux/videodev2.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
+#define dev_err(...) ((void)0)
+enum vb2_buffer_state { VB2_BUF_STATE_DONE, VB2_BUF_STATE_ERROR };
+struct work_struct { int unused; };
+struct venc_ctx;
+struct v4l2_m2m_ctx { bool error; };
+struct venc_core {
+    struct venc_ctx *ctx;
+    void *dev, *m2m_dev;
+    int session_lock;
+    bool need_reset;
+    u64 work_frames, queue_ns, work_ns, activate_ns, idle_ns;
+};
+struct venc_ctx {
+    struct work_struct work;
+    struct venc_core *core;
+    struct v4l2_m2m_ctx *m2m_ctx;
+    u32 dst_fmt;
+    u64 queued_ns, done_ns;
+    int drain_lock;
+    bool initialized;
+    struct { bool terminal; } recovery, limit;
+};
+struct vb2_buffer { u32 payload; };
+struct vb2_v4l2_buffer { struct vb2_buffer vb2_buf; u32 flags; };
+struct vb2_queue;
+static struct vb2_v4l2_buffer src, dst;
+static u64 clock = 100;
+static u64 ktime_get_ns(void) { return clock; }
+static void mutex_lock(int *lock) { assert(!(*lock)++); }
+static void mutex_unlock(int *lock) { assert((*lock)-- == 1); }
+static bool venc_queues_failed(struct v4l2_m2m_ctx *c) { (void)c; return false; }
+static struct vb2_v4l2_buffer *v4l2_m2m_next_src_buf(struct v4l2_m2m_ctx *c)
+{ (void)c; return &src; }
+static struct vb2_v4l2_buffer *v4l2_m2m_next_dst_buf(struct v4l2_m2m_ctx *c)
+{ (void)c; return &dst; }
+static void v4l2_m2m_job_finish(void *d, struct v4l2_m2m_ctx *c)
+{ (void)d; (void)c; assert(0); }
+static void v4l2_m2m_clear_state(struct v4l2_m2m_ctx *c) { (void)c; }
+static struct vb2_queue *v4l2_m2m_get_src_vq(struct v4l2_m2m_ctx *c) { (void)c; return 0; }
+static struct vb2_queue *v4l2_m2m_get_dst_vq(struct v4l2_m2m_ctx *c) { (void)c; return 0; }
+static void vb2_queue_error(struct vb2_queue *q) { (void)q; }
+static void vb2_set_plane_payload(struct vb2_buffer *b, unsigned int p, u32 n)
+{ (void)b; (void)p; (void)n; }
+static void v4l2_m2m_buf_copy_metadata(struct vb2_v4l2_buffer *s,
+ struct vb2_v4l2_buffer *d, bool f) { (void)s; (void)d; (void)f; }
+static bool v4l2_m2m_is_last_draining_src_buf(struct v4l2_m2m_ctx *c,
+ struct vb2_v4l2_buffer *b) { (void)c; (void)b; return false; }
+static void venc_signal_eos(struct venc_ctx *c, struct vb2_v4l2_buffer *d)
+{ (void)c; (void)d; }
+static void v4l2_m2m_buf_done_and_job_finish(void *d, struct v4l2_m2m_ctx *c,
+ enum vb2_buffer_state s) { (void)d; (void)c; (void)s; }
+static int venc_activate(struct venc_ctx *c) { (void)c; return 0; }
+static bool venc_pick_picture(struct venc_ctx *c, bool n)
+{ (void)c; (void)n; return false; }
+static int venc_encode_frame(struct venc_ctx *c, struct vb2_buffer *s,
+ struct vb2_buffer *d, bool idr)
+{ (void)c; (void)s; (void)d; (void)idr; clock += 20; return 0; }
+static int venc_encode_jpeg(struct venc_ctx *c, struct vb2_buffer *s,
+ struct vb2_buffer *d)
+{ return venc_encode_frame(c, s, d, false); }
+""" + worker + r"""
+int main(void)
+{
+    struct venc_core core = {0};
+    struct v4l2_m2m_ctx q = {0};
+    struct venc_ctx ctx = {.core = &core, .m2m_ctx = &q,
+                           .dst_fmt = V4L2_PIX_FMT_H264,
+                           .queued_ns = 90, .done_ns = 70};
+    venc_work(&ctx.work);
+    assert(core.work_frames == 1 && core.queue_ns == 10 && core.work_ns == 20 &&
+           ctx.done_ns == 120 && !ctx.queued_ns);
+    ctx.done_ns = 70; ctx.queued_ns = 140; clock = 150;
+    venc_work(&ctx.work);
+    assert(core.work_frames == 2 && core.queue_ns == 20 && core.work_ns == 40 &&
+           ctx.done_ns == 170);
+    return 0;
+}
+"""
+        self.compile_run(code)
+
     def test_device_run_queues_on_unbound_workqueue(self):
         source = (ROOT / "venc/venc.c").read_text()
         body = source[source.index("static void venc_device_run("):
                       source.index("static void venc_job_abort(")]
         code = r'''
 #include <assert.h>
+#include <stdint.h>
+typedef uint64_t u64;
 struct work_struct {int unused;};
-struct venc_ctx {struct work_struct work;};
+struct venc_core {u64 idle_ns;};
+struct venc_ctx {struct work_struct work;struct venc_core *core;u64 queued_ns,done_ns;};
 static int unbound_wq,queued;
+static u64 clock=7;
+static u64 ktime_get_ns(void){return clock;}
 #define system_unbound_wq (&unbound_wq)
 static void queue_work(int *wq,struct work_struct *w){assert(wq==&unbound_wq&&w);queued++;}
 ''' + body + r'''
-int main(void){struct venc_ctx ctx={0};venc_device_run(&ctx);assert(queued==1);return 0;}
+int main(void){struct venc_core core={0};struct venc_ctx ctx={.core=&core};
+ venc_device_run(&ctx);assert(queued==1&&ctx.queued_ns==7&&!core.idle_ns);
+ ctx.done_ns=3;clock=10;venc_device_run(&ctx);
+ assert(queued==2&&ctx.queued_ns==10&&core.idle_ns==7&&!ctx.done_ns);return 0;}
 '''
         self.compile_run(code)

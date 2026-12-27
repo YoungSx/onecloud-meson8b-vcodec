@@ -730,28 +730,35 @@ static int venc_start_cmd(struct venc_ctx *ctx, u32 cmd)
 	bool picture = idr || cmd == ENCODER_NON_IDR;
 	u32 mb_type, sw_end, sw_write = 0;
 	bool dec0 = false;
+	u64 start_ns = ktime_get_ns();
+	u64 reset_start;
 	int ret;
 
 	if (core->sw_active) {
 		u32 canvas = ctx->dblk_canvas & 0xff;
 
-		if (!picture || (canvas != ctx->canvas[0] && canvas != ctx->canvas[3]))
-			return -EINVAL;
+		if (!picture || (canvas != ctx->canvas[0] && canvas != ctx->canvas[3])) {
+			ret = -EINVAL;
+			goto out;
+		}
 		dec0 = canvas == ctx->canvas[0];
 		venc_buffer_for_cpu(ctx, VENC_SW_QP, ctx->sw_layout.qp_bytes);
 		ret = venc_sw_qps(&ctx->sw_layout, ctx->buffers[VENC_SW_QP].vaddr,
 				  ctx->buffers[VENC_SW_QP].size, ctx->quant, idr);
 		venc_buffer_for_device(ctx, VENC_SW_QP, ctx->sw_layout.qp_bytes);
 		if (ret)
-			return ret;
+			goto out;
 		ret = venc_sw_dma_range(ctx->buffers[VENC_QDCT].paddr,
 					ctx->buffers[VENC_QDCT].size,
 					ctx->sw_layout.ring_bytes, &sw_end, &sw_write);
-		if (ret || sw_end != ctx->mem.dct_end)
-			return -EINVAL;
+		if (ret || sw_end != ctx->mem.dct_end) {
+			ret = -EINVAL;
+			goto out;
+		}
 	}
 
 	if (core->need_reset) {
+		reset_start = ktime_get_ns();
 		core->need_reset = false;
 		core->hw_status = ENCODER_IDLE;
 		venc_amrisc_reset(core);
@@ -761,6 +768,7 @@ static int venc_start_cmd(struct venc_ctx *ctx, u32 cmd)
 		venc_init_output_buffer(ctx);
 		venc_prot_init(ctx);
 		venc_init_assit_buffer(ctx);
+		core->reset_ns += ktime_get_ns() - reset_start;
 	}
 
 	if (picture) {
@@ -809,7 +817,7 @@ static int venc_start_cmd(struct venc_ctx *ctx, u32 cmd)
 					50, 20000, false, core, HENC_SCRATCH_0);
 		venc_sw_sample_header(core, &ctx->sw_header_before);
 		if (ret)
-			return ret;
+			goto out;
 		/* Give the reader time to see each producer update. */
 		for (row = batch_rows; row < ctx->sw_layout.mb_rows; row += batch_rows) {
 			venc_write(core, QDCT_MB_WR_PTR, ctx->mem.dct_start + row * row_bytes);
@@ -822,8 +830,11 @@ static int venc_start_cmd(struct venc_ctx *ctx, u32 cmd)
 		}
 		venc_write(core, QDCT_MB_WR_PTR, sw_write);
 	}
+	ret = 0;
 
-	return 0;
+out:
+	core->start_ns += ktime_get_ns() - start_ns;
+	return ret;
 }
 
 /*
@@ -835,17 +846,25 @@ static int venc_start_cmd(struct venc_ctx *ctx, u32 cmd)
 static int venc_wait_cmd(struct venc_core *core, u32 done_code)
 {
 	unsigned int slices = ENC_TIMEOUT_MS / ENC_WAIT_SLICE_MS;
+	u64 start_ns = ktime_get_ns();
+	int ret = 0;
 
 	while (!wait_for_completion_timeout(&core->done,
 					    msecs_to_jiffies(ENC_WAIT_SLICE_MS))) {
-		if (venc_read(core, VLC_VB_LEFT) < ENC_VB_FULL_BYTES)
-			return -ENOSPC;
-		if (!--slices)
-			return -ETIMEDOUT;
+		if (venc_read(core, VLC_VB_LEFT) < ENC_VB_FULL_BYTES) {
+			ret = -ENOSPC;
+			goto out;
+		}
+		if (!--slices) {
+			ret = -ETIMEDOUT;
+			goto out;
+		}
 	}
 	if (core->hw_status != done_code)
-		return -EIO;
-	return 0;
+		ret = -EIO;
+out:
+	core->wait_ns += ktime_get_ns() - start_ns;
+	return ret;
 }
 
 static irqreturn_t venc_isr(int irq, void *data)
@@ -1398,6 +1417,7 @@ static void venc_session_release(struct venc_ctx *ctx)
 static void venc_hw_stop(struct venc_ctx *ctx)
 {
 	struct venc_core *core = ctx->core;
+	u64 start_ns = ktime_get_ns();
 
 	if (core->ctx == ctx) {
 		WRITE_ONCE(core->done_pending, false);
@@ -1414,6 +1434,7 @@ static void venc_hw_stop(struct venc_ctx *ctx)
 	}
 	if (ctx->initialized)
 		venc_session_release(ctx);
+	core->stop_ns += ktime_get_ns() - start_ns;
 }
 
 /* V4L2 schedules one frame at a time; restore a retained session on ownership change. */
@@ -1571,6 +1592,7 @@ static int venc_stage_sw_input(struct venc_ctx *ctx, struct vb2_buffer *b, bool 
 	bool planar;
 	int ret, sync_ret;
 	ktime_t start;
+	u64 wait_start;
 
 	if (!idr) {
 		u32 canvas = ctx->ref_canvas & 0xff;
@@ -1593,7 +1615,9 @@ static int venc_stage_sw_input(struct venc_ctx *ctx, struct vb2_buffer *b, bool 
 		if (ret)
 			return ret;
 	}
+	wait_start = ktime_get_ns();
 	ret = venc_input_wait(b);
+	core->input_wait_ns += ktime_get_ns() - wait_start;
 	if (ret)
 		return ret;
 	venc_fill_source_fmt(&pix, ctx->src, ctx->src_fourcc);
@@ -1708,9 +1732,12 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 	bool direct = fmt->planes == 2;
 	unsigned int i;
 	ktime_t start;
+	u64 wait_start;
 	int ret;
 
+	wait_start = ktime_get_ns();
 	ret = venc_input_wait(b);
+	ctx->core->input_wait_ns += ktime_get_ns() - wait_start;
 	if (ret)
 		return ret;
 	if (direct || (ctx->src_fourcc == V4L2_PIX_FMT_NV12 && rows == ctx->height)) {
@@ -1907,13 +1934,17 @@ static int venc_encode_picture(struct venc_ctx *ctx, bool idr, unsigned long roo
 static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
 			     struct vb2_buffer *dst, bool idr)
 {
+	struct venc_core *core = ctx->core;
 	u32 hdr = idr && ctx->sps_pps_valid ? ctx->sps_pps_size : 0;
 	unsigned long room = vb2_plane_size(dst, 0);
 	s32 qp = ctx->quant;
 	s32 ceiling = idr ? ctx->rc.qp_max : venc_rc_p_ceiling(&ctx->rc);
+	u64 stage_start = ktime_get_ns();
+	u64 capture_start;
 	int size, ret;
 
 	ret = ctx->sw_mix ? venc_stage_sw_input(ctx, src, idr) : venc_stage_input(ctx, src);
+	core->stage_ns += ktime_get_ns() - stage_start;
 	if (ret)
 		return venc_account_picture(ctx, idr, 0, ret);
 	room = hdr < room ? room - hdr : 0;
@@ -1944,7 +1975,9 @@ static int venc_encode_frame(struct venc_ctx *ctx, struct vb2_buffer *src,
 		return venc_account_picture(ctx, idr, hdr + size, 0);
 
 	venc_buffer_for_cpu(ctx, VENC_STREAM, size);
+	capture_start = ktime_get_ns();
 	ret = venc_capture_write(dst, ctx->sps_pps, hdr, venc_stream_vaddr(ctx), size);
+	core->capture_ns += ktime_get_ns() - capture_start;
 	venc_buffer_for_device(ctx, VENC_STREAM, size);
 	if (ret)
 		return venc_account_picture(ctx, idr, 0, ret);
@@ -2196,7 +2229,14 @@ static int venc_queue_init(void *priv, struct vb2_queue *src_vq,
 static void venc_device_run(void *priv)
 {
 	struct venc_ctx *ctx = priv;
+	struct venc_core *core = ctx->core;
+	u64 now = ktime_get_ns();
 
+	if (ctx->done_ns) {
+		core->idle_ns += now - ctx->done_ns;
+		ctx->done_ns = 0;
+	}
+	ctx->queued_ns = now;
 	queue_work(system_unbound_wq, &ctx->work);
 }
 
@@ -2349,14 +2389,22 @@ static void venc_work(struct work_struct *work)
 	enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
 	bool new_session = false, idr = true;
 	bool force_reset = false, fatal = false, failed;
+	u64 start_ns = ktime_get_ns();
+	u64 activate_start;
 	int ret;
 
+	if (ctx->queued_ns) {
+		core->queue_ns += start_ns - ctx->queued_ns;
+		ctx->queued_ns = 0;
+	}
 	src = v4l2_m2m_next_src_buf(m2m_ctx);
 	dst = v4l2_m2m_next_dst_buf(m2m_ctx);
 	if (!src || !dst) {
 		v4l2_m2m_job_finish(core->m2m_dev, m2m_ctx);
+		ctx->done_ns = ktime_get_ns();
 		return;
 	}
+	core->work_frames++;
 	mutex_lock(&ctx->drain_lock);
 	failed = venc_queues_failed(m2m_ctx);
 	mutex_unlock(&ctx->drain_lock);
@@ -2369,7 +2417,9 @@ static void venc_work(struct work_struct *work)
 	mutex_lock(&core->session_lock);
 	new_session = !ctx->initialized;
 	force_reset = core->ctx != ctx;
+	activate_start = ktime_get_ns();
 	ret = venc_activate(ctx);
+	core->activate_ns += ktime_get_ns() - activate_start;
 	if (ret) {
 		dev_err(core->dev, "session start failed (%d)\n", ret);
 		fatal = true;
@@ -2411,6 +2461,8 @@ out:
 		venc_signal_eos(ctx, dst);
 	v4l2_m2m_buf_done_and_job_finish(core->m2m_dev, m2m_ctx, state);
 	mutex_unlock(&ctx->drain_lock);
+	core->work_ns += ktime_get_ns() - start_ns;
+	ctx->done_ns = ktime_get_ns();
 }
 
 /* ---------------------------------------------------------------------
@@ -3109,6 +3161,18 @@ static int venc_probe(struct platform_device *pdev)
 	debugfs_create_u64("direct_frames", 0444, core->debugfs, &core->direct_frames);
 	debugfs_create_u64("copied_frames", 0444, core->debugfs, &core->copied_frames);
 	debugfs_create_u64("copy_ns", 0444, core->debugfs, &core->copy_ns);
+	debugfs_create_u64("work_frames", 0444, core->debugfs, &core->work_frames);
+	debugfs_create_u64("idle_ns", 0444, core->debugfs, &core->idle_ns);
+	debugfs_create_u64("queue_ns", 0444, core->debugfs, &core->queue_ns);
+	debugfs_create_u64("work_ns", 0444, core->debugfs, &core->work_ns);
+	debugfs_create_u64("activate_ns", 0444, core->debugfs, &core->activate_ns);
+	debugfs_create_u64("stage_ns", 0444, core->debugfs, &core->stage_ns);
+	debugfs_create_u64("input_wait_ns", 0444, core->debugfs, &core->input_wait_ns);
+	debugfs_create_u64("capture_ns", 0444, core->debugfs, &core->capture_ns);
+	debugfs_create_u64("start_ns", 0444, core->debugfs, &core->start_ns);
+	debugfs_create_u64("reset_ns", 0444, core->debugfs, &core->reset_ns);
+	debugfs_create_u64("wait_ns", 0444, core->debugfs, &core->wait_ns);
+	debugfs_create_u64("stop_ns", 0444, core->debugfs, &core->stop_ns);
 	debugfs_create_file("rate_control", 0444, core->debugfs, core,
 			    &venc_rate_control_fops);
 	dev_info(dev, "registered %s as /dev/video%d\n",

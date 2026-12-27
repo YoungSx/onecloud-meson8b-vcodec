@@ -66,6 +66,16 @@ class CmaBudgetTests(unittest.TestCase):
         self.assertEqual(fast, original)
         self.assertEqual(fast['input_sha256'], CMA.input_sha256(source))
 
+    def test_admitted_identity_skips_the_two_full_file_reads(self):
+        source = ROOT / 'samples/h264-320x240-smoke.mp4'
+        identity = CMA.input_sha256(source)
+        with patch.object(CMA, 'input_sha256', side_effect=[identity]) as digest:
+            plan = CMA.input_budget('ffmpeg', 'h264', source, (160, 120), identity=identity)
+        self.assertEqual(digest.call_args_list, [unittest.mock.call(source)])
+        self.assertEqual(plan['input_sha256'], identity)
+        self.assertEqual(plan, CMA.input_budget('ffmpeg', 'h264', source, (160, 120))
+                         | {'input_sha256': identity})
+
     def test_direct_only_input_omits_only_the_forbidden_staging_allocation(self):
         source = ROOT / 'samples/h264-320x240-smoke.mp4'
         fallback = CMA.input_budget('ffmpeg', 'h264', source)

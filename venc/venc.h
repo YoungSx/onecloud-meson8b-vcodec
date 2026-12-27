@@ -50,6 +50,10 @@ struct venc_core {
 	struct dentry *debugfs;
 	/* frames read straight from a DMA-BUF / copied into staging, copy time */
 	u64 direct_frames, copied_frames, copy_ns;
+	/* read-only per-frame timing counters, nanoseconds */
+	u64 work_frames, idle_ns, queue_ns, work_ns, activate_ns;
+	u64 stage_ns, input_wait_ns, capture_ns;
+	u64 start_ns, reset_ns, wait_ns, stop_ns;
 	spinlock_t rc_stats_lock;
 	struct {
 		u64 frames, bytes, target_bps, current_bps, peak_bps, window_ns;
@@ -101,6 +105,8 @@ struct venc_ctx {
 	struct v4l2_m2m_ctx *m2m_ctx;
 	struct v4l2_ctrl_handler ctrl_handler;
 	struct work_struct work;
+	u64 queued_ns;			/* device_run timestamp of the pending work */
+	u64 done_ns;			/* worker completion timestamp */
 	struct mutex drain_lock;	/* serialize commands with job completion */
 
 	u32 width, height;

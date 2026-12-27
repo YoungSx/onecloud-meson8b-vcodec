@@ -72,8 +72,9 @@ class SharedTranscodeTests(unittest.TestCase):
                       **({'side_data_list': [{'side_data_type': 'Skip Samples',
                                              'skip_samples': 1024, 'discard_padding': 0}]}
                          if i == 0 else {})} for i in range(6)]}
-            def budget(ffmpeg, codec, path, size, *, encoder_staging):
+            def budget(ffmpeg, codec, path, size, *, encoder_staging, identity=None):
                 assert codec == 'h264' and size == (1280, 720) and encoder_staging is False
+                assert isinstance(identity, str) and len(identity) == 64
                 return {'parameter_sets': [{'source': (1920, 1080)}],
                         'video_packets': 3, 'admissible': True}
             def query(fd, request, buffer, mutate):

@@ -22,7 +22,10 @@ import time
 COUNTERS = {
     "decoder": ("converted_frames", "convert_ns", "convert_sync_ns", "convert_copy_ns",
                 "cropped_frames", "ge2d_frames", "ge2d_direct_frames", "capture_copy_ns"),
-    "encoder": ("copied_frames", "copy_ns", "direct_frames"),
+    "encoder": ("copied_frames", "copy_ns", "direct_frames", "work_frames",
+                "idle_ns", "queue_ns", "work_ns", "activate_ns", "stage_ns",
+                "input_wait_ns", "capture_ns", "start_ns", "reset_ns", "wait_ns",
+                "stop_ns"),
 }
 CPU_STATES = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
 

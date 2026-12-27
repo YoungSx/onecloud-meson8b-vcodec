@@ -494,9 +494,18 @@ time.sleep(30)
             (root / "meson-vdec/convert_copy_ns").write_text("7000\n")
             (root / "meson-vdec/ge2d_direct_frames").write_text("12\n")
             (root / "meson-vdec/capture_copy_ns").write_text("700\n")
-            self.assertEqual(measure.counters(root), {"decoder.convert_ns": 17000,
-                             "decoder.convert_sync_ns": 9000, "decoder.convert_copy_ns": 7000,
-                             "decoder.ge2d_direct_frames": 12, "decoder.capture_copy_ns": 700})
+            (root / "meson-venc").mkdir()
+            encoder = {"work_frames": 60, "idle_ns": 500, "queue_ns": 600, "work_ns": 6000,
+                       "activate_ns": 10, "stage_ns": 2000, "input_wait_ns": 1500,
+                       "capture_ns": 300, "start_ns": 1000, "reset_ns": 800,
+                       "wait_ns": 2500, "stop_ns": 50}
+            for name, value in encoder.items():
+                (root / f"meson-venc/{name}").write_text(f"{value}\n")
+            expected = {"decoder.convert_ns": 17000, "decoder.convert_sync_ns": 9000,
+                        "decoder.convert_copy_ns": 7000, "decoder.ge2d_direct_frames": 12,
+                        "decoder.capture_copy_ns": 700}
+            expected.update({f"encoder.{name}": value for name, value in encoder.items()})
+            self.assertEqual(measure.counters(root), expected)
 
     def test_successful_exit_still_rejects_short_or_wrong_content(self):
         rows = "0, 0, 0, 1, 100, abc\n0, 1, 1, 1, 100, def\n"
