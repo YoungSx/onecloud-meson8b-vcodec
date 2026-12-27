@@ -35,8 +35,16 @@ make -C "$kernel" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- \
   CC=arm-linux-gnueabihf-gcc-11 LOCALVERSION=-meson olddefconfig
 [[ $(make -s -C "$kernel" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- \
   CC=arm-linux-gnueabihf-gcc-11 LOCALVERSION=-meson kernelrelease) == 5.15.79-meson ]]
+# net/bpfilter only adds -static when BPFILTER_UMH=y; force it for the
+# module helper too so it runs against the device's older glibc.
 make -C "$kernel" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- \
-  CC=arm-linux-gnueabihf-gcc-11 LOCALVERSION=-meson -j"$jobs" vmlinux modules
+  CC=arm-linux-gnueabihf-gcc-11 LOCALVERSION=-meson userldflags=-static \
+  -j"$jobs" vmlinux modules
+if [[ -e "$kernel/net/bpfilter/bpfilter_umh" ]] &&
+    arm-linux-gnueabihf-readelf -l "$kernel/net/bpfilter/bpfilter_umh" | grep -q 'INTERP'; then
+    echo 'bpfilter_umh must be static for the target rootfs' >&2
+    exit 1
+fi
 make KDIR="$kernel" modules -j"$jobs"
 make -C "$kernel" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- \
   CC=arm-linux-gnueabihf-gcc-11 LOCALVERSION=-meson \
