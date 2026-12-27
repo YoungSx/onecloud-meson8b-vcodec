@@ -36,6 +36,9 @@ Linux 官方 5.15.79 tarball SHA-256 为
 它重建 hzyitc/armbian-onecloud `ci-20221118-033748-UTC` 的源码线，Armbian
 提交 `d01e3519a87ab6a3b8df3f71da81d7040137b49f`。
 
+内核脚本额外传入 `userldflags=-static` 并检查 `bpfilter_umh` 无
+`INTERP`，覆盖内核 `CONFIG_BPFILTER_UMH=m` 时其 Makefile 未加 `-static`
+的问题，避免辅助程序依赖目标设备较旧的 glibc。
 随后应用 [SDHC 完成修复](../baseline/0002-onecloud-sdhc-completion.patch)，
 使命令、数据或就绪轮询失败时上报零传输字节，并在完成路径释放 DMA 映射；
 单次 DMA 映射失败不影响后续请求；新请求先清除旧 pending 状态再启用中断，
@@ -44,7 +47,8 @@ Linux 官方 5.15.79 tarball SHA-256 为
 22 个完成场景及两种 pending 中断竞争，无需下载内核或读取本机报告；有 ARM 交叉工具链和
 `qemu-arm` 时同时运行 ARM32 检查。这不证明硬件读取内容或缓存一致性。
 SDHC 在原配置中为内建驱动，使用该修复需要重新构建并启动内核；
-运行包的模块安装不能应用它。当前尚未完成新启动内核的硬件验收。
+运行包的模块安装不能应用它。该构建已于 12-26 正式部署，但启动失败
+回退与完整硬件压力验收仍未完成。
 
 ## 一次构建
 

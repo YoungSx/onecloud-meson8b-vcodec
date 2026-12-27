@@ -1,5 +1,14 @@
 # 生产部署快照 / Deployment snapshot
 
+**当前启动内核**：`3dcebec` 构建的 `5.15.79-meson`（含
+`baseline/0002-onecloud-sdhc-completion.patch` 的 SDHC 完成修复），
+12-26 正式写入 `/boot` 并重启，boot ID
+`9e78fb94-eac2-490f-8b84-2af6d6f80ea5`。内核模块同步重装，
+`/boot/uInitrd` 以同一构建的启动模块重建。原内核 `/boot` 文件与模块
+归档在设备外置盘备份。首次启动修正了 bpfilter helper 的宿主编译器依赖；
+详见[部署记录](validation-records.md#12-26-新内核正式部署与内核模块同步)。
+运行包仍为 v0.6.43。
+
 **当前在役 v0.6.43**（源 `4a7629b78652dd123391a79f990f87e07712d7c9`）。
 12-14 10:45:34 UTC 接受热部署。标签运行包 SHA-256 为
 `c7ff8d7cfdeba31b2c2ad8d9045889fa1d7d13aa04dad10926f2eafa8a5534b4`；
@@ -12,9 +21,8 @@ main/tag CI 全通过，运行与源码归档各自逐字节相同。默认 NEON
 最终健康。包、模块 build ID/cookie、原启动文件/固件/state、帧池与引用
 归零、五服务、原在役容器和三 HTTP、containerd 全文件缓存/O_DIRECT
 核对通过。完整 v0.6.42 回退包保留，两个回退计时器已停止，部署身份已
-持久记录。原 Linux 5.15.79-meson、`/boot` 和 CMA 配置未改；OpenList
-仍运行 v4.2.10-5。完整共享音频实机链、持续 CMA、1080p 1.3× 和独立
-启动失败恢复继续开放。
+持久记录。CMA 配置未改；OpenList 仍运行 v4.2.10-5。完整共享音频实机链、
+持续 CMA、1080p 1.3× 和独立启动失败恢复继续开放。
 [标签源码](https://github.com/YoungSx/onecloud-meson8b-vcodec/tree/v0.6.43) ·
 [本次验收](validation-records.md#v0643-正式发行包与热部署)
 
@@ -29,8 +37,8 @@ main/tag CI 全通过，运行与源码归档各自逐字节相同。默认 NEON
 检查。包、模块归属、cookie、原启动文件/固件/state、资源归零、五服务、
 三个原容器和三 HTTP、containerd 全文件缓存/O_DIRECT 一致性均通过。
 保留完整 v0.6.41 回退，两个回退计时器和全部部署临时句柄停止。
-原 Linux 5.15.79-meson 与 `/boot` 未改，GE2D 关闭；OpenList 保持
-v4.2.10-4。SDHC 新内核、完整 1080p 1.3× 和持续 CMA 余量仍待验收。
+原 Linux 5.15.79-meson 与 `/boot` 当时未改，GE2D 关闭；OpenList 保持
+v4.2.10-4。完整 1080p 1.3× 和持续 CMA 余量仍待验收。
 [发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.42) ·
 [本次验收](validation-records.md#v0642-正式发行包与热部署)
 
@@ -60,11 +68,10 @@ SIGSEGV，工具文件一次缓存/直接读取散列不一致，复读恢复一
 随后 `5c828f8` 的 1080p 严格共享链完成 13/60 帧内容、PTS 和音轨检查，
 但 MMC 读错误及服务退出使整体验收失败。containerd 的 18 个缓存差异页
 已先保全原件，再定向回收；12:32/12:33 UTC 两轮五服务、三 HTTP、原包
-和文件读取、资源归零与根文件系统检查通过。当前恢复 v0.6.41 默认 NEON，
-全部自有回退计时器停止，无残留日志覆盖。`e0fc4ac` 的内建 SDHC 修复只在
-主机完成回归及新内核构建。用户当前没有现场恢复条件，且未验证启动失败
-自动回退；不试启动新内核、不修改 `/boot`。#7/#34 保持开放，新版本尚未
-发布或部署。[共享前缀、恢复与内核边界](validation-records.md#12-13-7-共享前缀与-mmc-完成修复)
+和文件读取、资源归零与根文件系统检查通过。当时恢复 v0.6.41 默认 NEON，
+全部自有回退计时器停止。`e0fc4ac` 的内建 SDHC 修复先完成主机回归与
+内核构建，其内核已于 12-26 正式部署。启动失败自动回退仍未验证；
+#7/#34 保持开放。[共享前缀、恢复与内核边界](validation-records.md#12-13-7-共享前缀与-mmc-完成修复)
 
 **此前在役 v0.6.40**（源 `e808e3262789e74176a1cc6eb1676a242381dedf`）。
 12-11 19:17 UTC 接受热部署，19:18 UTC 发布正式版。main 和 tag Release CI
