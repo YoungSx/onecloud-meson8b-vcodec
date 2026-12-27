@@ -7660,6 +7660,14 @@ v0.6.44 生产包为基线）：
   `/api/fs/transcode/play` 在没有 probe 时调度的普通 FFmpeg 路径，且
   共享配置下普通硬解被关闭，因此 API 接口返回过普通 FFmpeg 失败/慢路径；
   上述 `b86e09cd29b4` 才使共享 producer 真正被选中。
+- 8 MiB 预留有界复验：同一 OpenList API HLS 1800 帧链同时持有
+  `cma-reserve` 的 8,388,608 字节 DRM CMA 分配，输出 10 个分段、1800/1800
+  GE2D 直读直写、墙钟 57.875 s；解码 `convert_ns=14.725 s`、编码
+  `wait_ns=32.482 s`、`idle_ns=10.610 s`。CMA 200 ms 采样 370 次，1 次
+  采样到 0，P10/P50/P90 为 16/256/4512 kB，预留释放标记和独立恢复
+  `restore-autoload` 均通过。该轮说明 8 MiB 预留可在该内容/时长下同时
+  持有，但仍有瞬时 0 采样，持续余量和不同内容/码流下的 CMA 安全余量
+  仍未闭环。
 - 仍开放：持续 CMA 余量（1800 帧容器采样 321 次，7 次为 0，P10/P50/P90
   为 48/384/4780 kB）、shared 模式下编码 `idle_ns` 排队来源、OpenList
   生产 compose 的只读运行包/SDK 挂载和 `OPENLIST_MESON8B_SHARED=true`
