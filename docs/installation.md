@@ -1,9 +1,15 @@
 # OneCloud 部署、卸载与版本回退
 
-适用于玩客云 S805/Meson8b、原版 **Linux 5.15.79-meson**。运行包安装三个
-默认外部模块、固件和可移除的运行时设备树 Overlay。v0.6.1 运行包另附可选
-`meson8b-ge2d.ko`，用于单独生成的 GE2D Overlay，默认不加载。无需替换系统、启动内核、
-boot DT 或调整 CMA。构建在外部机器完成，目标机只负责检查和安装。
+适用于玩客云 S805/Meson8b、原版 **Linux 5.15.79-meson**。运行包安装基础
+外部模块、固件和可移除的运行时设备树 Overlay；另附 `meson8b-ge2d.ko`
+及共享 GE2D Overlay 供 `shared` 模式使用。运行包的 `config/autoload-mode`
+决定开机服务模式：`neon` 或缺少该文件的旧包加载三个基础模块；v0.6.45
+包默认 `shared`，开机同时加载 GE2D、使用共享 Overlay，并为 decoder/encoder
+设置固定五缓冲 CAPTURE 与二缓冲输入队列。回退到旧包会自动恢复 NEON。
+共享模式下设备名顺序为 `/dev/video0`（`meson8b-ge2d`）、`/dev/video1`
+（decoder）、`/dev/video2`（encoder）；使用共享 GStreamer 链的容器需映射
+三个节点。无需替换系统、启动内核、boot DT 或调整 CMA。构建在外部机器
+完成，目标机只负责检查和安装。
 
 **版本先选清楚：** 以下首次安装命令以 v0.5.0 为可复核示例。安装较新版本时，
 统一替换下载版本、归档文件名和备份目录名。
@@ -402,9 +408,10 @@ flock -n /run/lock/meson8b-codec-restore.lock \
 encoder、decoder、GE2D、runtime顺序卸载并停止原unit。随后校验完整安装包，
 校验通过后reset-failed/启动原unit。包校验失败时保留候选模块已卸载、服务
 已停止的状态并返回失败，独立恢复任务继续重试。最后检查enabled/active、实际模块与设备、
-`pool_bytes=0`及包清单仍一致。若解码器提供 `capture_ge2d`，其值须为
-`N`。节点缺失时以 `modinfo` 核对已校验的包内模块，允许 v0.4.0 等
-没有声明该参数的旧版本。全部检查通过才返回 0。每条外部
+`pool_bytes=0`及包清单仍一致。若解码器提供 `capture_ge2d`，其值须与包内
+`config/autoload-mode` 一致（`neon` 为 `N`；`shared` 为 `Y`，并核对 GE2D
+节点、五缓冲 CAPTURE 和二缓冲 encoder 输入）。节点缺失时以 `modinfo`
+核对已校验的包内模块，允许 v0.4.0 等没有声明该参数的旧版本。全部检查通过才返回 0。每条外部
 命令有45秒超时；模块忙、服务命令失败/段错误/超时或设备未恢复都返回失败，
 不强卸载、不覆盖原固件，不由一次systemctl启动成功推断恢复完成。
 

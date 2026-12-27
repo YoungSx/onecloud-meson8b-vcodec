@@ -326,8 +326,10 @@ python3 scripts/verify-audio-sync.py input.mp4 output-hls/index.m3u8 \
 AAC 延迟/填充单独记录；波形相似不能抵消错误时间戳。此为主机验收，
 不计入设备吞吐，也不替代完整硬件和播放验证。
 
-运行包的 `runtime-device.py load --shared-capture` 加载上述共享配置。默认
-服务加载 NEON，原版 FFmpeg 的普通 V4L2 命令使用既有缓存 MMAP 入口。
+运行包的 `runtime-device.py load --shared-capture` 可显式加载上述共享配置；
+v0.6.45 包的 `config/autoload-mode=shared` 使开机服务直接加载该配置，
+`load --neon` 或回退旧包则恢复 NEON。共享模式下原版 FFmpeg 的普通 V4L2
+解码路径不再匹配固定五缓冲池，生产 OpenList 应使用共享 GStreamer producer。
 直接 V4L2 客户端可继续通过 selection 和格式协商调用硬件 CAPTURE 缩放。用法见
 [共享 HLS 入口](usage.md#共享缓冲与官方-ffmpeg-hls)。
 

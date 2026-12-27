@@ -7,6 +7,19 @@ changed.
 
 ## Unreleased
 
+## v0.6.45 — 2026-12-28
+
+- Add a package-level `config/autoload-mode` switch for the codec service.
+  New packages default to `shared`: autoload loads `meson8b-ge2d.ko` with the
+  shared overlay and fixed decoder/encoder queue settings; `neon` and older
+  packages retain the existing three-module NEON startup. The emergency
+  restore command verifies the mode's modules, devices and parameters.
+- Give the GE2D module the same systemd autoload ownership cookie as the
+  runtime, decoder and encoder modules, and allow owned GE2D unload/retry
+  handling in the autoload lifecycle.
+- Add `runtime-device.py load --neon` for bounded NEON comparison on a
+  shared-mode package and update shared/GE2D installation and usage notes.
+
 ## v0.6.44 — 2026-12-27
 
 - Bound the shared encoder input queue and separate decoder delivery from

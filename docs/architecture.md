@@ -13,7 +13,7 @@ Overlay、canvas、时钟和 V4L2 M2M/vb2 支持，无需打开 staging 或替�
 | `meson8b-runtime.ko` | 应用/移除挥发性 Overlay，持有共享 DOS 寄存器区域，提供 IRQ 安全更新锁 |
 | `meson-vdec.ko` | stateful V4L2 解码；VDEC1 处理 H.264/旧 codec，独立 HEVC 核处理 Main 8-bit |
 | `meson-venc.ko` | HCODEC H.264/JPEG 编码；标准 M2M 逐帧多会话调度 |
-| `meson8b-ge2d.ko` | 可选的独立V4L2 M2M复制/裁剪/缩小及decoder转换供应者；默认运行包不启用 |
+| `meson8b-ge2d.ko` | 可选的独立V4L2 M2M复制/裁剪/缩小及decoder转换供应者；由运行包 `config/autoload-mode=shared` 启动，旧包或 `neon` 模式不加载 |
 
 DOS 控制位由多个引擎共享。模块使用统一 owner/lock 和 PMU regmap 更新
 掩码，避免整个寄存器写入干扰另一引擎。依赖模块卸载后 runtime 才能移除
@@ -53,7 +53,7 @@ v0.3 的每 CAPTURE buffer 独立 shadow 做不到这一点：resume 为分辨�
 转换，而不是按会话当时的值。分辨率变化后，旧码流排在重排缓冲里的尾帧仍按
 旧尺寸交出，最后一幅标 LAST 结束旧码流，客户端据此重新协商。
 
-可选GE2D接入由Overlay的明确引用和`capture_ge2d=1`启用，默认仍是NEON。
+可选GE2D接入由Overlay的明确引用和`capture_ge2d=1`启用；v0.6.45 起运行包默认 `config/autoload-mode=shared` 加载该共享配置，旧运行包或 `neon` 配置仍为默认NEON。
 MMAP CAPTURE使用普通缓存vmalloc内存，一张coherent中转面供GE2D复用，
 完成后复制给当前缓冲；连续DMA-BUF导入经vb2-dma-contig验证后直接写入。
 主机候选另提供显式 `capture_contiguous=1`，仅与GE2D一起启用，使用标准

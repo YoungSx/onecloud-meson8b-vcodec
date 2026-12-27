@@ -312,18 +312,33 @@ GStreamer 1.16.3 或兼容版本及 `qtdemux`、H.264/HEVC parser、V4L2 和
 MPEG-TS mux 插件。Ubuntu 对应 `gstreamer1.0-tools`、
 `gstreamer1.0-plugins-good` 和 `gstreamer1.0-plugins-bad`。
 
-目标机在专用共享会话中显式加载 GE2D 连续 CAPTURE 和固定五缓冲共享池。
-使用[临时测试的独立恢复计时器](installation.md#临时测试后恢复已安装服务)，
+目标机的 v0.6.45 运行包默认 `config/autoload-mode=shared`，开机服务已
+加载 GE2D 连续 CAPTURE 和固定五缓冲共享池；更早的包或 `neon` 包需要在
+专用会话中显式加载。手动切换时使用
+[临时测试的独立恢复计时器](installation.md#临时测试后恢复已安装服务)，
 并先确认本项目设备没有活动客户端。
 
 ```sh
 package=/opt/meson8b-vcodec/current
 systemctl stop meson8b-vcodec.service
+# 旧包/neon 包临时加载；shared 包可直接用默认开机配置
 python3 "$package/scripts/runtime-device.py" load "$package" --shared-capture
 python3 "$package/scripts/shared-transcode.py" input.mp4 output-hls \
   --ffmpeg "$package/tools/ffmpeg" --ffprobe "$package/tools/ffprobe"
 python3 "$package/scripts/runtime-device.py" restore-autoload
 ```
+
+`load --neon` 可在不换包的情况下强制旧 NEON 路径做对照；共享服务模式下
+普通官方 FFmpeg 的硬解路径不适用，应由 OpenList 的共享 GStreamer producer
+或直接 `shared-transcode.py` 使用。OpenList 容器需要映射 `/dev/video0`、
+`/dev/video1`、`/dev/video2`，只读挂载运行包（提供 `scripts/shared-transcode.py`）
+和已校验的 `/opt/meson8b-gst-sdk`。该 SDK 由 `scripts/build-gstreamer.sh`
+的 `GST_BUILD_STREAM=1` 在隔离 sysroot 中构建，附带 `SHA256SUMS` 和
+`BUILD_INFO.json`；安装到设备前先在主机 `sha256sum -c`，不得用未校验的
+试装包替代。设置 `OPENLIST_MESON8B_SHARED=true` 后，OpenList 仅在文件名、
+容器元数据、码率和 GOP 都满足共享准入时启用 producer，否则回退普通
+FFmpeg。容器以 root 运行以访问 `video` 组设备；不要用 `--user 1001` 挂载
+这些节点。
 
 使用 `--size 1280x720` 时，解码器通过 GE2D 直接写入缩小后的 CAPTURE
 缓冲，编码器导入同一组 DMA-BUF。解码参考帧保持源尺寸。输出尺寸需为偶数，
@@ -334,5 +349,6 @@ python3 "$package/scripts/runtime-device.py" restore-autoload
 输出目录须为新目录。两个媒体进程退出成功并核对视频包数后发布 HLS 目录。
 失败媒体保留在独立的 `-failed` 目录，取消会清理本次临时输出。
 完整像素、PTS 和音轨质量继续通过
-[独立内容验收入口](performance.md)验证。默认 systemd 服务加载 NEON，
-原版 FFmpeg 的普通硬解和硬编码命令使用原有入口。
+[独立内容验收入口](performance.md)验证。v0.6.44 及更早包的 systemd
+服务默认加载 NEON，原版 FFmpeg 的普通硬解和硬编码命令使用原有入口；
+启用 `shared` 模式后由共享 producer 接管硬件解码。
