@@ -62,6 +62,30 @@ PTS 检查继续执行；1.3× 的同输入、同质量验收范围见
 退化到 54.666 s，未形成可达 1.3× 的收益，也未采用持久调度变更。见
 [阶段计数与调度 A/B](validation-records.md#12-27-编码器阶段计数与调度-ab)。
 
+## 编码器命令与供帧追踪
+
+`meson8b_venc` 的两个 tracepoint 默认关闭。命令事件的 phase 0/1/2
+分别表示发命令、有效完成 IRQ 和等待返回；任务事件的 phase 0/1/2/3
+分别表示入队、M2M 派发、worker 开始和交还。交还时的 SRC/CAPTURE
+ready 数仍包含当前缓冲，分析下一任务时须各减一。FULL 微码可对 P 命令
+报告 IDR_DONE，等待函数暂报 `-EIO` 后由编码调用者接受，不能将这个别名
+当作坏帧；其他失败或不完整追踪应拒绝用于正常时延结论。
+
+在独立 tracing instance 使用统一 `mono` 时钟，仅追踪一次有界 H.264
+任务。停止追踪后保存 `trace` 与各 CPU 的 `stats`，关闭事件并移除自己
+创建的 instance，避免影响其他追踪。离线分析不加载模块或启动转码：
+
+```sh
+python3 scripts/analyze-encoder-trace.py build/reports/encoder.trace \
+  --stats build/reports/encoder.stats --expected-commands 60 \
+  --report build/reports/encoder-timing.json
+```
+
+分析分开记录命令至 IRQ、IRQ 至等待返回、缓冲供给、就绪后派发及 worker
+唤醒，另按 IDR/P 命令分类。输入必须包含完整任务和零丢失的 per-CPU
+统计；脚本拒绝截断、超时和不匹配的事件。picture-command 数包含重编码
+尝试，不能替代输出帧数、完整像素、音频和吞吐验收。
+
 ## 可复用测量入口
 
 在具备取证/恢复条件的测试设备上，对解码、缩放、编码及完整命令分别运行
