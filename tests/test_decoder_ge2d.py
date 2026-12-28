@@ -35,7 +35,7 @@ struct core {void *dev,*ge2d_dev;const struct meson8b_ge2d_api *ge2d_api;u64 ge2
 struct format {u32 pixfmt;};
 struct amvdec_geometry {u32 width,height,reference_width,reference_height,crop_left,crop_top;};
 struct amvdec_shadow {dma_addr_t paddr;u32 luma,size,width,height,stride;void *vaddr,*cached;};
-struct amvdec_session {struct meson_capture_geometry capture;struct core *core;struct format *fmt_out;struct {struct amvdec_shadow capture_stage;} pool;};
+struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;struct meson_capture_geometry capture;struct core *core;struct format *fmt_out;struct {struct amvdec_shadow capture_stage;} pool;};
 struct dma_resv {long result;unsigned waits;bool write;};
 struct dma_buf {struct dma_resv *resv;};
 struct imported_plane {unsigned index,prepares,finishes;bool dirty_cpu,device_written,stale_cpu;};
@@ -121,7 +121,7 @@ static int convert(void *d,const struct meson8b_ge2d_image *in,const struct meso
         code += r'''
 int main(void){
  struct meson8b_ge2d_api api={convert};struct core c={.ge2d_dev=&api,.ge2d_api=&api};
- struct format f={2};struct amvdec_session s={.core=&c,.fmt_out=&f};
+ struct format f={2};struct amvdec_session s={.ge2d_capture=true,.core=&c,.fmt_out=&f};
  struct amvdec_geometry g={34,16,64,32,2,4};struct amvdec_shadow sh={.paddr=0x100000,.luma=2048,.size=3072,.vaddr=&api};
  struct dma_resv resv[2]={{.result=1},{.result=1}};
  struct dma_buf dbuf[2]={{&resv[0]},{&resv[1]}};
@@ -142,11 +142,11 @@ int main(void){
  begin_error=-EIO;assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EIO&&cpu_calls==1);
  b.planes[1].dbuf=&dbuf[1];begin_failure=&dbuf[1];int ends=end_calls;
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EIO&&cpu_calls==1&&end_calls==ends+1);
- c.ge2d_dev=NULL;b.planes[0].dbuf=b.planes[1].dbuf=NULL;
+ c.ge2d_dev=NULL;s.ge2d_capture=false;b.planes[0].dbuf=b.planes[1].dbuf=NULL;
  assert(!amvdec_meson8b_copy_capture(&s,&g,&sh,&b)&&cpu_calls==2);
  assert(c.converted_frames==3&&c.ge2d_frames==1);
  /* Cached MMAP pictures reuse one coherent destination, including padding. */
- c.ge2d_dev=&api;f.pixfmt=2;b.memory=1;b.planes[0].dbuf=b.planes[1].dbuf=NULL;
+ c.ge2d_dev=&api;s.ge2d_capture=true;f.pixfmt=2;b.memory=1;b.planes[0].dbuf=b.planes[1].dbuf=NULL;
  begin_error=0;conversion_error=0;staged=true;
  for(unsigned frame=0;frame<3;frame++){
   u64 direct_before=c.ge2d_direct_frames,copy_before=c.capture_copy_ns;
@@ -189,9 +189,9 @@ int main(void){
  assert(y[0]==0x37&&y[17]==0x37&&y[18]==0&&uv[0]==0x38);
  conversion_error=-ETIMEDOUT;
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-ETIMEDOUT&&cpu_calls==old_calls);
- c.ge2d_dev=NULL;
+ c.ge2d_dev=NULL;s.ge2d_capture=false;
  assert(amvdec_meson8b_copy_capture(&s,&g,&sh,&b)==-EOPNOTSUPP&&cpu_calls==old_calls);
- c.ge2d_dev=&api;conversion_error=0;b.memory=V4L2_MEMORY_DMABUF;staged=false;
+ c.ge2d_dev=&api;s.ge2d_capture=true;conversion_error=0;b.memory=V4L2_MEMORY_DMABUF;staged=false;
  b.planes[0].dbuf=&dbuf[0];b.planes[1].dbuf=&dbuf[1];
  /* One exporter object or an overlapping padding span cannot back both planes. */
  int alias_gpu=gpu_calls,alias_begin=begin_calls;

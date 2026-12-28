@@ -76,7 +76,7 @@ struct vb2_mem_ops { int id; };
 static const struct vb2_mem_ops amvdec_vmalloc_memops = {1}, vb2_dma_contig_memops = {2},
     vb2_vmalloc_memops = {3};
 static const int vdec_vb2_ops;
-static bool capture_contiguous;
+
 struct dma_resv { unsigned waits; };
 struct dma_buf { struct dma_resv *resv; };
 struct vb2_queue {
@@ -110,7 +110,7 @@ struct amvdec_codec_ops {
 struct amvdec_format { u32 pixfmt, flags; struct amvdec_codec_ops *codec_ops; };
 struct platform { u32 revision; };
 struct amvdec_core { void *dev, *cur_sess, *ge2d_dev; int vdec_irq; struct platform *platform; };
-struct amvdec_session {
+struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;
     struct amvdec_core *core;
     const struct amvdec_format *fmt_out;
     void *m2m_ctx, *priv, *recycle_thread, *vififo_vaddr, *input_staging_vaddr;
@@ -344,10 +344,10 @@ int main(void)
 
     assert(!m2m_queue_init(&session, &output, &capture));
     assert(output.mem_ops == &vb2_dma_contig_memops && capture.mem_ops == &vb2_vmalloc_memops);
-    core.ge2d_dev = &core;
+    core.ge2d_dev = &core;session.ge2d_capture=true;
     assert(!m2m_queue_init(&session, &output, &capture));
     assert(output.mem_ops == &vb2_dma_contig_memops && capture.mem_ops == &amvdec_vmalloc_memops);
-    capture_contiguous = true;
+    session.capture_contiguous = true;
     assert(!m2m_queue_init(&session, &output, &capture));
     assert(output.mem_ops == &amvdec_vmalloc_memops && capture.mem_ops == &vb2_dma_contig_memops);
     assert(output.io_modes == (VB2_MMAP | VB2_DMABUF));

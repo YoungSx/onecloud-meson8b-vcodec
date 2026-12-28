@@ -327,9 +327,12 @@ AAC 延迟/填充单独记录；波形相似不能抵消错误时间戳。此为
 不计入设备吞吐，也不替代完整硬件和播放验证。
 
 运行包的 `runtime-device.py load --shared-capture` 可显式加载上述共享配置；
-v0.6.46 包默认 `config/autoload-mode=ge2d`，启用 GE2D 转换但保留普通
-内存 CAPTURE 与标准编码输入队列，保持官方 FFmpeg 硬解兼容。
-`load --shared-capture` 才使用上述共享配置；`load --neon` 或回退旧包
+v0.6.46 包默认 `config/autoload-mode=auto`，加载 GE2D 供应模块。普通
+FFmpeg 会话保留 NEON、普通内存 CAPTURE 与标准编码输入队列。共享
+producer 在缓冲分配前设置 `meson8b_shared_capture=1`，只为本会话切换
+五缓冲 CAPTURE；`meson8b_direct_input=1` 只为严格直通编码会话限制
+二缓冲输入。helper 在 READY 前核对 `direct_input_buffers=2` 能力。
+`load --shared-capture` 仍可显式使用旧全局共享配置；`load --neon` 或回退旧包
 恢复 NEON。共享模式下原版 FFmpeg 的普通 V4L2
 解码路径不再匹配固定五缓冲池，生产 OpenList 应使用共享 GStreamer producer。
 直接 V4L2 客户端可继续通过 selection 和格式协商调用硬件 CAPTURE 缩放。用法见

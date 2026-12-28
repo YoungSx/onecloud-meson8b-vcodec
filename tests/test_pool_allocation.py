@@ -31,7 +31,7 @@ struct amvdec_shadow {void *vaddr;u32 luma,size;};
 struct amvdec_frame_pool {int delivery_lock,lock,end;struct meson8b_pool state;
  struct amvdec_shadow slot[MESON8B_POOL_MAX],capture_stage;};
 struct core {void *ge2d_dev;u32 pool_slots;uint64_t pool_bytes;};
-struct amvdec_session {struct core *core;struct amvdec_frame_pool pool;};
+struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;struct core *core;struct amvdec_frame_pool pool;};
 static unsigned allocations,frees,attempts,fail_at;static u32 luma=4096;
 static unsigned active_locks,forget_calls;
 static void mutex_lock(int *m){assert(!*m);*m=1;active_locks++;}
@@ -39,7 +39,7 @@ static void mutex_unlock(int *m){assert(*m);*m=0;active_locks--;}
 static void amvdec_pool_forget_pictures(struct amvdec_frame_pool *p){assert(p->lock&&p->delivery_lock);forget_calls++;}
 static u32 amvdec_pool_luma(struct amvdec_session *s){(void)s;return luma;}
 static int amvdec_shadow_alloc(struct amvdec_session *s,struct amvdec_shadow *sh,u32 n,bool cached){
- assert(s->pool.lock&&s->pool.delivery_lock&&!sh->vaddr&&cached==!s->core->ge2d_dev);
+ assert(s->pool.lock&&s->pool.delivery_lock&&!sh->vaddr&&cached==!s->ge2d_capture);
  if(++attempts==fail_at)return -ENOMEM;
  sh->vaddr=malloc(n+n/2);assert(sh->vaddr);sh->luma=n;sh->size=n+n/2;allocations++;return 0;
 }
@@ -59,7 +59,7 @@ static void empty(struct amvdec_session *s){
 int main(void){
  struct core core={0};struct amvdec_session s={.core=&core};
  for(unsigned ge2d=0;ge2d<2;ge2d++)for(unsigned fault=1;fault<=6;fault++){
-  core.ge2d_dev=ge2d?&core:NULL;fail_at=fault;attempts=0;
+  core.ge2d_dev=ge2d?&core:NULL;s.ge2d_capture=ge2d;fail_at=fault;attempts=0;
   assert(amvdec_pool_prepare(&s,6)==-ENOMEM);empty(&s);
   fail_at=0;assert(amvdec_pool_prepare(&s,6)==1);
   assert(core.pool_bytes==6u*(luma+luma/2)&&core.pool_slots==6&&!active_locks);
@@ -68,7 +68,7 @@ int main(void){
   release(&s);empty(&s);release(&s);empty(&s);
  }
  for(unsigned ge2d=0;ge2d<2;ge2d++)for(unsigned fault=1;fault<=3;fault++){
-  core.ge2d_dev=ge2d?&core:NULL;
+  core.ge2d_dev=ge2d?&core:NULL;s.ge2d_capture=ge2d;
   fail_at=0;assert(amvdec_pool_prepare(&s,3)==1);
   /* Retain references and a pending picture while growing the same geometry. */
   assert(meson8b_pool_take(&s.pool.state)==0);assert(!meson8b_pool_push(&s.pool.state,0));

@@ -14,10 +14,14 @@ class EncoderInputPoolTests(unittest.TestCase):
                         source.index('static const struct v4l2_ioctl_ops venc_ioctl_ops')]
         code = r'''
 #include <assert.h>
+#include <stdbool.h>
 #include <errno.h>
 #include <linux/videodev2.h>
 struct file {int unused;};
 static unsigned venc_input_buffers,calls;
+struct venc_ctx {bool require_direct_input;};
+static struct venc_ctx ctx;
+static struct venc_ctx *venc_fh_to_ctx(struct file *file){assert(file);return &ctx;}
 static int v4l2_m2m_ioctl_create_bufs(struct file *f,void *fh,struct v4l2_create_buffers *b)
 {assert(f&&fh&&b);calls++;return 17;}
 ''' + helper + r'''
@@ -33,6 +37,8 @@ int main(void){
  assert(venc_create_bufs(&file,&handle,&b)==17&&calls==2);
  venc_input_buffers=0;b.format.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
  assert(venc_create_bufs(&file,&handle,&b)==17&&calls==3);
+ ctx.require_direct_input=true;
+ assert(venc_create_bufs(&file,&handle,&b)==-EOPNOTSUPP&&calls==3);
  return 0;
 }
 '''

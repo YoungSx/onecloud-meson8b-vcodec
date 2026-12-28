@@ -66,6 +66,10 @@ static unsigned int venc_input_buffers;
 module_param_named(input_buffers, venc_input_buffers, uint, 0444);
 MODULE_PARM_DESC(input_buffers, "Fixed raw input queue size (0 permits growth)");
 
+static unsigned int direct_input_buffers = 2;
+module_param(direct_input_buffers, uint, 0444);
+MODULE_PARM_DESC(direct_input_buffers, "Fixed strict direct-input pool capacity (2)");
+
 static char *autoload_cookie = "";
 module_param(autoload_cookie, charp, 0400);
 MODULE_PARM_DESC(autoload_cookie, "Systemd invocation that loaded this module");
@@ -2047,13 +2051,14 @@ static int venc_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
 {
 	struct venc_ctx *ctx = vb2_get_drv_priv(vq);
 	struct v4l2_pix_format_mplane pix = {};
+	unsigned int capacity = ctx->require_direct_input ? direct_input_buffers : venc_input_buffers;
 
 	unsigned int i;
 
-	if (venc_input_buffers && V4L2_TYPE_IS_OUTPUT(vq->type)) {
-		if (vq->num_buffers >= venc_input_buffers)
+	if (capacity && V4L2_TYPE_IS_OUTPUT(vq->type)) {
+		if (vq->num_buffers >= capacity)
 			return -EOPNOTSUPP;
-		*nbuffers = min(*nbuffers, venc_input_buffers - vq->num_buffers);
+		*nbuffers = min(*nbuffers, capacity - vq->num_buffers);
 	}
 	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
 		pix.width = ctx->width;
@@ -2693,7 +2698,10 @@ static int venc_encoder_cmd(struct file *file, void *fh,
 static int venc_create_bufs(struct file *file, void *fh,
 			    struct v4l2_create_buffers *buffers)
 {
-	if (venc_input_buffers && V4L2_TYPE_IS_OUTPUT(buffers->format.type))
+	struct venc_ctx *ctx = venc_fh_to_ctx(file);
+
+	if ((venc_input_buffers || ctx->require_direct_input) &&
+	    V4L2_TYPE_IS_OUTPUT(buffers->format.type))
 		return -EOPNOTSUPP;
 	return v4l2_m2m_ioctl_create_bufs(file, fh, buffers);
 }
@@ -3061,6 +3069,8 @@ static int venc_probe(struct platform_device *pdev)
 	int irq;
 	int ret;
 
+	if (direct_input_buffers != 2)
+		return -EINVAL;
 	if (venc_input_buffers && (venc_input_buffers < 2 ||
 				 venc_input_buffers > VIDEO_MAX_FRAME))
 		return -EINVAL;

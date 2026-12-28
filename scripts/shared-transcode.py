@@ -328,12 +328,17 @@ def gst_command(args, video, audio, rate, output_size=None):
         '!', 'v4l2' + codec + 'dec',
         'capture-io-mode=dmabuf', 'output-io-mode=mmap']
     raw_caps = 'video/x-raw,format=NV12'
+    decoder_controls = []
+    if getattr(args, 'session_capture', False):
+        decoder_controls.append('meson8b_shared_capture=1')
     if output_size:
         width, height = output_size
         # Set the CAPTURE preference before GStreamer reads the source-change format.
-        command += [f'extra-controls=controls,meson8b_capture_size={width << 16 | height}']
+        decoder_controls.append(f'meson8b_capture_size={width << 16 | height}')
         # The decoder also forwards raw size constraints to its compressed sink.
         raw_caps += f',colorimetry={color}'
+    if decoder_controls:
+        command += ['extra-controls=controls,' + ','.join(decoder_controls)]
     # Separate decoder delivery from encoder input waits. This queue retains
     # existing DMA-BUF references; the fixed CAPTURE pool bounds allocation.
     # Keep one queued picture and preserve EOS rather than dropping frames.
@@ -528,13 +533,22 @@ def main():
         args.output = args.output.absolute()
         if args.output.exists():
             raise ValueError('requires a new HLS output directory')
-    for module, parameter in [('meson_vdec', 'capture_ge2d'),
-                              ('meson_vdec', 'capture_contiguous')]:
+    try:
+        args.session_capture = Path('/sys/module/meson_vdec/parameters/capture_shared').read_text().strip() == 'Y'
+    except FileNotFoundError:
+        args.session_capture = False
+    if args.session_capture:
+        if not args.stream_ts:
+            raise ValueError('per-session shared capture requires the streaming entry')
+        if Path('/sys/module/meson_venc/parameters/direct_input_buffers').read_text().strip() != '2':
+            raise ValueError('per-session shared capture requires the fixed direct-input pool')
+    for module, parameter in ([] if args.session_capture else [
+            ('meson_vdec', 'capture_ge2d'), ('meson_vdec', 'capture_contiguous')]):
         if Path('/sys/module', module, 'parameters', parameter).read_text().strip() != 'Y':
             raise ValueError('load the shared capture configuration before transcoding')
-    if Path('/sys/module/meson_vdec/parameters/capture_buffers').read_text().strip() != '5':
+    if not args.session_capture and Path('/sys/module/meson_vdec/parameters/capture_buffers').read_text().strip() != '5':
         raise ValueError('shared transcoding requires the fixed five-buffer CAPTURE pool')
-    if Path('/sys/module/meson_venc/parameters/input_buffers').read_text().strip() != '2':
+    if not args.session_capture and Path('/sys/module/meson_venc/parameters/input_buffers').read_text().strip() != '2':
         raise ValueError('shared transcoding requires the fixed two-buffer encoder input queue')
     input_identity = CMA['input_sha256'](args.input) if args.stream_ts else None
     input_data = probe(args.ffprobe, args.input)

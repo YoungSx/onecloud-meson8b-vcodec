@@ -377,6 +377,9 @@ struct amvdec_session {
 	struct v4l2_ctrl *ctrl_min_buf_capture;
 	struct v4l2_ctrl *ctrl_rotate;
 	struct v4l2_ctrl *ctrl_capture_size;
+	bool ge2d_capture;
+	bool capture_contiguous;
+	u32 capture_buffers;
 	struct mutex lock; /* cap & out queues lock */
 
 	const struct amvdec_format *fmt_out;

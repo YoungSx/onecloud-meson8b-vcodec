@@ -26,7 +26,7 @@ MODULE_FILES = ['meson8b-runtime.ko', 'meson-vdec.ko', 'meson-venc.ko']
 SHARED_MODULE = 'meson8b_ge2d'
 SHARED_MODULE_FILE = 'meson8b-ge2d.ko'
 AUTOLOAD_MODE_FILE = Path('config/autoload-mode')
-AUTOLOAD_MODES = ('neon', 'ge2d', 'shared')
+AUTOLOAD_MODES = ('neon', 'ge2d', 'shared', 'auto')
 UNLOAD_ORDER = ('meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime')
 AUTOLOAD_UNIT = 'meson8b-vcodec.service'
 PROVIDERS = ['clkc', 'canvas', 'pmu', 'reset']
@@ -264,18 +264,21 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
     names = {p.read_text().strip() for p in (sysfs / 'class/video4linux').glob('*/name')}
     modules = loaded()
     pool_bytes = (sysfs / 'kernel/debug/meson-vdec/pool_bytes').read_text().strip()
-    if mode in ('ge2d', 'shared'):
+    if mode != 'neon':
         expected_modules = set(MODULES) | {SHARED_MODULE}
         expected_names = {'meson-video-decoder', 'meson-video-encoder', 'meson8b-ge2d'}
         if (not expected_modules <= modules or not expected_names <= names or
                 pool_bytes != '0'):
             raise ValueError('installed codec shared state was not restored')
         expected_parameters = {
-            ('meson_vdec', 'capture_ge2d'): 'Y',
+            ('meson_vdec', 'capture_ge2d'): 'N' if mode == 'auto' else 'Y',
             ('meson_vdec', 'capture_contiguous'): 'Y' if mode == 'shared' else 'N',
             ('meson_vdec', 'capture_buffers'): '5' if mode == 'shared' else '0',
             ('meson_venc', 'input_buffers'): '2' if mode == 'shared' else '0',
         }
+        if mode == 'auto':
+            expected_parameters[('meson_vdec', 'capture_shared')] = 'Y'
+            expected_parameters[('meson_venc', 'direct_input_buffers')] = '2'
         for (module, parameter), value in expected_parameters.items():
             path = sysfs / 'module' / module / 'parameters' / parameter
             try:
@@ -356,6 +359,8 @@ def load_modules(package, overlay_file, temporary_overlay=False, mode='neon',
                 arguments = ['capture_ge2d=1', 'capture_contiguous=0', 'capture_buffers=0']
             if mode == 'ge2d' and module == 'meson_venc':
                 arguments = ['input_buffers=0']
+            if mode == 'auto' and module == 'meson_vdec':
+                arguments = ['capture_shared=1']
             if cookie is not None:
                 arguments = [*arguments, 'autoload_cookie=' + cookie]
             subprocess.run(['insmod', str(package / 'modules' / name), *arguments], check=True)
@@ -522,6 +527,8 @@ def main():
                                     help='force the NEON CAPTURE path for testing')
             mode_group.add_argument('--ge2d', dest='mode', action='store_const', const='ge2d',
                                     help='use GE2D conversion with ordinary FFmpeg CAPTURE queues')
+            mode_group.add_argument('--auto', dest='mode', action='store_const', const='auto',
+                                    help='allow per-session shared capture while ordinary sessions keep NEON')
             p.add_argument('--temporary-overlay', action='store_true',
                            help='load the checked overlay without replacing the installed file; '
                                 'requires a runtime module with overlay_file support')

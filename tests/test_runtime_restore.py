@@ -25,7 +25,7 @@ class RuntimeRestoreTests(unittest.TestCase):
             (package / 'systemd').mkdir(parents=True)
             unit.write_text('checked unit' if not wrong_unit else 'unexpected unit')
             (package / 'systemd' / unit.name).write_text('checked unit')
-            if mode in ('shared', 'ge2d'):
+            if mode != 'neon':
                 (package / 'config').mkdir()
                 (package / 'config/autoload-mode').write_text(mode + '\n')
             modules = {'meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'}
@@ -58,18 +58,20 @@ class RuntimeRestoreTests(unittest.TestCase):
                     modules.update(RUNTIME.MODULES)
                     if missing_module:
                         modules.remove('meson_vdec')
-                    if mode in ('shared', 'ge2d'):
+                    if mode != 'neon':
                         if not shared_missing_ge2d:
                             modules.add(RUNTIME.SHARED_MODULE)
                         values = {
                             'module/meson_vdec/parameters/capture_ge2d':
-                                'N' if shared_wrong_parameter == 'capture_ge2d' else 'Y',
+                                ('Y' if mode == 'auto' else 'N') if shared_wrong_parameter == 'capture_ge2d' else ('N' if mode == 'auto' else 'Y'),
                             'module/meson_vdec/parameters/capture_contiguous':
                                 ('N' if mode == 'shared' else 'Y') if shared_wrong_parameter == 'capture_contiguous' else ('Y' if mode == 'shared' else 'N'),
                             'module/meson_vdec/parameters/capture_buffers':
                                 '4' if shared_wrong_parameter == 'capture_buffers' else ('5' if mode == 'shared' else '0'),
                             'module/meson_venc/parameters/input_buffers':
                                 '1' if shared_wrong_parameter == 'input_buffers' else ('2' if mode == 'shared' else '0'),
+                            'module/meson_vdec/parameters/capture_shared': 'Y',
+                            'module/meson_venc/parameters/direct_input_buffers': '2',
                             'kernel/debug/meson-vdec/pool_bytes': pool,
                             'class/video4linux/video0/name': 'meson-video-decoder',
                             'class/video4linux/video1/name': 'meson-video-encoder',
@@ -104,7 +106,7 @@ class RuntimeRestoreTests(unittest.TestCase):
                     patch.object(RUNTIME.subprocess, 'run', side_effect=run):
                 bad = (failure or overrides or wrong_unit or changed_package or missing_module or
                        pool != '0' or missing_node or wrong_fragment or stale or package_error)
-                if mode in ('shared', 'ge2d'):
+                if mode != 'neon':
                     bad = bad or shared_missing_ge2d or shared_wrong_parameter is not None
                 else:
                     bad = bad or (ge2d or enabled != 'N' or
@@ -147,7 +149,7 @@ class RuntimeRestoreTests(unittest.TestCase):
                 self.scenario(**changes)
 
     def test_ge2d_modes_restore_nodes_modules_and_parameters(self):
-        for mode in ('shared', 'ge2d'):
+        for mode in ('shared', 'ge2d', 'auto'):
             self.scenario(mode=mode)
             for change in ({'shared_missing_ge2d': True},
                            {'shared_wrong_parameter': 'capture_ge2d'},

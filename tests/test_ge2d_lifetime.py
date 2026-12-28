@@ -79,7 +79,7 @@ int main(void){struct device consumer={0};
 struct device {void *of_node;};
 struct meson8b_ge2d_api {struct device *(*get)(struct device *);void (*put)(struct device *);};
 struct amvdec_core {struct device *dev,*ge2d_dev;const struct meson8b_ge2d_api *ge2d_api;};
-static bool capture_ge2d,capture_contiguous,property,present;
+static bool capture_ge2d,capture_contiguous,capture_shared,property,present;
 static unsigned capture_buffers;
 #define VIDEO_MAX_FRAME 32
 static int symbols,devices,get_error,action_error;

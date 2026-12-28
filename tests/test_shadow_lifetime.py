@@ -63,7 +63,7 @@ struct format {u32 pixfmt;struct amvdec_codec_ops *codec_ops;};
 struct amvdec_core {struct device *dev;struct platform *platform;void *ge2d_dev,*cur_sess;u32 pool_slots;u64 pool_bytes;int vdec_irq;};
 struct amvdec_shadow {void *vaddr,*cached;struct page *pages;dma_addr_t paddr;u32 size,luma,width,height;};
 struct amvdec_frame_pool {struct amvdec_shadow slot[MESON8B_POOL_MAX],capture_stage;struct meson8b_pool state;int lock,delivery_lock,work,end;};
-struct amvdec_session {struct amvdec_core *core;struct format *fmt_out;struct amvdec_frame_pool pool;
+struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;struct amvdec_core *core;struct format *fmt_out;struct amvdec_frame_pool pool;
  void *priv,*recycle_thread,*m2m_ctx,*vififo_vaddr;dma_addr_t vififo_paddr;u32 vififo_size,dpb_size;
  bool streamon_out,streamon_cap;int status,capture;};
 struct vb2_queue {unsigned type;struct amvdec_session *session;};
@@ -167,7 +167,7 @@ static void empty(struct amvdec_session *session){
 }
 int main(void){
  struct device device={0};struct platform platform={1};struct amvdec_codec_ops ops={.quiesce=quiesce};struct format format={2,&ops};
- struct amvdec_core core={.dev=&device,.platform=&platform,.ge2d_dev=&core};struct amvdec_session session={.core=&core,.fmt_out=&format};
+ struct amvdec_core core={.dev=&device,.platform=&platform,.ge2d_dev=&core};struct amvdec_session session={.ge2d_capture=true,.core=&core,.fmt_out=&format};
  assert(amvdec_pool_prepare(&session,3)==1);publish(&session);hardware_active=true;
  assert(session.pool.slot[0].vaddr&&session.pool.slot[1].pages&&session.pool.slot[2].vaddr);
  assert(meson8b_pool_take(&session.pool.state)==0&&!meson8b_pool_push(&session.pool.state,0));

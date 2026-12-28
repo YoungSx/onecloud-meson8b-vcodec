@@ -72,7 +72,7 @@ struct amvdec_format {u32 pixfmt,max_width,max_height,pixfmts_cap[3];};
 struct platform {const struct amvdec_format *formats;u32 num_formats;};
 struct core {struct platform *platform;void *ge2d_dev;};
 struct vb2_queue {bool busy;};struct m2m {struct vb2_queue src,dst;};
-struct amvdec_session {int fh,lock,ctrl_capture_size;struct meson_capture_geometry capture;u32 dpb_size;struct core *core;const struct amvdec_format *fmt_out;u32 width,height,rotation,src_buffer_size,vififo_size,pixfmt_cap,colorspace,ycbcr_enc,quantization,xfer_func;struct v4l2_fract pixelaspect;void *priv;struct m2m *m2m_ctx;};
+struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;int fh,lock,ctrl_capture_size;struct meson_capture_geometry capture;u32 dpb_size;struct core *core;const struct amvdec_format *fmt_out;u32 width,height,rotation,src_buffer_size,vififo_size,pixfmt_cap,colorspace,ycbcr_enc,quantization,xfer_func;struct v4l2_fract pixelaspect;void *priv;struct m2m *m2m_ctx;};
 static inline struct vb2_queue *v4l2_m2m_get_src_vq(struct m2m *m){return &m->src;}
 static inline struct vb2_queue *v4l2_m2m_get_dst_vq(struct m2m *m){return &m->dst;}
 static int v4l2_ctrl_g_ctrl(int ctrl){return ctrl;}
@@ -221,7 +221,7 @@ int main(int argc,char **argv){
  }
  m.src.busy=m.dst.busy=false;s=saved;
  /* Scaled CAPTURE never changes decoder/reference dimensions. */
- c.ge2d_dev=&c;s.fmt_out=&formats[2];s.width=1920;s.height=1080;s.dpb_size=5;
+ c.ge2d_dev=&c;s.ge2d_capture=true;s.fmt_out=&formats[2];s.width=1920;s.height=1080;s.dpb_size=5;
  format=(struct v4l2_format){.type=2};format.fmt.pix_mp.pixelformat=3;
  format.fmt.pix_mp.width=1280;format.fmt.pix_mp.height=720;
  assert(!vdec_s_fmt(&f,NULL,&format)&&s.width==1920&&s.height==1080);
@@ -240,13 +240,13 @@ int main(int argc,char **argv){
  s.width=1920;s.height=1080;
  s.dpb_size=0;format.fmt.pix_mp.width=640;format.fmt.pix_mp.height=360;
  assert(!vdec_s_fmt(&f,NULL,&format)&&format.fmt.pix_mp.width==1920&&format.fmt.pix_mp.height==1080);
- s.dpb_size=5;c.ge2d_dev=NULL;format.fmt.pix_mp.width=640;format.fmt.pix_mp.height=360;
+ s.dpb_size=5;c.ge2d_dev=NULL;s.ge2d_capture=false;format.fmt.pix_mp.width=640;format.fmt.pix_mp.height=360;
  assert(!vdec_s_fmt(&f,NULL,&format)&&format.fmt.pix_mp.width==1920);
- c.ge2d_dev=&c;s=saved;
+ c.ge2d_dev=&c;s.ge2d_capture=true;s=saved;
  format=(struct v4l2_format){.type=99};
  assert(vdec_try_fmt(&f,NULL,&format)==-EINVAL&&vdec_g_fmt(&f,NULL,&format)==-EINVAL);
  assert(vdec_s_fmt(&f,NULL,&format)==-EINVAL&&!memcmp(&s,&saved,sizeof(s)));
- c.ge2d_dev=NULL;s=saved;s.width=128;s.height=96;
+ c.ge2d_dev=NULL;s.ge2d_capture=false;s=saved;s.width=128;s.height=96;
  /* Switching OUTPUT formats re-negotiates incompatible CAPTURE pixel formats. */
  struct amvdec_format mixed[]={
   {V4L2_PIX_FMT_MPEG2,1920,1080,{V4L2_PIX_FMT_NV12M,V4L2_PIX_FMT_YUV420M,0}},

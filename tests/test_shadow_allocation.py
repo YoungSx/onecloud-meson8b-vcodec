@@ -49,7 +49,7 @@ struct amvdec_core {struct device *dev;struct platform *platform;void *ge2d_dev;
 
 struct amvdec_shadow {void *vaddr,*cached;struct page *pages;dma_addr_t paddr;u32 size,luma,width,height;};
 struct amvdec_frame_pool {struct amvdec_shadow slot[2],capture_stage;int state;};
-struct amvdec_session {struct amvdec_core *core;struct format *fmt_out;struct amvdec_frame_pool pool;};
+struct amvdec_session {struct amvdec_core *core;bool ge2d_capture;struct format *fmt_out;struct amvdec_frame_pool pool;};
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 static void amvdec_pool_forget_pictures(struct amvdec_frame_pool *p){(void)p;}
 static void meson8b_pool_reset(int *state,int n){*state=n;}
@@ -128,7 +128,7 @@ int main(void){
  assert(frees==before+2&&!c.pool_bytes&&!c.pool_slots&&!s.pool.state);
  assert(!s.pool.slot[0].vaddr&&!s.pool.capture_stage.vaddr);
  /* Ordinary HIGHMEM pages never acquire a CPU alias, and keep DMA ownership. */
- c.ge2d_dev=&c;fail_at=0;unsigned arrays_before=arrays,maps_before=maps,frees_before=frees,allocations_before=allocations;
+ c.ge2d_dev=&c;s.ge2d_capture=true;fail_at=0;unsigned arrays_before=arrays,maps_before=maps,frees_before=frees,allocations_before=allocations;
  assert(!amvdec_shadow_alloc(&s,&s.pool.slot[0],2097152,false));
  assert(s.pool.slot[0].pages==&ordinary_page&&!s.pool.slot[0].vaddr&&!s.pool.slot[0].cached&&mapped);
  assert(s.pool.slot[0].paddr==address&&s.pool.slot[0].size==sizeof(canvas)&&s.pool.slot[0].luma==2097152);
@@ -140,11 +140,11 @@ int main(void){
  /* CMA failure cannot introduce pages into CPU-read sources or staging. */
  fail_at=1;unsigned attempts_before=page_allocations;
  for(unsigned mode=0;mode<4;mode++){
-  struct amvdec_shadow sh={0};c.ge2d_dev=mode==0?NULL:&c;platform.revision=mode==1?2:1;format.pixfmt=mode==2?1:2;
+  struct amvdec_shadow sh={0};c.ge2d_dev=mode==0?NULL:&c;s.ge2d_capture=mode!=0;platform.revision=mode==1?2:1;format.pixfmt=mode==2?1:2;
   assert(amvdec_shadow_alloc(&s,&sh,2097152,mode==3)==-ENOMEM);
   assert(!sh.size&&!sh.vaddr&&!sh.cached&&!sh.pages);
  }
- assert(page_allocations==attempts_before);c.ge2d_dev=&c;platform.revision=1;format.pixfmt=2;
+ assert(page_allocations==attempts_before);c.ge2d_dev=&c;s.ge2d_capture=true;platform.revision=1;format.pixfmt=2;
  for(unsigned failure=0;failure<2;failure++){
   struct amvdec_shadow sh={0};page_fail=failure==0;map_fail=failure==1;
   unsigned pf=page_frees,du=dma_unmaps;

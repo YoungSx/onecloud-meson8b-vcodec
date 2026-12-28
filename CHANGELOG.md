@@ -9,14 +9,18 @@ changed.
 
 ## v0.6.46 — 2026-12-28
 
-- Default to GE2D image conversion while retaining ordinary non-contiguous
-  CAPTURE buffers and standard FFmpeg encoder queues. This keeps normal
-  FFmpeg hardware decoding available for containers outside shared admission.
-- Separate `neon`, `ge2d` and `shared` service modes. `load --ge2d` enables
-  compatible hardware conversion; `load --shared-capture` retains the fixed
-  five-buffer CAPTURE and two-buffer encoder input pools for admitted streams.
-- Verify each GE2D mode's parameters during service recovery and cover both
-  modes' ownership, failure cleanup and restoration in host regressions.
+- Default to `auto`: load the GE2D supplier and allow an admitted decoder
+  session to request its five-buffer shared CAPTURE pool. Ordinary FFmpeg
+  sessions retain their existing NEON conversion and CAPTURE allocator.
+- Switch both decoder queue allocators only before buffers exist, serialize
+  the switch with queue operations, and preserve bidirectional CAPTURE DMA.
+  Bound strict direct encoder input to two buffers per session, independently
+  of the ordinary encoder's queue configuration.
+- Let the streaming helper request shared capture explicitly and verify the
+  encoder's direct-input capacity before announcing admission. Keep older
+  fixed shared configurations supported.
+- Verify automatic-mode parameters during service recovery. Retain explicit
+  `neon`, `ge2d` and `shared` modes for bounded comparison and diagnostics.
 
 ## v0.6.45 — 2026-12-28 (unreleased candidate)
 

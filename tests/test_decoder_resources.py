@@ -42,7 +42,7 @@ struct amvdec_format {int pixfmts_cap[1];};
 struct platform {struct amvdec_format *formats;};
 struct device {int unused;};
 struct amvdec_core {struct device *dev;struct platform *platform;void *vdev_dec,*ge2d_dev;};
-struct amvdec_session {
+struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;
  struct amvdec_core *core;
  void *m2m_dev,*m2m_ctx;
  struct v4l2_ctrl_handler ctrl_handler;
@@ -58,7 +58,8 @@ struct amvdec_session {
 };
 struct file {void *private_data;};
 static struct amvdec_core core;
-static int vdec_m2m_ops,vdec_ctrl_ops,vdec_capture_size_ctrl;
+static int vdec_m2m_ops,vdec_ctrl_ops,vdec_capture_size_ctrl,vdec_shared_capture_ctrl;
+static unsigned capture_ge2d,capture_contiguous,capture_buffers,capture_shared;
 static void *video_drvdata(struct file *f) {(void)f;return &core;}
 #define dev_err(d,...) ((void)(d))
 static void *kzalloc(size_t n,int flags) {

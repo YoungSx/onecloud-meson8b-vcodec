@@ -84,13 +84,15 @@ class AutoloadOwnershipTests(unittest.TestCase):
             module = Path(args[1]).stem.replace('-', '_')
             self.assertNotIn(module, self.modules)
             expected = []
-            if self.mode in ('shared', 'ge2d'):
+            if self.mode != 'neon':
                 if module == 'meson8b_runtime':
                     expected.append('overlay_file=' + RUNTIME.SHARED_OVERLAY_FILE)
+                elif module == 'meson_vdec' and self.mode == 'auto':
+                    expected.append('capture_shared=1')
                 elif module == 'meson_vdec':
                     expected.extend(['capture_ge2d=1', 'capture_contiguous=' + ('1' if self.mode == 'shared' else '0'),
                                      'capture_buffers=' + ('5' if self.mode == 'shared' else '0')])
-                elif module == 'meson_venc':
+                elif module == 'meson_venc' and self.mode != 'auto':
                     expected.append('input_buffers=' + ('2' if self.mode == 'shared' else '0'))
             expected.append('autoload_cookie=' + self.invocation)
             self.assertEqual(args[2:], expected)
@@ -174,7 +176,7 @@ class AutoloadOwnershipTests(unittest.TestCase):
         self.assertFalse(self.cookie_file.exists())
 
     def test_ge2d_modes_load_and_unload_owned_ge2d(self):
-        for mode in ('shared', 'ge2d'):
+        for mode in ('shared', 'ge2d', 'auto'):
             with self.subTest(mode=mode):
                 self.prepare_shared()
                 self.mode = mode

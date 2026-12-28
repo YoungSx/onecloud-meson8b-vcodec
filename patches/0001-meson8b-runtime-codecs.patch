@@ -18681,7 +18681,7 @@
 +	struct page **pages;
 +	unsigned int i;
 +	struct device *dev = sess->core->dev;
-+	bool hardware_only = !cached && sess->core->ge2d_dev &&
++	bool hardware_only = !cached && sess->ge2d_capture &&
 +		sess->core->platform->revision == VDEC_REVISION_MESON8B &&
 +		sess->fmt_out->pixfmt != V4L2_PIX_FMT_MJPEG;
 +
@@ -19122,7 +19122,7 @@
 +	bool scaled = capture.width != geo->width || capture.height != geo->height;
 +	int ret;
 +
-+	if (sess->core->ge2d_dev) {
++	if (sess->ge2d_capture) {
 +		ret = amvdec_ge2d_capture(sess, geo, shadow, vb);
 +	} else {
 +		if (scaled)
@@ -19228,7 +19228,7 @@
 +
 +	for (i = fresh ? 0 : pool->state.count; i < count; i++) {
 +		ret = amvdec_shadow_alloc(sess, &pool->slot[i], luma,
-+					  !sess->core->ge2d_dev);
++					  !sess->ge2d_capture);
 +		if (ret) {
 +			dev_err(sess->core->dev,
 +				"frame pool of %u slots needs %u contiguous bytes each; got %u slots\n",
@@ -20358,7 +20358,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,2139 @@
+@@ -0,0 +1,2185 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -20392,10 +20392,15 @@
 +/* 16 MiB for parsed bitstream swap exchange */
 +#define SIZE_VIFIFO SZ_16M
 +#define V4L2_CID_MESON8B_CAPTURE_SIZE (V4L2_CID_USER_BASE + 0x2000)
++#define V4L2_CID_MESON8B_SHARED_CAPTURE (V4L2_CID_USER_BASE + 0x2002)
 +
 +static bool capture_ge2d;
 +module_param(capture_ge2d, bool, 0444);
 +MODULE_PARM_DESC(capture_ge2d, "Use explicitly linked GE2D for CAPTURE conversion");
++
++static bool capture_shared;
++module_param(capture_shared, bool, 0444);
++MODULE_PARM_DESC(capture_shared, "Allow per-session GE2D shared CAPTURE; ordinary sessions keep NEON");
 +
 +static bool capture_contiguous;
 +module_param(capture_contiguous, bool, 0444);
@@ -20426,7 +20431,7 @@
 +	if (capture_buffers && (!capture_contiguous || capture_buffers < 2 ||
 +				capture_buffers > VIDEO_MAX_FRAME))
 +		return -EINVAL;
-+	if (!capture_ge2d)
++	if (!capture_ge2d && !capture_shared)
 +		return 0;
 +	if (!of_find_property(core->dev->of_node, "amlogic,ge2d", NULL))
 +		return -ENODEV;
@@ -20666,11 +20671,11 @@
 +							 sess->width, sess->height);
 +	u32 output_size = amvdec_get_output_size_wh(capture.width, capture.height);
 +
-+	if (capture_buffers && q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
++	if (sess->capture_buffers && q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
 +	    q->memory == V4L2_MEMORY_MMAP) {
-+		if (q->num_buffers >= capture_buffers)
++		if (q->num_buffers >= sess->capture_buffers)
 +			return -ENOMEM;
-+		*num_buffers = min(*num_buffers, capture_buffers - q->num_buffers);
++		*num_buffers = min(*num_buffers, sess->capture_buffers - q->num_buffers);
 +	}
 +	if (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE &&
 +	    sess->core->platform->revision == VDEC_REVISION_MESON8B) {
@@ -21333,7 +21338,7 @@
 +{
 +	if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_JPEG)
 +		return true;
-+	return sess->core->ge2d_dev && (sess->dpb_size || sess->capture.preferred_size) &&
++	return sess->ge2d_capture && (sess->dpb_size || sess->capture.preferred_size) &&
 +		(sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 ||
 +		 sess->fmt_out->pixfmt == V4L2_PIX_FMT_HEVC);
 +}
@@ -21952,8 +21957,11 @@
 +static int vdec_create_bufs(struct file *file, void *fh,
 +			    struct v4l2_create_buffers *create)
 +{
++	struct amvdec_session *sess =
++		container_of(file->private_data, struct amvdec_session, fh);
++
 +	/* Fixed pools expose backpressure through the standard allocation query. */
-+	if (capture_buffers && create->format.type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
++	if (sess->capture_buffers && create->format.type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
 +	    create->memory == V4L2_MEMORY_MMAP)
 +		return -EOPNOTSUPP;
 +	return v4l2_m2m_ioctl_create_bufs(file, fh, create);
@@ -22024,6 +22032,30 @@
 +			return -EINVAL;
 +		return 0;
 +	}
++	case V4L2_CID_MESON8B_SHARED_CAPTURE: {
++		struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
++		struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
++
++		if (!capture_shared || !sess->core->ge2d_dev)
++			return -EOPNOTSUPP;
++		/* STREAMON reads controls under the queue lock; do not invert it. */
++		if (!mutex_trylock(&sess->lock))
++			return -EBUSY;
++		if (vb2_is_busy(src) || vb2_is_busy(dst)) {
++			mutex_unlock(&sess->lock);
++			return -EBUSY;
++		}
++		sess->ge2d_capture = !!ctrl->val;
++		sess->capture_contiguous = !!ctrl->val;
++		sess->capture_buffers = ctrl->val ? 5 : 0;
++		src->mem_ops = ctrl->val ? &amvdec_vmalloc_memops : &vb2_dma_contig_memops;
++		dst->mem_ops = ctrl->val ? &vb2_dma_contig_memops : &vb2_vmalloc_memops;
++		dst->io_modes = ctrl->val ? VB2_MMAP | VB2_DMABUF : VB2_MMAP;
++		dst->bidirectional = !!ctrl->val;
++		dst->dma_dir = ctrl->val ? DMA_BIDIRECTIONAL : DMA_FROM_DEVICE;
++		mutex_unlock(&sess->lock);
++		return 0;
++	}
 +	default:
 +		return -EINVAL;
 +	}
@@ -22042,6 +22074,15 @@
 +	.step = 1,
 +};
 +
++static const struct v4l2_ctrl_config vdec_shared_capture_ctrl = {
++	.ops = &vdec_ctrl_ops,
++	.id = V4L2_CID_MESON8B_SHARED_CAPTURE,
++	.name = "Meson8b shared capture",
++	.type = V4L2_CTRL_TYPE_BOOLEAN,
++	.max = 1,
++	.step = 1,
++};
++
 +static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 +			  struct vb2_queue *dst_vq)
 +{
@@ -22052,7 +22093,7 @@
 +	src_vq->io_modes = VB2_MMAP | VB2_DMABUF;
 +	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 +	src_vq->ops = &vdec_vb2_ops;
-+	src_vq->mem_ops = capture_contiguous && sess->core->ge2d_dev ?
++	src_vq->mem_ops = sess->capture_contiguous && sess->ge2d_capture ?
 +		&amvdec_vmalloc_memops : &vb2_dma_contig_memops;
 +	src_vq->drv_priv = sess;
 +	src_vq->buf_struct_size = sizeof(struct amvdec_vb2_buffer);
@@ -22067,14 +22108,14 @@
 +	dst_vq->io_modes = VB2_MMAP | VB2_DMABUF;
 +	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 +	/* CPU padding/fallback writes must survive imported-plane DMA synchronization. */
-+	dst_vq->bidirectional = !!sess->core->ge2d_dev;
++	dst_vq->bidirectional = sess->ge2d_capture;
 +	dst_vq->ops = &vdec_vb2_ops;
 +	dst_vq->mem_ops = &vb2_dma_contig_memops;
 +	if (sess->core->platform->revision == VDEC_REVISION_MESON8B) {
-+		if (!sess->core->ge2d_dev) {
++		if (!sess->ge2d_capture) {
 +			dst_vq->mem_ops = &vb2_vmalloc_memops;
 +			dst_vq->io_modes = VB2_MMAP;
-+		} else if (!capture_contiguous) {
++		} else if (!sess->capture_contiguous) {
 +			dst_vq->mem_ops = &amvdec_vmalloc_memops;
 +		}
 +	}
@@ -22091,7 +22132,7 @@
 +	struct v4l2_ctrl_handler *ctrl_handler = &sess->ctrl_handler;
 +	int ret;
 +
-+	ret = v4l2_ctrl_handler_init(ctrl_handler, 3);
++	ret = v4l2_ctrl_handler_init(ctrl_handler, 4);
 +	if (ret)
 +		return ret;
 +
@@ -22105,6 +22146,8 @@
 +	if (sess->core->ge2d_dev)
 +		sess->ctrl_capture_size =
 +			v4l2_ctrl_new_custom(ctrl_handler, &vdec_capture_size_ctrl, NULL);
++	if (capture_shared && sess->core->ge2d_dev)
++		v4l2_ctrl_new_custom(ctrl_handler, &vdec_shared_capture_ctrl, NULL);
 +
 +	ret = ctrl_handler->error;
 +	if (ret) {
@@ -22128,6 +22171,9 @@
 +		return -ENOMEM;
 +
 +	sess->core = core;
++	sess->ge2d_capture = capture_ge2d;
++	sess->capture_contiguous = capture_contiguous;
++	sess->capture_buffers = capture_buffers;
 +	sess->pixfmt_cap = formats[0].pixfmts_cap[0];
 +	sess->fmt_out = &formats[0];
 +	sess->width = 1280;
@@ -22500,7 +22546,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,448 @@
+@@ -0,0 +1,451 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -22880,6 +22926,9 @@
 +	struct v4l2_ctrl *ctrl_min_buf_capture;
 +	struct v4l2_ctrl *ctrl_rotate;
 +	struct v4l2_ctrl *ctrl_capture_size;
++	bool ge2d_capture;
++	bool capture_contiguous;
++	u32 capture_buffers;
 +	struct mutex lock; /* cap & out queues lock */
 +
 +	const struct amvdec_format *fmt_out;
@@ -28975,7 +29024,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,3217 @@
+@@ -0,0 +1,3227 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -29043,6 +29092,10 @@
 +static unsigned int venc_input_buffers;
 +module_param_named(input_buffers, venc_input_buffers, uint, 0444);
 +MODULE_PARM_DESC(input_buffers, "Fixed raw input queue size (0 permits growth)");
++
++static unsigned int direct_input_buffers = 2;
++module_param(direct_input_buffers, uint, 0444);
++MODULE_PARM_DESC(direct_input_buffers, "Fixed strict direct-input pool capacity (2)");
 +
 +static char *autoload_cookie = "";
 +module_param(autoload_cookie, charp, 0400);
@@ -31025,13 +31078,14 @@
 +{
 +	struct venc_ctx *ctx = vb2_get_drv_priv(vq);
 +	struct v4l2_pix_format_mplane pix = {};
++	unsigned int capacity = ctx->require_direct_input ? direct_input_buffers : venc_input_buffers;
 +
 +	unsigned int i;
 +
-+	if (venc_input_buffers && V4L2_TYPE_IS_OUTPUT(vq->type)) {
-+		if (vq->num_buffers >= venc_input_buffers)
++	if (capacity && V4L2_TYPE_IS_OUTPUT(vq->type)) {
++		if (vq->num_buffers >= capacity)
 +			return -EOPNOTSUPP;
-+		*nbuffers = min(*nbuffers, venc_input_buffers - vq->num_buffers);
++		*nbuffers = min(*nbuffers, capacity - vq->num_buffers);
 +	}
 +	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
 +		pix.width = ctx->width;
@@ -31671,7 +31725,10 @@
 +static int venc_create_bufs(struct file *file, void *fh,
 +			    struct v4l2_create_buffers *buffers)
 +{
-+	if (venc_input_buffers && V4L2_TYPE_IS_OUTPUT(buffers->format.type))
++	struct venc_ctx *ctx = venc_fh_to_ctx(file);
++
++	if ((venc_input_buffers || ctx->require_direct_input) &&
++	    V4L2_TYPE_IS_OUTPUT(buffers->format.type))
 +		return -EOPNOTSUPP;
 +	return v4l2_m2m_ioctl_create_bufs(file, fh, buffers);
 +}
@@ -32039,6 +32096,8 @@
 +	int irq;
 +	int ret;
 +
++	if (direct_input_buffers != 2)
++		return -EINVAL;
 +	if (venc_input_buffers && (venc_input_buffers < 2 ||
 +				 venc_input_buffers > VIDEO_MAX_FRAME))
 +		return -EINVAL;

@@ -72,10 +72,10 @@ struct amvdec_core {struct platform *platform;void *dev,*ge2d_dev;const struct m
 struct format {u32 pixfmt;};
 struct amvdec_geometry {u32 width,height,reference_width,reference_height,crop_left,crop_top;};
 struct amvdec_shadow {dma_addr_t paddr;u32 luma,size,width,height,stride;void *vaddr,*cached;};
-struct amvdec_session {struct meson_capture_geometry capture;struct amvdec_core *core;struct format *fmt_out;
+struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;struct meson_capture_geometry capture;struct amvdec_core *core;struct format *fmt_out;
  struct {struct amvdec_shadow capture_stage;} pool;int lock;};
 static const int vdec_vb2_ops;
-static bool capture_contiguous;
+
 static int vb2_queue_init(struct vb2_queue *q){
  q->dma_dir=q->bidirectional?DMA_BIDIRECTIONAL:
   V4L2_TYPE_IS_OUTPUT(q->type)?DMA_TO_DEVICE:DMA_FROM_DEVICE;return 0;
@@ -129,7 +129,7 @@ static int convert(void *d,const struct meson8b_ge2d_image *input,
 int main(void){
  struct platform platform={1};struct format format={.pixfmt=V4L2_PIX_FMT_H264};
  struct meson8b_ge2d_api api={convert};struct amvdec_core core={.platform=&platform,.ge2d_api=&api,.ge2d_dev=&api};
- struct amvdec_session session={.core=&core,.fmt_out=&format};
+ struct amvdec_session session={.ge2d_capture=true,.core=&core,.fmt_out=&format};
  struct vb2_queue src={0},dst={0};assert(!m2m_queue_init(&session,&src,&dst));
  assert(dst.dma_dir==DMA_BIDIRECTIONAL&&dst.mem_ops==&amvdec_vmalloc_memops);
  unsigned char cpu[2][1024],device[2][1024];

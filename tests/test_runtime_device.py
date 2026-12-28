@@ -52,7 +52,7 @@ class RuntimeDeviceTests(unittest.TestCase):
             self.assertFalse(list(root.glob('.target-*')))
 
     def test_shared_capture_loads_suppliers_before_consumers_and_unwinds(self):
-        for mode, fail in ((mode, fail) for mode in ('shared', 'ge2d') for fail in (False, True)):
+        for mode, fail in ((mode, fail) for mode in ('shared', 'ge2d', 'auto') for fail in (False, True)):
             with self.subTest(mode=mode, fail=fail), tempfile.TemporaryDirectory() as directory:
                 package = pathlib.Path(directory)
                 files = {'firmware/' + runtime.SHARED_OVERLAY_FILE: 'checked',
@@ -68,10 +68,10 @@ class RuntimeDeviceTests(unittest.TestCase):
                             self.assertEqual(args[2], 'overlay_file=' + runtime.SHARED_OVERLAY_FILE)
                         elif name == 'meson_vdec':
                             self.assertIn('meson8b_ge2d', modules)
-                            self.assertEqual(args[2:], ['capture_ge2d=1', 'capture_contiguous=' + ('1' if mode == 'shared' else '0'),
+                            self.assertEqual(args[2:], ['capture_shared=1'] if mode == 'auto' else ['capture_ge2d=1', 'capture_contiguous=' + ('1' if mode == 'shared' else '0'),
                                                        'capture_buffers=' + ('5' if mode == 'shared' else '0')])
                         elif name == 'meson_venc':
-                            self.assertEqual(args[2:], ['input_buffers=' + ('2' if mode == 'shared' else '0')])
+                            self.assertEqual(args[2:], [] if mode == 'auto' else ['input_buffers=' + ('2' if mode == 'shared' else '0')])
                             if fail:
                                 raise runtime.subprocess.CalledProcessError(1, args)
                         modules.add(name)

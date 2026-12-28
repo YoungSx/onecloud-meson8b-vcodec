@@ -34,7 +34,7 @@ class SharedTranscodeTests(unittest.TestCase):
                 return {'streams': [], 'packets': [], 'format': {}}
 
             def parameter(path, *args, **kwargs):
-                return {'capture_buffers': '5', 'input_buffers': '2'}.get(path.name, 'Y')
+                return {'capture_shared': 'N', 'capture_buffers': '5', 'input_buffers': '2'}.get(path.name, 'Y')
 
             with patch.object(sys, 'argv', ['shared-transcode.py', str(source), '--stream-ts']), \
                     patch.object(shared.shutil, 'which', return_value='/launcher'), \
@@ -83,7 +83,7 @@ class SharedTranscodeTests(unittest.TestCase):
                 buffer[:] = struct.pack('=II32siiiiIII', 0x00982901, 2,
                                         b'Meson8b direct input', 0, 1, 1, 0, 0, 0, 0)
             def parameter(path, *args, **kwargs):
-                return {'capture_buffers': '5', 'h264_extra_buffers': '2', 'input_buffers': '2'}.get(path.name, 'Y')
+                return {'capture_shared': 'N', 'capture_buffers': '5', 'h264_extra_buffers': '2', 'input_buffers': '2'}.get(path.name, 'Y')
             Path(record + '.before').write_text(str(os.getpid()))
             os.environ['SHARED_TEST_RECORD'] = record
             sys.argv = [script, source, '--stream-ts', '--bitrate', '4500000',
@@ -138,6 +138,20 @@ class SharedTranscodeTests(unittest.TestCase):
             self.assertEqual(observed['argv'][-3:], ['fdsink', 'fd=1', 'sync=false'])
             self.assertEqual({path.name for path in root.iterdir()},
                              {source.name, launcher.name, record.name, record.name + '.before'})
+            session_bootstrap = bootstrap.replace("'capture_shared': 'N'", "'capture_shared': 'Y'").replace("'capture_buffers': '5'", "'capture_buffers': '0'").replace("'input_buffers': '2'", "'input_buffers': '0', 'direct_input_buffers': '2'")
+            session = subprocess.run(
+                [sys.executable, '-c', session_bootstrap, str(ROOT / 'scripts/shared-transcode.py'),
+                 str(source), str(launcher), str(record)],
+                check=True, capture_output=True, timeout=10)
+            self.assertEqual(session.stdout, bytes([0x47]) + bytes(187))
+            observed = shared.json.loads(record.read_text())
+            self.assertIn('extra-controls=controls,meson8b_shared_capture=1,meson8b_capture_size=83886800', observed['argv'])
+            incompatible = subprocess.run(
+                [sys.executable, '-c', session_bootstrap.replace("'direct_input_buffers': '2'", "'direct_input_buffers': '4'"),
+                 str(ROOT / 'scripts/shared-transcode.py'), str(source), str(launcher), str(record)],
+                capture_output=True, timeout=10)
+            self.assertNotEqual(incompatible.returncode, 0)
+            self.assertNotIn(b'MESON8B_SHARED_READY', incompatible.stderr)
             launcher.write_text('#!/bin/sh\n'
                                 'if [ "$1" = "--meson8b-direct-contract" ]; then\n'
                                 "  printf 'meson8b-gst-stream 3\\n'\n  exit 0\nfi\n"
@@ -203,7 +217,7 @@ class SharedTranscodeTests(unittest.TestCase):
                     data['streams'][0]['tags'] = {'rotate': '90'}
 
                 def parameter(path, *args, **kwargs):
-                    return {'capture_buffers': '5', 'h264_extra_buffers': '2', 'input_buffers': '2'}.get(
+                    return {'capture_shared': 'N', 'capture_buffers': '5', 'h264_extra_buffers': '2', 'input_buffers': '2'}.get(
                         path.name, 'N' if failure == 'module' else 'Y')
 
                 with self.subTest(failure=failure), \
@@ -278,7 +292,7 @@ class SharedTranscodeTests(unittest.TestCase):
                         'format': {'format_name': 'mov,mp4', 'duration': '0.1'},
                         'packets': [{'stream_index': 0, 'pts': pts} for pts in (0, 6000, 3000)]}
                 def parameter(path, *args, **kwargs):
-                    return {'capture_buffers': '5', 'h264_extra_buffers': '2', 'input_buffers': '2',
+                    return {'capture_shared': 'N', 'capture_buffers': '5', 'h264_extra_buffers': '2', 'input_buffers': '2',
                             'sw_mix': sw_mix}.get(path.name, 'Y')
                 with self.subTest(sw_mix=sw_mix, size=(width, height), bitrate=bitrate), \
                         patch.object(sys, 'argv', ['shared-transcode.py', str(source), '--stream-ts',
@@ -409,7 +423,7 @@ int main(void) {
             script, source, mode = sys.argv[1:]
             sys.argv = [script, source] + (['--stream-ts'] if mode == 'stream' else [source + '.hls'])
             def parameter(path, *args, **kwargs):
-                return {'capture_buffers': '5', 'h264_extra_buffers': '2', 'input_buffers': '2'}.get(path.name, 'Y')
+                return {'capture_shared': 'N', 'capture_buffers': '5', 'h264_extra_buffers': '2', 'input_buffers': '2'}.get(path.name, 'Y')
             failure = subprocess.CompletedProcess([], 0, '{}',
                                                   'probe failed\\nMESON8B_SHARED_READY frames=3\\nuntrusted')
             def run(command, *args, **kwargs):
@@ -524,7 +538,7 @@ int main(void) {
             output=Path(directory)/'hls'
             with patch.object(sys,'argv',['shared-transcode.py',str(source),str(output)]), \
                     patch.object(shared.Path,'read_text',autospec=True,
-                                 side_effect=lambda p,*a,**kw: {'capture_buffers':'5','input_buffers':'2'}.get(p.name,'Y')), \
+                                 side_effect=lambda p,*a,**kw: {'capture_shared':'N','capture_buffers':'5','input_buffers':'2'}.get(p.name,'Y')), \
                     patch.object(shared,'probe',return_value=data), \
                     patch.dict(shared.CMA,{'input_budget':lambda *a,**kw:{
                         'parameter_sets':[{'source':(1920,1080)}],'video_packets':3,'admissible':False}}), \
@@ -601,7 +615,7 @@ int main(void) {
                 (staging / 'index.m3u8').write_text('#EXTM3U\nsegment-000.ts\n')
 
             def read_parameter(path, *args, **kwargs):
-                return {'capture_buffers': '5', 'h264_extra_buffers': '2', 'input_buffers': '2'}.get(path.name, 'Y')
+                return {'capture_shared': 'N', 'capture_buffers': '5', 'h264_extra_buffers': '2', 'input_buffers': '2'}.get(path.name, 'Y')
 
             handler = shared.signal.getsignal(shared.signal.SIGTERM)
             try:

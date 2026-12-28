@@ -3,12 +3,15 @@
 适用于玩客云 S805/Meson8b、原版 **Linux 5.15.79-meson**。运行包安装基础
 外部模块、固件和可移除的运行时设备树 Overlay；另附 `meson8b-ge2d.ko`
 及 GE2D Overlay。运行包的 `config/autoload-mode` 决定开机服务模式：
-`neon` 或缺少该文件的旧包加载三个基础模块；v0.6.46 包默认 `ge2d`，
-同时加载 GE2D 并启用硬件转换，CAPTURE 继续使用普通内存，编码输入队列
-保持标准配置，兼容官方 FFmpeg。`shared` 模式使用固定五缓冲连续 CAPTURE
+`neon` 或缺少该文件的旧包加载三个基础模块；v0.6.46 包默认 `auto`，
+加载 GE2D 供应模块，普通会话保留 NEON 与原 CAPTURE 分配器，兼容官方
+FFmpeg。通过准入的共享会话用 `Meson8b shared capture` 控制单独请求
+五缓冲连续 CAPTURE，严格直通编码会话单独限制为二缓冲输入队列。
+显式 `shared` 模式使用全局固定五缓冲连续 CAPTURE
 和二缓冲编码输入队列，只用于经过准入的共享 GStreamer 链。回退旧包
-恢复 NEON；有界试用可选 `load --ge2d`、`load --shared-capture` 或 `load --neon`。
-两种 GE2D 模式的设备名顺序为 `/dev/video0`（`meson8b-ge2d`）、`/dev/video1`
+恢复 NEON；有界试用可选 `load --auto`、`load --shared-capture` 或 `load --neon`。
+`load --ge2d` 保留普通 CAPTURE 的中转面复制路径，仅用于诊断对照。
+加载 GE2D 后的设备名顺序为 `/dev/video0`（`meson8b-ge2d`）、`/dev/video1`
 （decoder）、`/dev/video2`（encoder）；使用共享 GStreamer 链的容器需映射
 三个节点。无需替换系统、启动内核、boot DT 或调整 CMA。构建在外部机器
 完成，目标机只负责检查和安装。

@@ -75,12 +75,12 @@ struct vb2_buffer {
 struct amvdec_format {unsigned min_buffers,max_buffers;};
 struct amvdec_platform {unsigned revision;};
 struct amvdec_core {const struct amvdec_platform *platform;};
-struct amvdec_session {
+struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;
  struct amvdec_core *core;const struct amvdec_format *fmt_out;
  struct meson_capture_geometry capture;
  unsigned width,height,pixfmt_cap,ctrl_min_buf_capture,src_buffer_size,num_dst_bufs;
 };
-static unsigned capture_buffers;
+
 static void *vb2_get_drv_priv(struct vb2_queue *q){return q->drv_priv;}
 static unsigned v4l2_ctrl_g_ctrl(unsigned control){return control;}
 static bool amvdec_has_pool(struct amvdec_session *s){return s->core->platform->revision==VDEC_REVISION_MESON8B;}
@@ -233,7 +233,7 @@ static void capture_resize(struct device *decoder,struct device *encoder)
  struct venc_import *imports[2];
  unsigned count=24,planes=0,sizes[3];
 
- capture_buffers=5;
+ session.capture_buffers=5;
  assert(!vdec_queue_setup(&queue,&count,&planes,sizes,NULL));
  assert(count==5&&planes==2&&queue.min_buffers_needed==1);
  assert(sizes[0]==983040&&sizes[1]==491520);

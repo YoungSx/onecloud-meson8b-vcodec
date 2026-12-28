@@ -26,9 +26,9 @@ typedef uint32_t u32;
 #define max(a,b) ((a)>(b)?(a):(b))
 #define min(a,b) ((a)<(b)?(a):(b))
 static bool venc_input_contiguous;
-static unsigned venc_input_buffers;
+static unsigned venc_input_buffers;static unsigned direct_input_buffers=2;
 struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3];};
-struct venc_ctx {u32 width,height,src_fourcc,dst_fmt;const struct venc_format *src;};
+struct venc_ctx {bool require_direct_input;u32 width,height,src_fourcc,dst_fmt;const struct venc_format *src;};
 struct device {int unused;};
 struct vb2_queue {u32 type,memory,num_buffers;const void *mem_ops;struct venc_ctx *ctx;};
 struct vb2_buffer {struct vb2_queue *vb2_queue;u32 type,size[3],used[3];struct {u32 data_offset;} planes[3];};
@@ -93,6 +93,8 @@ int main(void){
  assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL)&&buffers==1);
  q.num_buffers=2;planes=0;buffers=1;
  assert(venc_queue_setup(&q,&buffers,&planes,sizes,NULL)==-EOPNOTSUPP);
+ q.num_buffers=0;planes=0;buffers=4;venc_input_buffers=0;c.require_direct_input=true;
+ assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL)&&buffers==2);
  q.type=V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;planes=0;buffers=4;
  assert(!venc_queue_setup(&q,&buffers,&planes,sizes,NULL)&&buffers==4);
  return 0;

@@ -59,7 +59,7 @@ static int amvdec_shadow_alloc(struct amvdec_session *sess,
 	struct page **pages;
 	unsigned int i;
 	struct device *dev = sess->core->dev;
-	bool hardware_only = !cached && sess->core->ge2d_dev &&
+	bool hardware_only = !cached && sess->ge2d_capture &&
 		sess->core->platform->revision == VDEC_REVISION_MESON8B &&
 		sess->fmt_out->pixfmt != V4L2_PIX_FMT_MJPEG;
 
@@ -500,7 +500,7 @@ static int amvdec_meson8b_copy_capture(struct amvdec_session *sess,
 	bool scaled = capture.width != geo->width || capture.height != geo->height;
 	int ret;
 
-	if (sess->core->ge2d_dev) {
+	if (sess->ge2d_capture) {
 		ret = amvdec_ge2d_capture(sess, geo, shadow, vb);
 	} else {
 		if (scaled)
@@ -606,7 +606,7 @@ int amvdec_pool_prepare(struct amvdec_session *sess, u32 count)
 
 	for (i = fresh ? 0 : pool->state.count; i < count; i++) {
 		ret = amvdec_shadow_alloc(sess, &pool->slot[i], luma,
-					  !sess->core->ge2d_dev);
+					  !sess->ge2d_capture);
 		if (ret) {
 			dev_err(sess->core->dev,
 				"frame pool of %u slots needs %u contiguous bytes each; got %u slots\n",
