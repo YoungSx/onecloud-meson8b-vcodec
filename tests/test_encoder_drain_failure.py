@@ -31,6 +31,7 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define dev_err(...) ((void)0)
+#define venc_trace_job(...) ((void)0)
 enum vb2_buffer_state { VB2_BUF_STATE_DONE, VB2_BUF_STATE_ERROR };
 struct work_struct { int unused; };
 struct vb2_queue;

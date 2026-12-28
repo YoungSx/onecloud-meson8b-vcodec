@@ -30,6 +30,25 @@
 #include "jpeg-header.h"
 #include "h264-sps.h"
 
+#define CREATE_TRACE_POINTS
+#include "venc-trace.h"
+
+static inline void venc_trace_command(struct venc_core *core, u32 phase,
+				     u32 status, int result)
+{
+	if (trace_meson8b_venc_command_enabled())
+		trace_meson8b_venc_command(READ_ONCE(core->ctx), phase, status, result);
+}
+
+static inline void venc_trace_job(struct venc_ctx *ctx, u32 phase, u32 queue_type)
+{
+	if (!trace_meson8b_venc_job_enabled())
+		return;
+	trace_meson8b_venc_job(ctx, phase, queue_type,
+			     v4l2_m2m_num_src_bufs_ready(ctx->m2m_ctx),
+			     v4l2_m2m_num_dst_bufs_ready(ctx->m2m_ctx));
+}
+
 #define ENC_QUANT_DEFAULT	26
 #define ENC_GOP_DEFAULT		12
 #define ENC_TIMEOUT_MS		5000
@@ -801,6 +820,7 @@ static int venc_start_cmd(struct venc_ctx *ctx, u32 cmd)
 	core->hw_status = cmd;
 	reinit_completion(&core->done);
 	core->done_pending = true;
+	venc_trace_command(core, VENC_TRACE_COMMAND_BEGIN, cmd, 0);
 	venc_write(core, HENC_SCRATCH_0, cmd);	/* ENCODER_STATUS */
 	venc_write(core, HENC_SCRATCH_L, ctx->slice_cfg);	/* FIXED_SLICE_CFG */
 	if (core->ucode_start_pending) {
@@ -868,6 +888,7 @@ static int venc_wait_cmd(struct venc_core *core, u32 done_code)
 		ret = -EIO;
 out:
 	core->wait_ns += ktime_get_ns() - start_ns;
+	venc_trace_command(core, VENC_TRACE_COMMAND_RETURN, done_code, ret);
 	return ret;
 }
 
@@ -887,6 +908,7 @@ static irqreturn_t venc_isr(int irq, void *data)
 	if (ctx->dst_fmt == V4L2_PIX_FMT_JPEG) {
 		if (status == JPEGENC_DONE) {
 			core->done_pending = false;
+			venc_trace_command(core, VENC_TRACE_COMMAND_IRQ, status, 0);
 			complete(&core->done);
 		}
 		return IRQ_HANDLED;
@@ -900,6 +922,7 @@ static irqreturn_t venc_isr(int irq, void *data)
 		core->done_pending = false;
 		if (status != ENCODER_SEQUENCE_DONE)
 			core->need_reset = true;
+		venc_trace_command(core, VENC_TRACE_COMMAND_IRQ, status, 0);
 		complete(&core->done);
 		break;
 	default:
@@ -2187,6 +2210,7 @@ static void venc_buf_queue(struct vb2_buffer *vb)
 		vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
 	} else {
 		v4l2_m2m_buf_queue(ctx->m2m_ctx, vbuf);
+		venc_trace_job(ctx, VENC_TRACE_JOB_BUFFER, vb->vb2_queue->type);
 	}
 	mutex_unlock(&ctx->drain_lock);
 }
@@ -2242,6 +2266,7 @@ static void venc_device_run(void *priv)
 		ctx->done_ns = 0;
 	}
 	ctx->queued_ns = now;
+	venc_trace_job(ctx, VENC_TRACE_JOB_QUEUED, 0);
 	queue_work(system_unbound_wq, &ctx->work);
 }
 
@@ -2410,6 +2435,7 @@ static void venc_work(struct work_struct *work)
 		return;
 	}
 	core->work_frames++;
+	venc_trace_job(ctx, VENC_TRACE_JOB_BEGIN, 0);
 	mutex_lock(&ctx->drain_lock);
 	failed = venc_queues_failed(m2m_ctx);
 	mutex_unlock(&ctx->drain_lock);
@@ -2467,6 +2493,7 @@ out:
 	/* M2M can dispatch the next job before its finish helper returns. */
 	core->work_ns += ktime_get_ns() - start_ns;
 	ctx->done_ns = ktime_get_ns();
+	venc_trace_job(ctx, VENC_TRACE_JOB_HANDOFF, 0);
 	v4l2_m2m_buf_done_and_job_finish(core->m2m_dev, m2m_ctx, state);
 	mutex_unlock(&ctx->drain_lock);
 }

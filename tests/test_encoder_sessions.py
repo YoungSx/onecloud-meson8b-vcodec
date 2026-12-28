@@ -69,6 +69,7 @@ int main(void){struct venc_core core={0};struct venc_ctx c={.core=&core};
 #include <stddef.h>
 #include <stdint.h>
 typedef uint64_t u64;
+#define venc_trace_job(...) ((void)0)
 struct venc_ctx;
 struct venc_core {struct venc_ctx *ctx;bool done_pending,running;int irq;u64 stop_ns;};
 static u64 ktime_get_ns(void){return 0;}
@@ -117,6 +118,7 @@ int main(void){
 #include <linux/videodev2.h>
 typedef uint32_t u32;
 typedef uint64_t u64;
+#define venc_trace_job(...) ((void)0)
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define dev_err(...) ((void)0)
 enum vb2_buffer_state { VB2_BUF_STATE_DONE, VB2_BUF_STATE_ERROR };
@@ -226,6 +228,7 @@ int main(void)
 #include <assert.h>
 #include <stdint.h>
 typedef uint64_t u64;
+#define venc_trace_job(...) ((void)0)
 struct work_struct {int unused;};
 struct venc_core {u64 idle_ns;};
 struct venc_ctx {struct work_struct work;struct venc_core *core;u64 queued_ns,done_ns;};

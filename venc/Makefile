@@ -4,3 +4,5 @@
 meson-venc-objs := venc.o jpeg.o input.o capture.o sw-mix.o
 
 obj-m += meson-venc.o
+
+ccflags-y += -I$(src)

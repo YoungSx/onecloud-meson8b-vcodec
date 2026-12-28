@@ -27292,13 +27292,15 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/Makefile
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,8 @@
 +# SPDX-License-Identifier: GPL-2.0
 +# Makefile for the Amlogic meson8b HCODEC H.264 encoder driver
 +
 +meson-venc-objs := venc.o jpeg.o input.o capture.o sw-mix.o
 +
 +obj-m += meson-venc.o
++
++ccflags-y += -I$(src)
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/capture.c
 @@ -0,0 +1,46 @@
@@ -29023,8 +29025,76 @@
 +
 +#endif
 --- /dev/null
++++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc-trace.h
+@@ -0,0 +1,65 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM meson8b_venc
++
++#if !defined(_MESON8B_VENC_TRACE_H) || defined(TRACE_HEADER_MULTI_READ)
++#define _MESON8B_VENC_TRACE_H
++
++#include <linux/tracepoint.h>
++
++#define VENC_TRACE_COMMAND_BEGIN 0
++#define VENC_TRACE_COMMAND_IRQ 1
++#define VENC_TRACE_COMMAND_RETURN 2
++#define VENC_TRACE_JOB_BUFFER 0
++#define VENC_TRACE_JOB_QUEUED 1
++#define VENC_TRACE_JOB_BEGIN 2
++#define VENC_TRACE_JOB_HANDOFF 3
++
++TRACE_EVENT(meson8b_venc_command,
++	TP_PROTO(void *ctx, u32 phase, u32 status, int result),
++	TP_ARGS(ctx, phase, status, result),
++	TP_STRUCT__entry(
++		__field(void *, ctx)
++		__field(u32, phase)
++		__field(u32, status)
++		__field(int, result)
++	),
++	TP_fast_assign(
++		__entry->ctx = ctx;
++		__entry->phase = phase;
++		__entry->status = status;
++		__entry->result = result;
++	),
++	TP_printk("ctx=%p phase=%u status=%u result=%d",
++		  __entry->ctx, __entry->phase, __entry->status, __entry->result)
++);
++
++TRACE_EVENT(meson8b_venc_job,
++	TP_PROTO(void *ctx, u32 phase, u32 queue_type, u32 src_ready, u32 dst_ready),
++	TP_ARGS(ctx, phase, queue_type, src_ready, dst_ready),
++	TP_STRUCT__entry(
++		__field(void *, ctx)
++		__field(u32, phase)
++		__field(u32, queue_type)
++		__field(u32, src_ready)
++		__field(u32, dst_ready)
++	),
++	TP_fast_assign(
++		__entry->ctx = ctx;
++		__entry->phase = phase;
++		__entry->queue_type = queue_type;
++		__entry->src_ready = src_ready;
++		__entry->dst_ready = dst_ready;
++	),
++	TP_printk("ctx=%p phase=%u queue_type=%u src_ready=%u dst_ready=%u",
++		  __entry->ctx, __entry->phase, __entry->queue_type,
++		  __entry->src_ready, __entry->dst_ready)
++);
++
++#endif
++
++#undef TRACE_INCLUDE_PATH
++#define TRACE_INCLUDE_PATH .
++#undef TRACE_INCLUDE_FILE
++#define TRACE_INCLUDE_FILE venc-trace
++#include <trace/define_trace.h>
+--- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,3228 @@
+@@ -0,0 +1,3255 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -29056,6 +29126,25 @@
 +#include "venc.h"
 +#include "jpeg-header.h"
 +#include "h264-sps.h"
++
++#define CREATE_TRACE_POINTS
++#include "venc-trace.h"
++
++static inline void venc_trace_command(struct venc_core *core, u32 phase,
++				     u32 status, int result)
++{
++	if (trace_meson8b_venc_command_enabled())
++		trace_meson8b_venc_command(READ_ONCE(core->ctx), phase, status, result);
++}
++
++static inline void venc_trace_job(struct venc_ctx *ctx, u32 phase, u32 queue_type)
++{
++	if (!trace_meson8b_venc_job_enabled())
++		return;
++	trace_meson8b_venc_job(ctx, phase, queue_type,
++			     v4l2_m2m_num_src_bufs_ready(ctx->m2m_ctx),
++			     v4l2_m2m_num_dst_bufs_ready(ctx->m2m_ctx));
++}
 +
 +#define ENC_QUANT_DEFAULT	26
 +#define ENC_GOP_DEFAULT		12
@@ -29828,6 +29917,7 @@
 +	core->hw_status = cmd;
 +	reinit_completion(&core->done);
 +	core->done_pending = true;
++	venc_trace_command(core, VENC_TRACE_COMMAND_BEGIN, cmd, 0);
 +	venc_write(core, HENC_SCRATCH_0, cmd);	/* ENCODER_STATUS */
 +	venc_write(core, HENC_SCRATCH_L, ctx->slice_cfg);	/* FIXED_SLICE_CFG */
 +	if (core->ucode_start_pending) {
@@ -29895,6 +29985,7 @@
 +		ret = -EIO;
 +out:
 +	core->wait_ns += ktime_get_ns() - start_ns;
++	venc_trace_command(core, VENC_TRACE_COMMAND_RETURN, done_code, ret);
 +	return ret;
 +}
 +
@@ -29914,6 +30005,7 @@
 +	if (ctx->dst_fmt == V4L2_PIX_FMT_JPEG) {
 +		if (status == JPEGENC_DONE) {
 +			core->done_pending = false;
++			venc_trace_command(core, VENC_TRACE_COMMAND_IRQ, status, 0);
 +			complete(&core->done);
 +		}
 +		return IRQ_HANDLED;
@@ -29927,6 +30019,7 @@
 +		core->done_pending = false;
 +		if (status != ENCODER_SEQUENCE_DONE)
 +			core->need_reset = true;
++		venc_trace_command(core, VENC_TRACE_COMMAND_IRQ, status, 0);
 +		complete(&core->done);
 +		break;
 +	default:
@@ -31214,6 +31307,7 @@
 +		vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
 +	} else {
 +		v4l2_m2m_buf_queue(ctx->m2m_ctx, vbuf);
++		venc_trace_job(ctx, VENC_TRACE_JOB_BUFFER, vb->vb2_queue->type);
 +	}
 +	mutex_unlock(&ctx->drain_lock);
 +}
@@ -31269,6 +31363,7 @@
 +		ctx->done_ns = 0;
 +	}
 +	ctx->queued_ns = now;
++	venc_trace_job(ctx, VENC_TRACE_JOB_QUEUED, 0);
 +	queue_work(system_unbound_wq, &ctx->work);
 +}
 +
@@ -31437,6 +31532,7 @@
 +		return;
 +	}
 +	core->work_frames++;
++	venc_trace_job(ctx, VENC_TRACE_JOB_BEGIN, 0);
 +	mutex_lock(&ctx->drain_lock);
 +	failed = venc_queues_failed(m2m_ctx);
 +	mutex_unlock(&ctx->drain_lock);
@@ -31494,6 +31590,7 @@
 +	/* M2M can dispatch the next job before its finish helper returns. */
 +	core->work_ns += ktime_get_ns() - start_ns;
 +	ctx->done_ns = ktime_get_ns();
++	venc_trace_job(ctx, VENC_TRACE_JOB_HANDOFF, 0);
 +	v4l2_m2m_buf_done_and_job_finish(core->m2m_dev, m2m_ctx, state);
 +	mutex_unlock(&ctx->drain_lock);
 +}
