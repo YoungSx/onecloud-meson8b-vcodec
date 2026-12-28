@@ -7,6 +7,15 @@ changed.
 
 ## Unreleased
 
+## v0.6.47 — 2026-12-28
+
+- Publish encoder completion timing before handing the job back to M2M, so
+  the next job cannot consume a stale idle timestamp or race cumulative work
+  accounting. This corrects diagnostics without changing encoding controls.
+- Retain the validated five-buffer shared CAPTURE pool and one-picture
+  inter-stage queue; smaller CAPTURE and deeper-queue candidates did not
+  satisfy production acceptance.
+
 ## v0.6.46 — 2026-12-28
 
 - Default to `auto`: load the GE2D supplier and allow an admitted decoder

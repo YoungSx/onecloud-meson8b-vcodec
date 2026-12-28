@@ -2405,8 +2405,8 @@ static void venc_work(struct work_struct *work)
 	src = v4l2_m2m_next_src_buf(m2m_ctx);
 	dst = v4l2_m2m_next_dst_buf(m2m_ctx);
 	if (!src || !dst) {
-		v4l2_m2m_job_finish(core->m2m_dev, m2m_ctx);
 		ctx->done_ns = ktime_get_ns();
+		v4l2_m2m_job_finish(core->m2m_dev, m2m_ctx);
 		return;
 	}
 	core->work_frames++;
@@ -2464,10 +2464,11 @@ out:
 	if (!venc_queues_failed(m2m_ctx) &&
 	    v4l2_m2m_is_last_draining_src_buf(m2m_ctx, src))
 		venc_signal_eos(ctx, dst);
-	v4l2_m2m_buf_done_and_job_finish(core->m2m_dev, m2m_ctx, state);
-	mutex_unlock(&ctx->drain_lock);
+	/* M2M can dispatch the next job before its finish helper returns. */
 	core->work_ns += ktime_get_ns() - start_ns;
 	ctx->done_ns = ktime_get_ns();
+	v4l2_m2m_buf_done_and_job_finish(core->m2m_dev, m2m_ctx, state);
+	mutex_unlock(&ctx->drain_lock);
 }
 
 /* ---------------------------------------------------------------------

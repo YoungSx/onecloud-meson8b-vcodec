@@ -107,6 +107,8 @@ int main(void){
         worker = source[source.index("static void venc_work("):
                         source.index(" * V4L2 ioctls")]
         worker = worker[:worker.rindex("/*")]
+        device_run = source[source.index("static void venc_device_run("):
+                            source.index("static void venc_job_abort(")]
         code = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -144,6 +146,13 @@ struct vb2_queue;
 static struct vb2_v4l2_buffer src, dst;
 static u64 clock = 100;
 static u64 ktime_get_ns(void) { return clock; }
+static struct venc_ctx *reschedule_ctx;
+static bool reschedule;
+static int unbound_wq;
+#define system_unbound_wq (&unbound_wq)
+static void queue_work(int *wq, struct work_struct *work)
+{ assert(wq == &unbound_wq && work); }
+static void venc_device_run(void *priv);
 static void mutex_lock(int *lock) { assert(!(*lock)++); }
 static void mutex_unlock(int *lock) { assert((*lock)-- == 1); }
 static bool venc_queues_failed(struct v4l2_m2m_ctx *c) { (void)c; return false; }
@@ -166,7 +175,15 @@ static bool v4l2_m2m_is_last_draining_src_buf(struct v4l2_m2m_ctx *c,
 static void venc_signal_eos(struct venc_ctx *c, struct vb2_v4l2_buffer *d)
 { (void)c; (void)d; }
 static void v4l2_m2m_buf_done_and_job_finish(void *d, struct v4l2_m2m_ctx *c,
- enum vb2_buffer_state s) { (void)d; (void)c; (void)s; }
+ enum vb2_buffer_state s)
+{
+    (void)d; (void)c; (void)s;
+    /* M2M can dispatch its next job on another CPU before this call returns. */
+    if (reschedule) {
+        clock++;
+        venc_device_run(reschedule_ctx);
+    }
+}
 static int venc_activate(struct venc_ctx *c) { (void)c; return 0; }
 static bool venc_pick_picture(struct venc_ctx *c, bool n)
 { (void)c; (void)n; return false; }
@@ -176,7 +193,7 @@ static int venc_encode_frame(struct venc_ctx *c, struct vb2_buffer *s,
 static int venc_encode_jpeg(struct venc_ctx *c, struct vb2_buffer *s,
  struct vb2_buffer *d)
 { return venc_encode_frame(c, s, d, false); }
-""" + worker + r"""
+""" + device_run + worker + r"""
 int main(void)
 {
     struct venc_core core = {0};
@@ -191,6 +208,11 @@ int main(void)
     venc_work(&ctx.work);
     assert(core.work_frames == 2 && core.queue_ns == 20 && core.work_ns == 40 &&
            ctx.done_ns == 170);
+    reschedule_ctx = &ctx; reschedule = true;
+    ctx.queued_ns = 190; clock = 200;
+    venc_work(&ctx.work);
+    assert(core.work_frames == 3 && core.queue_ns == 30 && core.work_ns == 60);
+    assert(core.idle_ns == 1 && ctx.done_ns == 0 && ctx.queued_ns == 221);
     return 0;
 }
 """
