@@ -7854,3 +7854,67 @@ containerd 全文件缓存/O_DIRECT 一致。正式验收窗口记录 11 次 MMC
 1.3×（≤46.15 s）、HEVC 更广持续余量、任意并发、长稳和独立启动失败
 恢复仍开放，#7 保持 open。
 [发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.47)
+
+## v0.6.48 编码等待追踪与供帧准入
+
+发行源 `0130c6da8d81eca2cd3c7c54098101a9d5e66059`；main CI `52378523707`
+和 tag Release `52383107642` 全通过。460 项 Python 回归、C sanitizer、
+文档检查、完整 ARM 双构建与补丁一致性通过。main/tag 运行和源码归档分别
+逐字节一致，运行包 SHA-256
+`ecda5413fc09ec9fe20f96370bc819ec8d19378c0e5ad09e7283ce697a60cd95`，源码包
+`3d84f4c34e458e31c218a7519797103b2e0242085eb3d60c3a60fc7594fbbb1a`。
+
+实际模块 SHA-256：
+
+| 模块 | SHA-256 |
+| --- | --- |
+| decoder | `0774e53c9d9077c3e9a6d421cb9ef9dbcb3e5206ca4b865847acf1033298df51` |
+| encoder | `c003f2e72269ebea9f3964059bd606b0ccdccb91b170a747717d8cf65fdcafd0` |
+| GE2D | `68096379c1e065b40b29eb06a7d8af3557d8895109bdef7bdd6ac123ca89f9d8` |
+| runtime | `2574654bf22b5f296c566246b98e573ac1ba0b05e85562519b63646228904f54` |
+
+追踪默认关闭，仅有界试验启用。基线 60 幅命令至 IRQ 平均 18.85 ms，
+IRQ 至等待返回 0.14 ms，就绪 M2M 派发约 73 μs；最长 485 ms 间隙在等
+CAPTURE。启动握手没有改善，未进入发行源码。离线分析器分开记录缓冲
+供给/派发/worker，处理 FULL 微码 P 命令的 IDR_DONE 别名，拒绝丢失、
+截断和未交还的任务；命令计数不替代完整图像或吞吐验收。
+
+配套 OpenList `0bf799d30bf8e25b8cf06f8ab73eaadbd0b57ae3` 将完整独立 SHA
+校验前置到 producer 启动前，以 inode/大小/mtime/ctime 绑定准入，结束后
+再次完整校验。现有 Python/OpenSSL 读取已打开的 FD，保留取消、源变化和
+失败拒绝。相同 18.5 MB 源的 Go 两次 1.138/1.045 s、原生两次 0.443/0.432 s，
+摘要均为 `043f505ef7ef3d03a57707d410c5be664ceb5418e8c86a03a8f76dcb3c2e2503`。
+零起点 MP4 音轨跳过重复 stream-info 探测；非零起点必须保留 FFmpeg 时间线
+归一化。主机音频领先/非零起点的编码包及 PTS 对照、改写/替换文件、取消和
+工作进程错误回归通过，OpenList 两项 CI `52386717077`/`52386717112` 全通过。
+
+设备 S805/Linux 5.15.79-meson、原 64 MiB CMA，固定 1080p 60 秒/1800 帧
+H.264/AAC 输入，4 Mbps、GOP 60、2 秒 HLS；五槽 CAPTURE、两槽严格输入
+和单幅中间队列保留。最终试运行前七次交接就绪，旧第 5/6 幅约 0.8–1.2 s
+等待消失；最大启动 CAPTURE 间隙约 261 ms，稳态仍有供帧空闲。
+
+试运行及正式安装各 60/1800 帧、30 段，GE2D 直写/编码直读完整、CPU 帧
+复制为零，两次长片全程持有 8 MiB DRM DMA 预留。全部分段取回并核对 SHA，
+主机独立软件解码及全平面质量验证：1800 帧最低 Y/U/V PSNR
+35.11/43.01/36.92 dB，PCM 相关性 0.9999947、SNR 49.73 dB，尾部完整，
+内容时钟误差 0，音画起止偏差 -21.33/+10.67 ms。作业 finished，源身份与
+消费者归零通过。试运行 50.72 s，正式 56.93 s（1.054×），编码等待
+39.515 s、空闲 7.054 s、转换 21.322 s；窗口有波动，不声称稳定整链提速。
+普通官方 FFmpeg MKV/TS 硬解各 12/12、H.264 硬转码 12/12、HEVC 短片
+10/10；解码全平面/相对 PTS 一致，转码最低 Y/U/V PSNR 44.73/43.62/42.71 dB。
+
+前端 `1b8dac5149587d3b993e9312c99a915f5a3c1ae1`，本地增量镜像 ID
+`sha256:e7b64387b19ca2bcd0846ef61ba85a2e722ba2d4ba1351850f7fb1d39718e573`，
+后端二进制 SHA-256
+`b30c1d24ca63b563eb9a7e087666285945654e1bb762441544ab86d8e70c7917`；官方
+FFmpeg 8.1.3/库未修改，实际验收的是此镜像，不是另一份 CI 镜像。
+
+实际回退 v0.6.47 后两轮基线健康通过。正式安装前预检捕获 shellcrash 在
+05:30 的正常外部重启（active、Result=success、NRestarts=0）；安装未执行，
+重新制作并设备外校验基线后继续。于 2026-12-28 21:44:12 UTC 接受部署，
+包/加载 build ID/cookie、原启动文件/固件/state、其他服务/容器、HTTP、
+帧池/消费者、根目录 RW/ext4 错误 0 与 containerd 全文件缓存/O_DIRECT
+核对通过。部署身份持久记录，恢复计时器停止，v0.6.47 整包回退保留。
+本次未改 `/boot`、内核、CMA 或时钟。原件已在设备外校验归档，仅本机保留。
+1.3×、HEVC 更广持续余量、任意并发、长稳、#34 与独立启动失败恢复仍开放。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.48)
