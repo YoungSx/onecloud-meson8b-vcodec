@@ -6,13 +6,14 @@
 [部署快照](docs/rollout-status.md)。历史结果保留原日期、源码与二进制身份，
 详见[验证记录](docs/validation-records.md)，不自动继承到后续候选。
 
-当前正式版 v0.6.46（源 `605bdf3`）已接受 WanOS 热部署，默认 `auto`
-按会话启用 GE2D，共享转码直接交接 DMA-BUF，普通 FFmpeg 保留 NEON。
-生产 API 的完整 1080p H.264/AAC 1800 帧内容/音轨/PTS 与持续 8 MiB
-DMA 预留通过。原 64 MiB CMA 保持，启动内核为 12-26 已部署的 SDHC 修复版。
-完整 1.3×、HEVC 更广持续余量与独立启动失败恢复仍待闭环。
-见[正式包验收](docs/validation-records.md#v0646-ge2d-自动模式正式部署)和
-[下一步性能任务](docs/performance.md)。
+当前正式版 v0.6.47（源 `536e41d`）已接受 WanOS 热部署，配套 OpenList
+`3bb56a11` 优化视频共享管道的启动探测，encoder 修复 M2M 交还的计时竞争。
+完整 1080p H.264/AAC 1800 帧内容/音轨/PTS 与持续 8 MiB 预留通过，正式
+API 48.80 s（1.229×）。五槽 CAPTURE、两槽严格输入、普通 NEON、官方
+FFmpeg、原 64 MiB CMA 和启动内核保留。实际回退 v0.6.46、两轮健康和
+发行包一致性通过；1.3×、HEVC 更广持续余量、长稳与启动失败恢复仍开放。
+见[正式包验收](docs/validation-records.md#v0647-共享视频启动探测与计时修复)和
+[性能任务](docs/performance.md)。
 
 ## 当前工作与下一条件
 
@@ -24,7 +25,7 @@ DMA 预留通过。原 64 MiB CMA 保持，启动内核为 12-26 已部署的 SD
 | --- | --- | --- | --- |
 | 少拷贝与共享缓冲 | 标准 DMA-BUF 交接、直接读写、真实缓存 fence、取消/重开和资源回收已有有界实测；12-13 `f317538` 的原版 GStreamer 动态共享 HLS 通过。 | 当前组合的完整解码→转换→编码链在相同输入/质量下证明 CPU、内存和吞吐收益，满足持续 CMA 余量及可靠性门槛。 | [#14](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/14) |
 | decoder GE2D 缩放 | `f317538` 的 H.264/HEVC 比例、缓存 CAPTURE、源尺寸/裁剪切换、旧尾 LAST、两种停流顺序及真实超时恢复通过；原版 GStreamer 1.28.10 动态链各 12/12。 | 在实际交付组合上补齐完整标准应用链与持续收益、CMA 和异常恢复；短片像素/fence 通过不替代这些条件。 | [#32](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/32) |
-| 1080p 完整转码性能 | v0.6.46 真实 OpenList API 的 H.264/AAC 1800 帧完整内容与 8 MiB DMA 预留通过；试运行 51.57 s、正式复验 61.87 s，吞吐波动且未达目标。 | 优先定位编码等待和供帧空闲，再减少 GE2D 转换；保留同输入、质量、码率和缓冲预算，H.264/HEVC 完整 60 秒输出需 ≤46.15 s（≥1.3×），补持续余量与实际播放。 | [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) |
+| 1080p 完整转码性能 | v0.6.47 真实 API 的 H.264/AAC 1800 帧完整内容与 8 MiB 预留通过，正式 48.80 s（1.229×）；短流启动探测优化与计时竞争修复已交付。 | 优先定位编码等待与供帧空闲；保留同输入、质量、码率和缓冲预算，H.264/HEVC 60 秒输出需 ≤46.15 s（≥1.3×），补更广持续余量与实际播放。 | [#7](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/7) |
 | 第二次 LAN/Tailnet 同时失联 | 被动网络采样与有界复查没有取得新的失联现场；第一轮共享时钟解释不套用于第二轮。 | 可独立保存的故障现场、时序与机制证据，再做必要修复与回归；当前保留开放并搁置主动复现。 | [#4](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/4) |
 | 冷启动与整包回退 | 自动加载保护和独立热回退已实测；v0.6.46 已实际回退 v0.6.44，整包与原应用恢复通过。 | 具备独立救援条件后验收当前包冷启动与异常重启；热回退不替代启动失败恢复。 | [#6](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/6) |
 | 读取异常与服务退出 | SDHC 完成修复内核已于 12-26 正式部署；长片仍出现 MMC 重试，错误完成记录 `bytes_xfered=0`，最终文件与服务检查通过。 | 继续保留现场并定位历史读取/服务异常因果；当前有界健康检查不关闭长期可靠性问题。 | [#34](https://github.com/YoungSx/onecloud-meson8b-vcodec/issues/34) |
