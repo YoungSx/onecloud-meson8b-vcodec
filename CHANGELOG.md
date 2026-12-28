@@ -7,6 +7,17 @@ changed.
 
 ## Unreleased
 
+## v0.6.48 — 2026-12-28
+
+- Add disabled-by-default encoder command and M2M job tracepoints to separate
+  hardware execution, IRQ wakeup, buffer supply and dispatch without changing
+  encoding controls or DMA ownership.
+- Package a host trace analyzer that distinguishes IDR/P commands, handles the
+  vendor picture-completion alias and rejects lost or incomplete traces.
+- Coordinate with OpenList's admitted zero-origin MP4 audio input to avoid
+  redundant stream-info decoding. Nonzero source origins retain FFmpeg's
+  normal timeline handling; queue capacities and quality controls stay fixed.
+
 ## v0.6.47 — 2026-12-28
 
 - Publish encoder completion timing before handing the job back to M2M, so
