@@ -7,7 +7,18 @@ changed.
 
 ## Unreleased
 
-## v0.6.45 — 2026-12-28
+## v0.6.46 — 2026-12-28
+
+- Default to GE2D image conversion while retaining ordinary non-contiguous
+  CAPTURE buffers and standard FFmpeg encoder queues. This keeps normal
+  FFmpeg hardware decoding available for containers outside shared admission.
+- Separate `neon`, `ge2d` and `shared` service modes. `load --ge2d` enables
+  compatible hardware conversion; `load --shared-capture` retains the fixed
+  five-buffer CAPTURE and two-buffer encoder input pools for admitted streams.
+- Verify each GE2D mode's parameters during service recovery and cover both
+  modes' ownership, failure cleanup and restoration in host regressions.
+
+## v0.6.45 — 2026-12-28 (unreleased candidate)
 
 - Add a package-level `config/autoload-mode` switch for the codec service.
   New packages default to `shared`: autoload loads `meson8b-ge2d.ko` with the

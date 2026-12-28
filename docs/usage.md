@@ -1,14 +1,21 @@
 # 编解码使用
 
-先按[安装指南](installation.md)加载设备。编号按注册顺序分配；原验收
-设备的 decoder 为 `/dev/video0`，encoder 为 `/dev/video1`。
+先按[安装指南](installation.md)加载设备。编号按注册顺序分配；GE2D
+模式通常为 GE2D `/dev/video0`、decoder `/dev/video1`、encoder `/dev/video2`。
+按设备名查找实际编号后再调用直接 V4L2 工具。
 
 ## 设备枚举
 
 ```sh
 /opt/meson8b-vcodec/current/tools/v4l2-ctl --list-devices
-/opt/meson8b-vcodec/current/tools/v4l2-ctl -d /dev/video0 --list-formats-out --list-formats --list-ctrls
-/opt/meson8b-vcodec/current/tools/v4l2-ctl -d /dev/video1 --list-formats-out --list-formats --list-ctrls
+for path in /sys/class/video4linux/video*/name; do
+  case "$(cat "$path")" in
+    meson-video-decoder) decoder="/dev/$(basename "$(dirname "$path")")";;
+    meson-video-encoder) encoder="/dev/$(basename "$(dirname "$path")")";;
+  esac
+done
+/opt/meson8b-vcodec/current/tools/v4l2-ctl -d "$decoder" --list-formats-out --list-formats --list-ctrls
+/opt/meson8b-vcodec/current/tools/v4l2-ctl -d "$encoder" --list-formats-out --list-formats --list-ctrls
 ```
 
 枚举只证明 ioctl 与格式暴露，完整帧数/内容才是解码验收。FFmpeg 的

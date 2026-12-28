@@ -25,9 +25,9 @@ class RuntimeRestoreTests(unittest.TestCase):
             (package / 'systemd').mkdir(parents=True)
             unit.write_text('checked unit' if not wrong_unit else 'unexpected unit')
             (package / 'systemd' / unit.name).write_text('checked unit')
-            if mode == 'shared':
+            if mode in ('shared', 'ge2d'):
                 (package / 'config').mkdir()
-                (package / 'config/autoload-mode').write_text('shared\n')
+                (package / 'config/autoload-mode').write_text(mode + '\n')
             modules = {'meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'}
             calls = []
 
@@ -58,17 +58,18 @@ class RuntimeRestoreTests(unittest.TestCase):
                     modules.update(RUNTIME.MODULES)
                     if missing_module:
                         modules.remove('meson_vdec')
-                    if mode == 'shared':
+                    if mode in ('shared', 'ge2d'):
                         if not shared_missing_ge2d:
                             modules.add(RUNTIME.SHARED_MODULE)
                         values = {
                             'module/meson_vdec/parameters/capture_ge2d':
                                 'N' if shared_wrong_parameter == 'capture_ge2d' else 'Y',
-                            'module/meson_vdec/parameters/capture_contiguous': 'Y',
+                            'module/meson_vdec/parameters/capture_contiguous':
+                                ('N' if mode == 'shared' else 'Y') if shared_wrong_parameter == 'capture_contiguous' else ('Y' if mode == 'shared' else 'N'),
                             'module/meson_vdec/parameters/capture_buffers':
-                                '4' if shared_wrong_parameter == 'capture_buffers' else '5',
+                                '4' if shared_wrong_parameter == 'capture_buffers' else ('5' if mode == 'shared' else '0'),
                             'module/meson_venc/parameters/input_buffers':
-                                '1' if shared_wrong_parameter == 'input_buffers' else '2',
+                                '1' if shared_wrong_parameter == 'input_buffers' else ('2' if mode == 'shared' else '0'),
                             'kernel/debug/meson-vdec/pool_bytes': pool,
                             'class/video4linux/video0/name': 'meson-video-decoder',
                             'class/video4linux/video1/name': 'meson-video-encoder',
@@ -103,7 +104,7 @@ class RuntimeRestoreTests(unittest.TestCase):
                     patch.object(RUNTIME.subprocess, 'run', side_effect=run):
                 bad = (failure or overrides or wrong_unit or changed_package or missing_module or
                        pool != '0' or missing_node or wrong_fragment or stale or package_error)
-                if mode == 'shared':
+                if mode in ('shared', 'ge2d'):
                     bad = bad or shared_missing_ge2d or shared_wrong_parameter is not None
                 else:
                     bad = bad or (ge2d or enabled != 'N' or
@@ -145,14 +146,16 @@ class RuntimeRestoreTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.scenario(**changes)
 
-    def test_shared_mode_restores_ge2d_nodes_modules_and_parameters(self):
-        self.scenario(mode='shared')
-        for change in ({'shared_missing_ge2d': True},
-                       {'shared_wrong_parameter': 'capture_ge2d'},
-                       {'shared_wrong_parameter': 'capture_buffers'},
-                       {'shared_wrong_parameter': 'input_buffers'}):
-            with self.subTest(change=change):
-                self.scenario(mode='shared', **change)
+    def test_ge2d_modes_restore_nodes_modules_and_parameters(self):
+        for mode in ('shared', 'ge2d'):
+            self.scenario(mode=mode)
+            for change in ({'shared_missing_ge2d': True},
+                           {'shared_wrong_parameter': 'capture_ge2d'},
+                           {'shared_wrong_parameter': 'capture_contiguous'},
+                           {'shared_wrong_parameter': 'capture_buffers'},
+                           {'shared_wrong_parameter': 'input_buffers'}):
+                with self.subTest(mode=mode, change=change):
+                    self.scenario(mode=mode, **change)
 
     def test_only_a_decoder_without_the_ge2d_parameter_may_omit_it_from_sysfs(self):
         self.scenario(ge2d_parameter=False, declares_ge2d=False)

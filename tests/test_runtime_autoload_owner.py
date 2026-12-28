@@ -84,14 +84,14 @@ class AutoloadOwnershipTests(unittest.TestCase):
             module = Path(args[1]).stem.replace('-', '_')
             self.assertNotIn(module, self.modules)
             expected = []
-            if self.mode == 'shared':
+            if self.mode in ('shared', 'ge2d'):
                 if module == 'meson8b_runtime':
                     expected.append('overlay_file=' + RUNTIME.SHARED_OVERLAY_FILE)
                 elif module == 'meson_vdec':
-                    expected.extend(['capture_ge2d=1', 'capture_contiguous=1',
-                                     'capture_buffers=5'])
+                    expected.extend(['capture_ge2d=1', 'capture_contiguous=' + ('1' if self.mode == 'shared' else '0'),
+                                     'capture_buffers=' + ('5' if self.mode == 'shared' else '0')])
                 elif module == 'meson_venc':
-                    expected.append('input_buffers=2')
+                    expected.append('input_buffers=' + ('2' if self.mode == 'shared' else '0'))
             expected.append('autoload_cookie=' + self.invocation)
             self.assertEqual(args[2:], expected)
             self.assertEqual(self.cookie_file.read_text(), self.invocation + '\n')
@@ -173,18 +173,23 @@ class AutoloadOwnershipTests(unittest.TestCase):
         self.assertEqual(self.modules, {'meson8b_runtime'})
         self.assertFalse(self.cookie_file.exists())
 
-    def test_shared_mode_loads_and_unloads_owned_ge2d(self):
-        self.prepare_shared()
-        with patch.object(RUNTIME, 'checked_overlay',
-                          return_value=RUNTIME.SHARED_OVERLAY_FILE) as checked:
-            self.start()
-        checked.assert_called_once_with(self.package, False, True)
-        self.assertEqual(self.modules, set(RUNTIME.MODULES) | {RUNTIME.SHARED_MODULE})
-        self.assertTrue(self.parameter('meson8b_ge2d').exists())
-        self.stop()
-        self.assertEqual(self.removals(),
-                         ['meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'])
-        self.assertFalse(self.modules)
+    def test_ge2d_modes_load_and_unload_owned_ge2d(self):
+        for mode in ('shared', 'ge2d'):
+            with self.subTest(mode=mode):
+                self.prepare_shared()
+                self.mode = mode
+                (self.package / 'config/autoload-mode').write_text(mode + '\n')
+                self.calls.clear()
+                with patch.object(RUNTIME, 'checked_overlay',
+                                  return_value=RUNTIME.SHARED_OVERLAY_FILE) as checked:
+                    self.start()
+                checked.assert_called_once_with(self.package, False, mode)
+                self.assertEqual(self.modules, set(RUNTIME.MODULES) | {RUNTIME.SHARED_MODULE})
+                self.assertTrue(self.parameter('meson8b_ge2d').exists())
+                self.stop()
+                self.assertEqual(self.removals(),
+                                 ['meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime'])
+                self.assertFalse(self.modules)
 
     def test_shared_mode_rejects_ge2d_without_ownership_parameter(self):
         self.prepare_shared()

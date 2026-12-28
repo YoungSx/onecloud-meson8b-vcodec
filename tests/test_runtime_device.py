@@ -52,8 +52,8 @@ class RuntimeDeviceTests(unittest.TestCase):
             self.assertFalse(list(root.glob('.target-*')))
 
     def test_shared_capture_loads_suppliers_before_consumers_and_unwinds(self):
-        for fail in (False, True):
-            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as directory:
+        for mode, fail in ((mode, fail) for mode in ('shared', 'ge2d') for fail in (False, True)):
+            with self.subTest(mode=mode, fail=fail), tempfile.TemporaryDirectory() as directory:
                 package = pathlib.Path(directory)
                 files = {'firmware/' + runtime.SHARED_OVERLAY_FILE: 'checked',
                          'modules/meson8b-ge2d.ko': 'checked'}
@@ -68,10 +68,10 @@ class RuntimeDeviceTests(unittest.TestCase):
                             self.assertEqual(args[2], 'overlay_file=' + runtime.SHARED_OVERLAY_FILE)
                         elif name == 'meson_vdec':
                             self.assertIn('meson8b_ge2d', modules)
-                            self.assertEqual(args[2:], ['capture_ge2d=1', 'capture_contiguous=1',
-                                                       'capture_buffers=5'])
+                            self.assertEqual(args[2:], ['capture_ge2d=1', 'capture_contiguous=' + ('1' if mode == 'shared' else '0'),
+                                                       'capture_buffers=' + ('5' if mode == 'shared' else '0')])
                         elif name == 'meson_venc':
-                            self.assertEqual(args[2:], ['input_buffers=2'])
+                            self.assertEqual(args[2:], ['input_buffers=' + ('2' if mode == 'shared' else '0')])
                             if fail:
                                 raise runtime.subprocess.CalledProcessError(1, args)
                         modules.add(name)
@@ -92,10 +92,10 @@ class RuntimeDeviceTests(unittest.TestCase):
                         patch.object(runtime.subprocess, 'run', side_effect=run):
                     if fail:
                         with self.assertRaises(runtime.subprocess.CalledProcessError):
-                            runtime.load_package(package, shared_capture=True)
+                            runtime.load_package(package, mode=mode)
                         self.assertFalse(modules)
                     else:
-                        runtime.load_package(package, shared_capture=True)
+                        runtime.load_package(package, mode=mode)
                         self.assertEqual(started, ['meson8b_runtime', 'meson8b_ge2d',
                                                    'meson_vdec', 'meson_venc'])
 
@@ -168,14 +168,26 @@ class RuntimeDeviceTests(unittest.TestCase):
             with patch.object(runtime, 'checked_overlay', return_value='overlay') as checked, \
                     patch.object(runtime, 'load_modules') as load:
                 runtime.load_package(package)
-            checked.assert_called_once_with(package, False, True)
-            load.assert_called_once_with(package, 'overlay', False, True)
+            checked.assert_called_once_with(package, False, 'shared')
+            load.assert_called_once_with(package, 'overlay', False, 'shared')
             mode.write_text('neon\n')
             with patch.object(runtime, 'checked_overlay', return_value='overlay') as checked, \
                     patch.object(runtime, 'load_modules') as load:
-                runtime.load_package(package, shared_capture=True)
-            checked.assert_called_once_with(package, False, True)
-            load.assert_called_once_with(package, 'overlay', False, True)
+                runtime.load_package(package, mode='shared')
+            checked.assert_called_once_with(package, False, 'shared')
+            load.assert_called_once_with(package, 'overlay', False, 'shared')
+            mode.write_text('ge2d\n')
+            self.assertEqual(runtime.autoload_mode(package), 'ge2d')
+            with patch.object(runtime, 'checked_overlay', return_value='overlay') as checked, \
+                    patch.object(runtime, 'load_modules') as load:
+                runtime.load_package(package)
+            checked.assert_called_once_with(package, False, 'ge2d')
+            load.assert_called_once_with(package, 'overlay', False, 'ge2d')
+            with patch.object(runtime, 'checked_overlay', return_value='overlay') as checked, \
+                    patch.object(runtime, 'load_modules') as load:
+                runtime.load_package(package, mode='neon')
+            checked.assert_called_once_with(package, False, 'neon')
+            load.assert_called_once_with(package, 'overlay', False, 'neon')
             mode.write_text('unknown\n')
             with self.assertRaisesRegex(ValueError, 'invalid autoload mode'):
                 runtime.autoload_mode(package)

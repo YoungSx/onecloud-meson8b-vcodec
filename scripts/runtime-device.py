@@ -26,7 +26,7 @@ MODULE_FILES = ['meson8b-runtime.ko', 'meson-vdec.ko', 'meson-venc.ko']
 SHARED_MODULE = 'meson8b_ge2d'
 SHARED_MODULE_FILE = 'meson8b-ge2d.ko'
 AUTOLOAD_MODE_FILE = Path('config/autoload-mode')
-AUTOLOAD_MODES = ('neon', 'shared')
+AUTOLOAD_MODES = ('neon', 'ge2d', 'shared')
 UNLOAD_ORDER = ('meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime')
 AUTOLOAD_UNIT = 'meson8b-vcodec.service'
 PROVIDERS = ['clkc', 'canvas', 'pmu', 'reset']
@@ -264,7 +264,7 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
     names = {p.read_text().strip() for p in (sysfs / 'class/video4linux').glob('*/name')}
     modules = loaded()
     pool_bytes = (sysfs / 'kernel/debug/meson-vdec/pool_bytes').read_text().strip()
-    if mode == 'shared':
+    if mode in ('ge2d', 'shared'):
         expected_modules = set(MODULES) | {SHARED_MODULE}
         expected_names = {'meson-video-decoder', 'meson-video-encoder', 'meson8b-ge2d'}
         if (not expected_modules <= modules or not expected_names <= names or
@@ -272,9 +272,9 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
             raise ValueError('installed codec shared state was not restored')
         expected_parameters = {
             ('meson_vdec', 'capture_ge2d'): 'Y',
-            ('meson_vdec', 'capture_contiguous'): 'Y',
-            ('meson_vdec', 'capture_buffers'): '5',
-            ('meson_venc', 'input_buffers'): '2',
+            ('meson_vdec', 'capture_contiguous'): 'Y' if mode == 'shared' else 'N',
+            ('meson_vdec', 'capture_buffers'): '5' if mode == 'shared' else '0',
+            ('meson_venc', 'input_buffers'): '2' if mode == 'shared' else '0',
         }
         for (module, parameter), value in expected_parameters.items():
             path = sysfs / 'module' / module / 'parameters' / parameter
@@ -306,13 +306,15 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
         raise ValueError('installed package changed during restore')
 
 
-def checked_overlay(package, temporary_overlay, shared_capture):
+def checked_overlay(package, temporary_overlay, mode):
     files = checked_package(package)
     check_target(package)
-    overlay_file = SHARED_OVERLAY_FILE if shared_capture else OVERLAY_FILE
-    if shared_capture and not {
+    if mode not in AUTOLOAD_MODES:
+        raise ValueError('invalid capture mode: ' + str(mode))
+    overlay_file = SHARED_OVERLAY_FILE if mode != 'neon' else OVERLAY_FILE
+    if mode != 'neon' and not {
             'firmware/' + overlay_file, 'modules/meson8b-ge2d.ko'} <= files.keys():
-        raise ValueError('shared capture requires the checked GE2D module and overlay')
+        raise ValueError('GE2D capture requires the checked module and overlay')
     for name, digest in files.items():
         if name.startswith('firmware/'):
             if temporary_overlay and name == 'firmware/' + overlay_file:
@@ -323,14 +325,15 @@ def checked_overlay(package, temporary_overlay, shared_capture):
     return overlay_file
 
 
-def load_modules(package, overlay_file, temporary_overlay=False, shared_capture=False,
+def load_modules(package, overlay_file, temporary_overlay=False, mode='neon',
                  *, cookie=None, sysfs=Path('/sys')):
     if loaded() & set(MODULES if cookie is None else UNLOAD_ORDER):
         raise ValueError('codec modules already loaded')
     started = []
     overlay_directory = None
     try:
-        overlay_arguments = ['overlay_file=' + overlay_file] if shared_capture else []
+        ge2d_enabled = mode != 'neon'
+        overlay_arguments = ['overlay_file=' + overlay_file] if ge2d_enabled else []
         if temporary_overlay:
             # A reboot must still load the installed overlay after a failed test.
             overlay_directory = tempfile.TemporaryDirectory(
@@ -341,14 +344,18 @@ def load_modules(package, overlay_file, temporary_overlay=False, shared_capture=
         for dependency in ('v4l2_mem2mem', 'videobuf2_dma_contig', 'videobuf2_vmalloc'):
             subprocess.run(['modprobe', dependency], check=True)
         modules = list(zip(MODULE_FILES, MODULES))
-        if shared_capture:
+        if ge2d_enabled:
             modules.insert(1, ('meson8b-ge2d.ko', 'meson8b_ge2d'))
         for name, module in modules:
             arguments = overlay_arguments if module == 'meson8b_runtime' else []
-            if shared_capture and module == 'meson_vdec':
+            if mode == 'shared' and module == 'meson_vdec':
                 arguments = ['capture_ge2d=1', 'capture_contiguous=1', 'capture_buffers=5']
-            if shared_capture and module == 'meson_venc':
+            if mode == 'shared' and module == 'meson_venc':
                 arguments = ['input_buffers=2']
+            if mode == 'ge2d' and module == 'meson_vdec':
+                arguments = ['capture_ge2d=1', 'capture_contiguous=0', 'capture_buffers=0']
+            if mode == 'ge2d' and module == 'meson_venc':
+                arguments = ['input_buffers=0']
             if cookie is not None:
                 arguments = [*arguments, 'autoload_cookie=' + cookie]
             subprocess.run(['insmod', str(package / 'modules' / name), *arguments], check=True)
@@ -358,7 +365,7 @@ def load_modules(package, overlay_file, temporary_overlay=False, shared_capture=
         # insmod may succeed even when a platform probe failed.
         names = {p.read_text().strip() for p in (sysfs / 'class/video4linux').glob('*/name')}
         expected_names = {'meson-video-decoder', 'meson-video-encoder'}
-        if shared_capture:
+        if ge2d_enabled:
             expected_names.add('meson8b-ge2d')
         if not expected_names <= names:
             raise ValueError('both codec devices must probe successfully')
@@ -374,11 +381,10 @@ def load_modules(package, overlay_file, temporary_overlay=False, shared_capture=
             overlay_directory.cleanup()
 
 
-def load_package(package, temporary_overlay=False, shared_capture=None):
-    if shared_capture is None:
-        shared_capture = autoload_mode(package) == 'shared'
-    overlay_file = checked_overlay(package, temporary_overlay, shared_capture)
-    load_modules(package, overlay_file, temporary_overlay, shared_capture)
+def load_package(package, temporary_overlay=False, mode=None):
+    mode = autoload_mode(package) if mode is None else mode
+    overlay_file = checked_overlay(package, temporary_overlay, mode)
+    load_modules(package, overlay_file, temporary_overlay, mode)
 
 
 def check_autoload_invocation(cookie, state):
@@ -460,9 +466,9 @@ def load_autoload(package, directory, cookie, sysfs=Path('/sys'), *, state_direc
         state = {'version': 1, 'status': 'loading', 'cookie': cookie}
         sync_parent_directories(state_directory)
         save_state(state_directory, state)
-        shared_capture = autoload_mode(package) == 'shared'
-        overlay_file = checked_overlay(package, False, shared_capture)
-        ownership_files = MODULE_FILES + ([SHARED_MODULE_FILE] if shared_capture else [])
+        mode = autoload_mode(package)
+        overlay_file = checked_overlay(package, False, mode)
+        ownership_files = MODULE_FILES + ([SHARED_MODULE_FILE] if mode != 'neon' else [])
         for name in ownership_files:
             parameters = subprocess.run(
                 ['modinfo', '-F', 'parmtype', str(package / 'modules' / name)],
@@ -474,8 +480,7 @@ def load_autoload(package, directory, cookie, sysfs=Path('/sys'), *, state_direc
         temporary = directory / 'cookie.tmp'
         temporary.write_text(cookie + '\n')
         temporary.replace(cookie_file)
-        load_modules(package, overlay_file, shared_capture=shared_capture,
-                     cookie=cookie, sysfs=sysfs)
+        load_modules(package, overlay_file, mode=mode, cookie=cookie, sysfs=sysfs)
         state['status'] = 'ready'
         save_state(state_directory, state)
 
@@ -510,11 +515,13 @@ def main():
         p.add_argument('package', type=Path)
         if command == 'load':
             mode_group = p.add_mutually_exclusive_group()
-            mode_group.add_argument('--shared-capture', dest='shared_capture',
-                                    action='store_true', default=None,
+            mode_group.add_argument('--shared-capture', dest='mode',
+                                    action='store_const', const='shared', default=None,
                                     help='enable a fixed GE2D CAPTURE pool exported to the encoder')
-            mode_group.add_argument('--neon', dest='shared_capture', action='store_false',
+            mode_group.add_argument('--neon', dest='mode', action='store_const', const='neon',
                                     help='force the NEON CAPTURE path for testing')
+            mode_group.add_argument('--ge2d', dest='mode', action='store_const', const='ge2d',
+                                    help='use GE2D conversion with ordinary FFmpeg CAPTURE queues')
             p.add_argument('--temporary-overlay', action='store_true',
                            help='load the checked overlay without replacing the installed file; '
                                 'requires a runtime module with overlay_file support')
@@ -558,7 +565,7 @@ def main():
         unload()
         return
     if args.command == 'load':
-        load_package(args.package.resolve(), args.temporary_overlay, args.shared_capture)
+        load_package(args.package.resolve(), args.temporary_overlay, args.mode)
         return
     if args.command == 'rollback':
         if os.geteuid():
