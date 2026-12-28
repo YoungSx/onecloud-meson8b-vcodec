@@ -21,6 +21,10 @@ changed.
   fixed shared configurations supported.
 - Verify automatic-mode parameters during service recovery. Retain explicit
   `neon`, `ge2d` and `shared` modes for bounded comparison and diagnostics.
+- Accept the production OpenList 1080p H.264/AAC HLS path with complete
+  1800-frame quality, PCM and timeline verification while holding an 8 MiB
+  DMA reserve. Demonstrate rollback to v0.6.44 before final installation.
+  The 1.3× performance target and independent boot-failure recovery remain open.
 
 ## v0.6.45 — 2026-12-28 (unreleased candidate)
 

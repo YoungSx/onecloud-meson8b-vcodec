@@ -22,11 +22,14 @@ No HEVC encoding, Main10, H.264 Main/High/B-frame encoding, end-to-end zero-copy
 or realtime throughput guarantee is provided. See
 [capabilities, evidence and remaining work](docs/validation.md).
 
-Current deployed version: **v0.6.44**. Installation and rollback use complete,
-checksum-verified packages. The default is NEON with GE2D disabled and unmodified
-official FFmpeg. Exact deployment identities are in the
-[deployment snapshot](docs/rollout-status.md). Historical network/cache incidents,
-cold boot/downgrade and sustained load acceptance remain open.
+Current deployed version: **v0.6.46**. Installation and rollback use complete,
+checksum-verified packages. Default `auto` loads GE2D; admitted shared-transcode
+sessions use direct DMA-BUF capture while ordinary FFmpeg sessions retain NEON.
+The production OpenList API passed complete 1080p H.264/AAC HLS verification
+with 1800 frames and an 8 MiB DMA reserve held throughout. Official FFmpeg
+remains unmodified. Exact identities and the demonstrated v0.6.44 rollback are
+in the [deployment snapshot](docs/rollout-status.md). The 1.3× target, broader
+sustained load and independent boot-failure recovery remain open.
 
 ## Quick start
 

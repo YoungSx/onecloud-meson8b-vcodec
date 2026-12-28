@@ -68,7 +68,7 @@ bash scripts/package-release.sh vX.Y.Z build/release-vX.Y.Z
 
 当前在役构建来源和验收范围在
 [部署快照](rollout-status.md)维护。推送代码、CI通过或创建Release不会自动部署。
-新稳定版仍需对应二进制的硬件验收；当前持续负载实验暂停。
+新稳定版仍需对应二进制的硬件验收；设备验收保持有界、串行，并保留整包回退。
 
 ## Research checks
 

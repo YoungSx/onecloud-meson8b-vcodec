@@ -8,7 +8,35 @@
 归档在设备外置盘备份。首次启动修正了 bpfilter helper 的宿主编译器依赖；
 详见[部署记录](validation-records.md#12-26-新内核正式部署与内核模块同步)。
 
-**当前在役 v0.6.44**（源 `dd31d364542c2118c9830d9a3aad32ec6e4de5d0`）。
+**当前在役 v0.6.46**（源 `605bdf34a271309915c816bb844bd038494ffd47`）。
+12-28 16:32:52 UTC 接受整包热部署，运行包 SHA-256 为
+`f963e7633103b9725e070e56182832c8a8bd0724a1ddeaa94dd9a9a33ade5d8a`；
+main CI `52315463895` 和 tag Release `52319204978` 全通过，两份运行包
+逐字节相同。默认 `auto` 加载 runtime→GE2D→decoder→encoder，通过
+准入的共享会话启用五个连续 CAPTURE 缓冲，严格编码输入限两个；普通
+FFmpeg 会话使用原 NEON 转换与队列分配器。
+
+配套 OpenList 后端为 `df0496b61d7d60cc388196371ed3445df54ddaea`，
+前端为 `1b8dac5149587d3b993e9312c99a915f5a3c1ae1`；设备使用主机构建的
+本地增量镜像，基于已核验的生产基础镜像，官方 FFmpeg 8.1.3 和库保持
+相同字节。此镜像不是 CI 下载资产。真实生产 API 的 60/1800 帧 HLS
+完整内容、音轨和时间线通过；1800 帧全程持有 8 MiB DRM DMA 预留，
+GE2D 直写与编码直读各 1800 次，CPU 帧复制为零。试运行墙钟 51.57 s
+（1.163×），正式安装复验为 61.87 s（0.970×），吞吐仍有波动，未达 1.3×。
+
+实际回退 v0.6.44 并恢复原 OpenList 镜像/compose，完成两轮基线健康，
+再安装 v0.6.46。包与加载模块身份/cookie、原启动文件/固件/state、
+帧池和消费者归零、根目录 RW/ext4 错误 0、服务与其他容器身份、HTTP
+5245/8800 均通过。完整 v0.6.44 回退包保留在
+`/opt/meson8b-vcodec/rollback-v0.6.44-from-v0.6.46`，部署身份已持久记录，
+恢复计时器已停止；本次未改内核、`/boot` 或 CMA。
+当前 H.264 的内容和持续预留通过不代表 HEVC 高参考、任意并发或长稳，
+正式验收窗口仍有 102 次 MMC 错误完成（`bytes_xfered=0`，跟踪无丢失）；
+1.3×、历史可靠性与独立启动失败恢复继续开放。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.46) ·
+[本次验收](validation-records.md#v0646-ge2d-自动模式正式部署)
+
+**此前在役 v0.6.44**（源 `dd31d364542c2118c9830d9a3aad32ec6e4de5d0`）。
 12-27 11:57:49 UTC 接受热部署。标签运行包 SHA-256 为
 `3661a3ecd60104d563e18dd071238479258fe14e544b3c3a4515741b47cacd75`；
 main CI `52087127595` 与 tag Release `52091322166` 全通过。默认 NEON

@@ -19,9 +19,12 @@
 硬件；Docker 仍需映射设备。不提供 HEVC 硬编、Main10、H.264 Main/High/B 帧
 编码、端到端零拷贝或实时吞吐保证。完整边界见[能力与验收](docs/validation.md)。
 
-当前在役版本为 **v0.6.44**。安装与回滚使用完整且校验过的运行包；默认 NEON、
-GE2D 关闭，配套官方未修改 FFmpeg。精确部署来源见[部署快照](docs/rollout-status.md)。
-历史网络/缓存故障、冷启动/降级及持续负载验收仍开放。
+当前在役版本为 **v0.6.46**。安装与回滚使用完整且校验过的运行包；默认 `auto`
+加载 GE2D，通过准入的共享转码会话使用直接 DMA-BUF CAPTURE，普通 FFmpeg
+会话保留 NEON。真实 OpenList API 的完整 1080p H.264/AAC HLS 已通过
+1800 帧验收，全程持有 8 MiB DMA 预留。FFmpeg 保持官方原版。
+精确部署来源及实际 v0.6.44 回退见[部署快照](docs/rollout-status.md)。
+1.3× 目标、更广持续负载和独立启动失败恢复仍开放。
 
 ## 快速开始
 
