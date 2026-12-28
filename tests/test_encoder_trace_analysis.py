@@ -70,6 +70,7 @@ class EncoderTraceAnalysisTests(unittest.TestCase):
                         trace.replace(command(1020, 2, 9), command(1020, 2, 9, result=-5)),
                         trace.replace(command(1010, 1, 9), command(1010, 1, 7)),
                         trace.replace(command(3260, 2, 10) + '\n', ''),
+                        trace.replace(job(3270, 3, 1, 1), ''),
                         trace.replace(job(1230, 0, 1, 1) + '\n', '')):
             with self.subTest(trace=altered), self.assertRaises(ValueError):
                 ANALYZE(altered, STATS)

@@ -41,6 +41,7 @@ def analyze(trace, stats):
         raise ValueError('no encoder events')
     events.sort(key=lambda event: event[0])
     commands, handoffs, ready, queued = {}, {}, {}, {}
+    active_workers = set()
     hardware, wake, dispatch, supply, workers, gaps = [], [], [], [], [], []
     aliases = 0
     kinds = {'idr': [], 'p': []}
@@ -84,8 +85,9 @@ def analyze(trace, stats):
             continue
         src, dst = int(fields['src_ready']), int(fields['dst_ready'])
         if phase == 3:
-            if src < 1 or dst < 1 or ctx in handoffs:
+            if src < 1 or dst < 1 or ctx in handoffs or ctx not in active_workers:
                 raise ValueError('invalid handoff buffer state')
+            active_workers.remove(ctx)
             # The finish helper has not yet removed the current source/destination.
             handoffs[ctx] = (timestamp, src - 1, dst - 1)
             ready[ctx] = timestamp if src > 1 and dst > 1 else None
@@ -93,7 +95,7 @@ def analyze(trace, stats):
             if ready[ctx] is None and src and dst:
                 ready[ctx] = timestamp
         elif phase == 1:
-            if ctx in queued:
+            if ctx in queued or ctx in active_workers:
                 raise ValueError('dispatch before previous worker began')
             queued[ctx] = timestamp
             previous = handoffs.pop(ctx, None)
@@ -113,9 +115,10 @@ def analyze(trace, stats):
             if ctx not in queued:
                 raise ValueError('worker began without dispatch')
             workers.append(timestamp - queued.pop(ctx))
+            active_workers.add(ctx)
         elif phase != 0:
             raise ValueError('unknown job phase')
-    if commands or queued or not hardware:
+    if commands or queued or active_workers or not hardware:
         raise ValueError('incomplete encoder trace')
     return {'events': len(events), 'picture_commands': len(hardware), 'picture_done_aliases': aliases,
             'command_to_irq': summary(hardware),
