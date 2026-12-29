@@ -163,3 +163,56 @@ class CaptureSupplyAnalysisTests(unittest.TestCase):
         report = ANALYZE(self.trace(), STATS)
         self.assertEqual(report['picture_commands'], 2)
         self.assertNotIn('capture_supply', report)
+
+    def test_contention_separates_idle_idr_and_p_overlap_regression(self):
+        lines = []
+        # Frame 0 (IDR): conv 0..20 (idle), IDR 50..1050, handoff 1060
+        # Frame 1 (conv overlaps IDR fully): conv 200..300 -> wait, frame order requires
+        # conv[i] <= source[i] <= start[i] <= handoff[i].
+        # So build 4 frames:
+        # 0: IDR 50..1050, conv0 0..20 (warmup=1 excludes frame 0)
+        # 1: conv1 200..300 (FULL inside IDR 0!), P1 1100..2100 (ov=0, dur=1000)
+        # 2: conv2 1200..1600 (FULL inside P1! ov=400, dur=400), P2 2200..3400 (ov=200 from conv3, dur=1200)
+        # 3: conv3 2300..2500 (inside P2: ov=200, dur=200), wait -> also test partial P & idle!
+        # Let's make 4 steady frames (total 5 frames, warmup=1):
+        # 0 (IDR): conv0 0..20, q10 30, disp 40, work 45, cmd 50..1050, ret 1060, ho 1070
+        # 1 (P1):  conv1 100..200 (full IDR), q10 1080, disp 1090, work 1095, cmd 1100..2100 (1000, ov=0), ho 2120
+        # 2 (P2):  conv2 1200..1700 (full P1, ov=500, dur=500), q10 2130, disp 2140, work 2145, cmd 2150..3650 (1500, ov=500), ho 3670
+        # 3 (P3):  conv3 3000..4000 (partial P2, ov=650, dur=1000), q10 4010, disp 4020, work 4025, cmd 4030..5030 (1000, ov=0), ho 5050
+        # 4 (P4):  conv4 5060..5160 (idle, ov=0, dur=100), q10 5170, disp 5180, work 5185, cmd 5190..6190 (1000, ov=0), ho 6210
+        frames = [
+            (0, 20, 30, 40, 45, 50, 1050, 1060, 1070, 3, 9),
+            (100, 200, 1080, 1090, 1095, 1100, 2100, 2110, 2120, 4, 10),
+            (1200, 1700, 2130, 2140, 2145, 2150, 3650, 3660, 3670, 4, 10),
+            (3000, 4000, 4010, 4020, 4025, 4030, 5030, 5040, 5050, 4, 10),
+            (5060, 5160, 5170, 5180, 5185, 5190, 6190, 6200, 6210, 4, 10),
+        ]
+        for idx, (cs, ce, q10, d, w, s, irq, ret, ho, cmd, done) in enumerate(frames):
+            lines.extend([
+                capture(cs, idx, slot=idx % 4, index=idx % 4, cookie=idx),
+                capture(ce, idx, True, slot=idx % 4, index=idx % 4, cookie=idx),
+                job(q10, 0, 1, 1, queue_type=10),
+                job(d, 1, 1, 1),
+                job(w, 2, 1, 1),
+                command(s, 0, cmd),
+                command(irq, 1, done),
+                command(ret, 2, done),
+                job(ho, 3, 1, 1),
+            ])
+        report = self.analyze('\n'.join(lines), warmup=1)
+        contention = report['steady_state']['contention']
+        conv = contention['conversion_by_encoder_state']
+        self.assertEqual(conv['idle']['mean_us'], 100)
+        self.assertEqual(conv['idr']['mean_us'], 100)
+        self.assertEqual(conv['p_full']['mean_us'], 500)
+        self.assertEqual(conv['p_partial']['mean_us'], 1000)
+        p_ov = contention['p_frame_by_conversion_overlap']
+        self.assertEqual(p_ov['zero']['samples'], 2)
+        self.assertEqual(p_ov['zero']['mean_us'], 1000)
+        self.assertEqual(p_ov['partial']['samples'], 2)
+        self.assertEqual(p_ov['partial']['mean_us'], 1250)
+        self.assertAlmostEqual(p_ov['overlap_total_ms'], 1.15)
+        self.assertAlmostEqual(p_ov['mean_overlap_us'], 287.5)
+        self.assertGreater(p_ov['regression']['slope'], 0)
+        self.assertGreater(p_ov['regression']['pearson_r'], 0.5)
+        self.assertAlmostEqual(contention['conversion_p_regression']['pearson_r'], 1.0)

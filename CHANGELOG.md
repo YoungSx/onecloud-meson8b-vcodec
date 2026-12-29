@@ -5,12 +5,26 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
-## Unreleased
+## v0.6.49 — 2026-12-29
 
 - Add a disabled-by-default decoded CAPTURE completion tracepoint and an
-  opt-in one-to-one shared-stream analyzer. Split steady encoder idle into
-  CAPTURE selection, remaining conversion, source enqueue, encoder CAPTURE
-  supply and dispatch; retain separate IDR/P hardware execution timings.
+  opt-in one-to-one shared-stream analyzer with encoder-state/conversion
+  contention breakdown (`idle`/`idr`/`p_full`/`p_partial`). Split steady
+  encoder idle into CAPTURE selection, remaining conversion, source enqueue,
+  encoder CAPTURE supply and dispatch; retain separate IDR/P hardware
+  execution timings.
+- Connect the shared decoder CAPTURE output directly to `v4l2h264enc`,
+  removing the redundant one-buffer intermediate GStreamer queue thread
+  while preserving the fixed five-buffer CAPTURE and two-buffer encoder
+  input pools.
+- Speed up streaming preflight in `scripts/shared-transcode.py` without
+  weakening full-file verification: overlap `ffprobe` with the initial
+  SHA-256 read and drop redundant intermediate hashes (`cma-budget.py`
+  defaults remain unchanged), replace per-packet `Fraction` loops in
+  timestamp and AAC manifest checks with exact integer cross-multiplication,
+  and overlap the CMA budget scan using an untrusted MP4 `stsd` codec hint
+  reused only when it matches `ffprobe`'s verified `codec_name`. Both the
+  admission SHA-256 and the final pre-READY SHA-256 remain enforced.
 
 ## v0.6.48 — 2026-12-28
 

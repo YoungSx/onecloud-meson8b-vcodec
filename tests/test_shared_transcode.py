@@ -48,6 +48,111 @@ class SharedTranscodeTests(unittest.TestCase):
                 self.assertNotIn('MESON8B_SHARED_', stderr.getvalue())
                 execute.assert_not_called()
 
+    def test_mp4_codec_hint_only_reuses_matching_speculative_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            non_mp4 = root / 'plain.bin'
+            non_mp4.write_bytes(b'not an mp4')
+            self.assertIsNone(shared._mp4_video_codec_hint(non_mp4))
+            empty = root / 'empty.mp4'
+            empty.write_bytes(b'')
+            self.assertIsNone(shared._mp4_video_codec_hint(empty))
+            if shared.shutil.which('ffmpeg'):
+                h264_mp4 = root / 'h264.mp4'
+                subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                                'color=size=64x48:rate=30:duration=0.1', '-c:v', 'libx264',
+                                '-threads', '1', '-pix_fmt', 'yuv420p', str(h264_mp4)],
+                               check=True, capture_output=True, timeout=15)
+                self.assertEqual(shared._mp4_video_codec_hint(h264_mp4), 'h264')
+                faststart_mp4 = root / 'h264-fast.mp4'
+                subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(h264_mp4),
+                                '-c', 'copy', '-movflags', '+faststart', str(faststart_mp4)],
+                               check=True, capture_output=True, timeout=15)
+                self.assertEqual(shared._mp4_video_codec_hint(faststart_mp4), 'h264')
+            source = root / 'input.mp4'
+            source.write_bytes(b'input')
+            data = {'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'h264',
+                                 'width': 1920, 'height': 1080, 'avg_frame_rate': '30/1',
+                                 'time_base': '1/90000', 'nb_read_packets': '3'}],
+                    'format': {'format_name': 'mov,mp4', 'duration': '0.1'},
+                    'packets': [{'stream_index': 0, 'pts': pts} for pts in (0, 3000, 6000)]}
+
+            def parameter(path, *args, **kwargs):
+                return {'capture_shared': 'N', 'capture_buffers': '5',
+                        'h264_extra_buffers': '2', 'input_buffers': '2'}.get(path.name, 'Y')
+
+            # Matching hint reuses speculative scan once and fills real SHA-256.
+            calls = []
+
+            def fake_budget(ffmpeg, codec, path, size, *, identity=None, verify_end=True,
+                            encoder_staging=True):
+                calls.append((codec, identity, verify_end, encoder_staging))
+                return {'input_sha256': identity, 'parameter_sets': [{'source': (1920, 1080)}],
+                        'video_packets': 3, 'admissible': True}
+
+            with patch.object(sys, 'argv', ['shared-transcode.py', str(source), '--stream-ts']), \
+                    patch.object(shared.shutil, 'which', return_value='/launcher'), \
+                    patch.object(shared, 'validate_stream_launcher'), \
+                    patch.object(shared, '_mp4_video_codec_hint', return_value='h264'), \
+                    patch.object(shared.Path, 'read_text', autospec=True, side_effect=parameter), \
+                    patch.object(shared, 'probe', return_value=data), \
+                    patch.dict(shared.CMA, {'input_budget': fake_budget}), \
+                    patch.object(shared, 'video_device', return_value='/dev/video0'), \
+                    patch.object(shared, 'require_direct_input'), \
+                    patch.object(shared.signal, 'signal'), \
+                    patch.object(shared.os, 'execvp') as execute, \
+                    patch.object(sys, 'stderr', new_callable=io.StringIO) as stderr:
+                shared.main()
+                execute.assert_called_once()
+                self.assertEqual(stderr.getvalue(), 'MESON8B_SHARED_READY frames=3\n')
+            self.assertEqual(calls, [('h264', '', False, False)])
+
+            # Mismatched hint discards speculative failure and re-runs with verified codec.
+            calls.clear()
+
+            def mismatched_budget(ffmpeg, codec, path, size, *, identity=None, verify_end=True,
+                                  encoder_staging=True):
+                calls.append((codec, identity, verify_end, encoder_staging))
+                if codec == 'hevc':
+                    raise ValueError('wrong codec hint')
+                return {'input_sha256': identity, 'parameter_sets': [{'source': (1920, 1080)}],
+                        'video_packets': 3, 'admissible': True}
+
+            with patch.object(sys, 'argv', ['shared-transcode.py', str(source), '--stream-ts']), \
+                    patch.object(shared.shutil, 'which', return_value='/launcher'), \
+                    patch.object(shared, 'validate_stream_launcher'), \
+                    patch.object(shared, '_mp4_video_codec_hint', return_value='hevc'), \
+                    patch.object(shared.Path, 'read_text', autospec=True, side_effect=parameter), \
+                    patch.object(shared, 'probe', return_value=data), \
+                    patch.dict(shared.CMA, {'input_budget': mismatched_budget}), \
+                    patch.object(shared, 'video_device', return_value='/dev/video0'), \
+                    patch.object(shared, 'require_direct_input'), \
+                    patch.object(shared.signal, 'signal'), \
+                    patch.object(shared.os, 'execvp') as execute, \
+                    patch.object(sys, 'stderr', new_callable=io.StringIO) as stderr:
+                shared.main()
+                execute.assert_called_once()
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][0], 'hevc')
+            self.assertEqual(calls[1][0], 'h264')
+            self.assertEqual(len(calls[1][1]), 64)
+
+            # Speculative failure does not mask an earlier metadata rejection.
+            bad = copy.deepcopy(data)
+            bad['streams'][0]['tags'] = {'rotate': '90'}
+            with patch.object(sys, 'argv', ['shared-transcode.py', str(source), '--stream-ts']), \
+                    patch.object(shared.shutil, 'which', return_value='/launcher'), \
+                    patch.object(shared, 'validate_stream_launcher'), \
+                    patch.object(shared, '_mp4_video_codec_hint', return_value='h264'), \
+                    patch.object(shared.Path, 'read_text', autospec=True, side_effect=parameter), \
+                    patch.object(shared, 'probe', return_value=bad), \
+                    patch.dict(shared.CMA, {'input_budget': lambda *a, **kw: (_ for _ in ()).throw(
+                        RuntimeError('speculative boom'))}), \
+                    patch.object(shared.os, 'execvp') as execute:
+                with self.assertRaisesRegex(ValueError, 'rotation'):
+                    shared.main()
+                execute.assert_not_called()
+
     def test_streaming_exec_preserves_binary_stdout_and_marks_admission_once(self):
         bootstrap = dedent('''\
             from pathlib import Path
@@ -72,8 +177,9 @@ class SharedTranscodeTests(unittest.TestCase):
                       **({'side_data_list': [{'side_data_type': 'Skip Samples',
                                              'skip_samples': 1024, 'discard_padding': 0}]}
                          if i == 0 else {})} for i in range(6)]}
-            def budget(ffmpeg, codec, path, size, *, encoder_staging, identity=None):
+            def budget(ffmpeg, codec, path, size, *, encoder_staging, identity=None, verify_end=True):
                 assert codec == 'h264' and size == (1280, 720) and encoder_staging is False
+                assert verify_end is False
                 assert isinstance(identity, str) and len(identity) == 64
                 return {'parameter_sets': [{'source': (1920, 1080)}],
                         'video_packets': 3, 'admissible': True}
@@ -669,9 +775,7 @@ int main(void) {
         self.assertEqual(scaled[decoder + 1:encoder], [
             'capture-io-mode=dmabuf', 'output-io-mode=mmap',
             'extra-controls=controls,meson8b_capture_size=83886800', '!',
-            'video/x-raw,format=NV12,colorimetry=bt709', '!',
-            'queue', 'name=meson8b-video-queue', 'max-size-buffers=1',
-            'max-size-bytes=0', 'max-size-time=0', '!'])
+            'video/x-raw,format=NV12,colorimetry=bt709', '!'])
         self.assertIn('demux.audio_0', scaled)
         ffmpeg = shared.ffmpeg_command(args, audio, Path('/output'))
         self.assertEqual(ffmpeg[ffmpeg.index('-c:v') + 1], 'copy')

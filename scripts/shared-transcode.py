@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Transcode MP4 H.264/HEVC through shared V4L2 planes and upstream FFmpeg."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 import ctypes
 import errno
@@ -24,6 +25,81 @@ CMA = runpy.run_path(str(Path(__file__).with_name('cma-budget.py')))
 DIRECT_INPUT_ID = 0x00982901
 
 
+def _stat_identity(path):
+    stat = path.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _mp4_video_codec_hint(path):
+    """Best-effort ISO BMFF video codec hint solely to overlap budget scan with probe.
+
+    The returned value is never trusted for admission: main() only reuses the
+    speculative scan when it exactly matches ffprobe's verified codec_name.
+    """
+    codec_tags = {b'avc1': 'h264', b'avc3': 'h264', b'hvc1': 'hevc', b'hev1': 'hevc'}
+
+    def iter_boxes(handle, start, end):
+        position = start
+        steps = 0
+        while position + 8 <= end and steps < 4096:
+            steps += 1
+            handle.seek(position)
+            header = handle.read(8)
+            if len(header) != 8:
+                return
+            size, box_type = struct.unpack('>I4s', header)
+            header_size = 8
+            if size == 1:
+                extended = handle.read(8)
+                if len(extended) != 8:
+                    return
+                size = struct.unpack('>Q', extended)[0]
+                header_size = 16
+            elif size == 0:
+                size = end - position
+            if size < header_size or position + size > end:
+                return
+            yield box_type, position + header_size, position + size
+            position += size
+
+    try:
+        with path.open('rb') as handle:
+            handle.seek(0, os.SEEK_END)
+            file_end = handle.tell()
+            found = None
+            for box_type, start, end in iter_boxes(handle, 0, file_end):
+                if box_type != b'moov':
+                    continue
+                for m_type, m_start, m_end in iter_boxes(handle, start, end):
+                    if m_type != b'trak':
+                        continue
+                    for t_type, t_start, t_end in iter_boxes(handle, m_start, m_end):
+                        if t_type != b'mdia':
+                            continue
+                        for d_type, d_start, d_end in iter_boxes(handle, t_start, t_end):
+                            if d_type != b'minf':
+                                continue
+                            for i_type, i_start, i_end in iter_boxes(handle, d_start, d_end):
+                                if i_type != b'stbl':
+                                    continue
+                                for s_type, s_start, s_end in iter_boxes(handle, i_start, i_end):
+                                    if s_type != b'stsd' or s_start + 16 > s_end:
+                                        continue
+                                    handle.seek(s_start + 8)
+                                    entry = handle.read(8)
+                                    if len(entry) != 8:
+                                        continue
+                                    _, fmt = struct.unpack('>I4s', entry)
+                                    codec = codec_tags.get(fmt)
+                                    if codec is not None:
+                                        if found is not None and found != codec:
+                                            return None
+                                        found = codec
+            return found
+    except OSError:
+        return None
+
+
 def probe(ffprobe, path):
     result = subprocess.run(
         [ffprobe, '-v', 'error', '-count_packets', '-show_streams',
@@ -36,11 +112,18 @@ def probe(ffprobe, path):
     return json.loads(result.stdout)
 
 
+_AUDIO_INT_RE = re.compile(r'-?\d+')
+_LIMIT_90K = Fraction(1, 90000)
+
+
 def _audio_integer(value, name):
-    if isinstance(value, bool) or not isinstance(value, (int, str)) or (
-            isinstance(value, str) and not re.fullmatch(r'-?\d+', value)):
+    if type(value) is int:
+        result = value
+    elif isinstance(value, bool) or not isinstance(value, (int, str)) or (
+            isinstance(value, str) and not _AUDIO_INT_RE.fullmatch(value)):
         raise ValueError('invalid AAC ' + name)
-    result = int(value)
+    else:
+        result = int(value)
     if not -(1 << 63) < result < (1 << 63):
         raise ValueError('invalid AAC ' + name)
     return result
@@ -88,57 +171,75 @@ def source_audio_manifest(data):
                     44100, 48000, 64000, 88200, 96000) or not 1 <= channels <= 8:
         raise ValueError('invalid AAC sample rate or channel count')
     tick, video_tick = _audio_tick(sound), _audio_tick(video[0])
-    packets = [packet for packet in data.get('packets', [])
-               if packet.get('stream_index') == audio_index]
-    video_pts = [_audio_integer(packet.get('pts'), 'video timestamp') * video_tick
-                 for packet in data.get('packets', [])
-                 if packet.get('stream_index') == video_index]
-    if len(packets) < 2 or not video_pts:
+    packets = []
+    min_video_pts = None
+    for packet in data.get('packets', []):
+        stream_index = packet.get('stream_index')
+        if stream_index == audio_index:
+            packets.append(packet)
+        elif stream_index == video_index:
+            v_pts = _audio_integer(packet.get('pts'), 'video timestamp')
+            if min_video_pts is None or v_pts < min_video_pts:
+                min_video_pts = v_pts
+    if len(packets) < 2 or min_video_pts is None:
         raise ValueError('AAC manifest requires complete audio/video timestamps')
     if 'nb_read_packets' in sound and _audio_integer(
             sound['nb_read_packets'], 'packet count') != len(packets):
         raise ValueError('AAC packet count differs from source metadata')
-    pts = [_audio_integer(packet.get('pts'), 'timestamp') * tick for packet in packets]
-    durations = [_audio_integer(packet.get('duration'), 'duration') * tick
-                 for packet in packets]
-    rounding = tick + Fraction(1, rate)
+    raw_pts = [_audio_integer(packet.get('pts'), 'timestamp') for packet in packets]
+    raw_durations = [_audio_integer(packet.get('duration'), 'duration') for packet in packets]
+    t_num, t_den = tick.numerator, tick.denominator
+    # Exact integer units of 1 / (t_den * rate) seconds avoid per-packet Fraction overhead.
+    pts_scale = t_num * rate
+    sample_scale = t_den
+    rounding_u = pts_scale + sample_scale
+    delta0_u = (raw_pts[1] - raw_pts[0]) * pts_scale
     candidates = [count for count in (960, 1024)
-                  if abs(pts[1] - pts[0] - Fraction(count, rate)) <= rounding]
+                  if abs(delta0_u - count * sample_scale) <= rounding_u]
     if len(candidates) != 1:
         raise ValueError('AAC packet clock does not establish a 960/1024-sample frame')
     frame_samples = candidates[0]
     if frame_samples != 1024:
         raise ValueError('direct-source AAC requires a proven 1024-sample frame')
-    frame_time = Fraction(frame_samples, rate)
+    frame_time_u = frame_samples * sample_scale
+    upper_dur_u = frame_time_u + rounding_u
+    pts0 = raw_pts[0]
+    pts0_u = pts0 * pts_scale
+    last_index = len(packets) - 1
     skip, discard = 0, 0
-    for index, (packet, timestamp, duration) in enumerate(zip(packets, pts, durations)):
+    previous = pts0
+    for index, (packet, r_pts, r_dur) in enumerate(zip(packets, raw_pts, raw_durations)):
+        dur_u = r_dur * pts_scale
         if (_audio_integer(packet.get('size'), 'packet size') <= 0 or
-                duration <= 0 or duration > frame_time + rounding or
-                (index < len(packets) - 1 and abs(duration - frame_time) > rounding) or
-                (index and timestamp <= pts[index - 1]) or
-                abs(timestamp - pts[0] - index * frame_time) > rounding):
+                r_dur <= 0 or dur_u > upper_dur_u or
+                (index < last_index and abs(dur_u - frame_time_u) > rounding_u) or
+                (index and r_pts <= previous) or
+                abs(r_pts * pts_scale - pts0_u - index * frame_time_u) > rounding_u):
             raise ValueError('AAC source timestamps or durations are discontinuous')
-        side = [item for item in packet.get('side_data_list', [])
-                if item.get('side_data_type') == 'Skip Samples']
-        if len(side) > 1:
-            raise ValueError('multiple AAC skip-sample records')
-        if side:
-            first = _audio_integer(side[0].get('skip_samples', 0), 'priming samples')
-            last = _audio_integer(side[0].get('discard_padding', 0), 'discard padding')
-            if (first not in (0, frame_samples) or (first and index != 0) or
-                    not 0 <= last < frame_samples or
-                    (last and index != len(packets) - 1)):
-                raise ValueError('unsupported AAC priming or discard padding')
-            skip += first
-            discard += last
+        previous = r_pts
+        raw_side = packet.get('side_data_list')
+        if raw_side:
+            side = [item for item in raw_side
+                    if item.get('side_data_type') == 'Skip Samples']
+            if len(side) > 1:
+                raise ValueError('multiple AAC skip-sample records')
+            if side:
+                first = _audio_integer(side[0].get('skip_samples', 0), 'priming samples')
+                last = _audio_integer(side[0].get('discard_padding', 0), 'discard padding')
+                if (first not in (0, frame_samples) or (first and index != 0) or
+                        not 0 <= last < frame_samples or
+                        (last and index != last_index)):
+                    raise ValueError('unsupported AAC priming or discard padding')
+                skip += first
+                discard += last
     initial = _audio_integer(sound.get('initial_padding', 0), 'initial padding')
     if initial not in (0, skip):
         raise ValueError('AAC initial padding differs from explicit packet priming')
     decoded_samples = len(packets) * frame_samples - skip - discard
     if decoded_samples <= 0:
         raise ValueError('AAC source has no decoded samples')
-    origin = min(video_pts)
-    effective_start = pts[0] + Fraction(skip, rate) - origin
+    origin = min_video_pts * video_tick
+    effective_start = pts0 * tick + Fraction(skip, rate) - origin
     start_time = data.get('format', {}).get('start_time', str(origin))
     try:
         input_offset = Fraction(start_time) - origin
@@ -147,13 +248,16 @@ def source_audio_manifest(data):
     output_samples = (decoded_samples * 48000 + rate - 1) // rate
     # One encoder priming packet precedes the complete rounded-up AAC frames.
     expected_packets = (output_samples + 1023) // 1024 + 1
+    logical_end = (raw_pts[-1] * tick +
+                   min(raw_durations[-1] * tick, Fraction(frame_samples - discard, rate)) -
+                   origin)
     return {'version': 2, 'codec': 'aac', 'profile': 'LC', 'sample_rate': rate,
             'channels': channels, 'frame_samples': frame_samples,
             'time_base': str(tick), 'video_origin': str(origin),
             'decoded_samples': decoded_samples, 'output_samples': output_samples,
             'expected_packets': expected_packets, 'effective_start': str(effective_start),
             'input_offset': str(input_offset),
-            'logical_end': str(pts[-1] + min(durations[-1], Fraction(frame_samples - discard, rate)) - origin),
+            'logical_end': str(logical_end),
             'priming_samples': skip, 'discard_padding': discard}
 
 
@@ -339,12 +443,9 @@ def gst_command(args, video, audio, rate, output_size=None):
         raw_caps += f',colorimetry={color}'
     if decoder_controls:
         command += ['extra-controls=controls,' + ','.join(decoder_controls)]
-    # Separate decoder delivery from encoder input waits. This queue retains
-    # existing DMA-BUF references; the fixed CAPTURE pool bounds allocation.
-    # Keep one queued picture and preserve EOS rather than dropping frames.
-    command += ['!', raw_caps, '!', 'queue', 'name=meson8b-video-queue',
-                'max-size-buffers=1', 'max-size-bytes=0', 'max-size-time=0',
-                '!', 'v4l2h264enc']
+    # Direct handoff removes the intermediate GStreamer queue thread hop;
+    # the fixed CAPTURE and encoder input pools provide backpressure.
+    command += ['!', raw_caps, '!', 'v4l2h264enc']
     if getattr(args, 'stream_ts', False):
         command += ['name=meson8b-encoder']
     command += [
@@ -475,15 +576,33 @@ def validate_timestamps(source, output):
 def validate_stream_timestamps(data, video, rate, frames):
     try:
         tick = Fraction(video['time_base'])
-        timestamps = sorted(int(packet['pts']) * tick for packet in data['packets']
-                            if packet['stream_index'] == video['index'])
+        video_index = video['index']
+        raw_pts = sorted(int(packet['pts']) for packet in data['packets']
+                         if packet['stream_index'] == video_index)
     except (KeyError, TypeError, ValueError, ZeroDivisionError) as error:
         raise ValueError('streaming requires complete video timestamps') from error
-    if (tick <= 0 or len(timestamps) != frames
-            or any(right <= left for left, right in zip(timestamps, timestamps[1:]))
-            or any(abs((pts - timestamps[0]) - index / rate) > min(tick, Fraction(1, 90000))
-                   for index, pts in enumerate(timestamps))):
+    if tick <= 0 or len(raw_pts) != frames:
         raise ValueError('streaming requires constant frame-rate video timestamps')
+    if not raw_pts:
+        return
+    rate_fraction = rate if isinstance(rate, Fraction) else Fraction(rate)
+    if rate_fraction <= 0:
+        raise ValueError('streaming requires constant frame-rate video timestamps')
+    t_num, t_den = tick.numerator, tick.denominator
+    r_num, r_den = rate_fraction.numerator, rate_fraction.denominator
+    tol = tick if tick < _LIMIT_90K else _LIMIT_90K
+    tol_num, tol_den = tol.numerator, tol.denominator
+    # Exact cross-multiplication for:
+    #   abs((pts - pts0) * (t_num / t_den) - index * (r_den / r_num)) <= tol_num / tol_den
+    pts_scale = t_num * r_num * tol_den
+    idx_scale = r_den * t_den * tol_den
+    limit = tol_num * t_den * r_num
+    pts0 = raw_pts[0]
+    previous = pts0
+    for index, pts in enumerate(raw_pts):
+        if (index and pts <= previous) or abs((pts - pts0) * pts_scale - index * idx_scale) > limit:
+            raise ValueError('streaming requires constant frame-rate video timestamps')
+        previous = pts
 
 
 def publish(staging, output):
@@ -550,11 +669,43 @@ def main():
         raise ValueError('shared transcoding requires the fixed five-buffer CAPTURE pool')
     if not args.session_capture and Path('/sys/module/meson_venc/parameters/input_buffers').read_text().strip() != '2':
         raise ValueError('shared transcoding requires the fixed two-buffer encoder input queue')
-    input_identity = CMA['input_sha256'](args.input) if args.stream_ts else None
-    input_data = probe(args.ffprobe, args.input)
-    if args.stream_ts and CMA['input_sha256'](args.input) != input_identity:
-        raise ValueError('source changed during shared admission probe')
-    video, audio, rate, frames, duration = source_info(input_data)
+    codec_hint = None
+    budget_result = None
+    if args.stream_ts:
+        input_stat = _stat_identity(args.input)
+        codec_hint = _mp4_video_codec_hint(args.input)
+        if codec_hint is not None:
+            def run_speculative_budget():
+                try:
+                    return (CMA['input_budget'](args.ffmpeg, codec_hint, args.input, args.size,
+                                                identity='', verify_end=False, encoder_staging=False),
+                            None)
+                except Exception as error:
+                    return None, error
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                digest_future = pool.submit(CMA['input_sha256'], args.input)
+                budget_future = pool.submit(run_speculative_budget)
+                input_data = probe(args.ffprobe, args.input)
+                input_identity = digest_future.result()
+                budget_result = budget_future.result()
+        else:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                digest_future = pool.submit(CMA['input_sha256'], args.input)
+                input_data = probe(args.ffprobe, args.input)
+                input_identity = digest_future.result()
+        if _stat_identity(args.input) != input_stat:
+            raise ValueError('source changed during shared admission probe')
+    else:
+        input_stat = None
+        input_identity = None
+        input_data = probe(args.ffprobe, args.input)
+    try:
+        video, audio, rate, frames, duration = source_info(input_data)
+    except (KeyError, TypeError, ValueError):
+        if args.stream_ts and CMA['input_sha256'](args.input) != input_identity:
+            raise ValueError('source changed during shared admission probe') from None
+        raise
     if args.stream_ts:
         validate_stream_timestamps(input_data, video, rate, frames)
         manifest = source_audio_manifest(input_data)
@@ -580,9 +731,15 @@ def main():
         args.encoder_device = video_device('meson-video-encoder')
         require_direct_input(args.encoder_device)
     budget_options = {'encoder_staging': False} if args.stream_ts else {}
-    plan_options = {'identity': input_identity} if input_identity is not None else {}
-    plan = CMA['input_budget'](args.ffmpeg, video['codec_name'], args.input, output_size,
-                              **plan_options, **budget_options)
+    plan_options = {'identity': input_identity, 'verify_end': False} if input_identity is not None else {}
+    if args.stream_ts and codec_hint == video['codec_name'] and budget_result is not None:
+        plan, budget_error = budget_result
+        if budget_error is not None:
+            raise budget_error
+        plan['input_sha256'] = input_identity
+    else:
+        plan = CMA['input_budget'](args.ffmpeg, video['codec_name'], args.input, output_size,
+                                  **plan_options, **budget_options)
     if (source_size not in {tuple(item['source']) for item in plan['parameter_sets']} or
             plan['video_packets'] != frames):
         raise ValueError('budget scan differs from input metadata')
@@ -596,10 +753,11 @@ def main():
         video_device('meson-video-decoder')
         video_device('meson-video-encoder')
     if args.stream_ts:
+        # One full hash right before READY covers every byte read since admission.
+        if (_stat_identity(args.input) != input_stat or
+                CMA['input_sha256'](args.input) != input_identity):
+            raise ValueError('source changed before shared admission')
         if manifest is not None:
-            # The hash before READY ends covers every byte read since admission.
-            if CMA['input_sha256'](args.input) != manifest['source_sha256']:
-                raise ValueError('source changed before shared audio admission')
             print('MESON8B_SHARED_AUDIO ' + json.dumps(manifest, separators=(',', ':')),
                   file=sys.stderr, flush=True)
         print('MESON8B_SHARED_READY frames=' + str(frames), file=sys.stderr, flush=True)

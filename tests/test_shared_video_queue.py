@@ -33,7 +33,7 @@ class SharedVideoQueueTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.directory.cleanup()
 
-    def test_shared_queue_preserves_buffers_backpressure_eos_and_error_recovery(self):
+    def test_shared_link_preserves_buffers_eos_and_error_recovery(self):
         args = SimpleNamespace(input=Path('/input.mp4'), gst_launch='gst-launch-1.0',
                                bitrate=4000000, stream_ts=True)
         for codec, size in [('h264', None), ('hevc', (1280, 720))]:
@@ -41,14 +41,15 @@ class SharedVideoQueueTests(unittest.TestCase):
                      'color_space': 'bt709', 'color_transfer': 'bt709',
                      'color_primaries': 'bt709'}
             command = SHARED.gst_command(args, video, [], 30, size)
+            dec = command.index('v4l2' + ('h264' if codec == 'h264' else 'h265') + 'dec')
             end = command.index('v4l2h264enc')
-            start = command.index('queue', command.index('v4l2' + ('h264' if codec == 'h264' else 'h265') + 'dec'))
-            queue = command[start:end]
+            self.assertNotIn('queue', command[dec:end])
+            self.assertEqual(command[end - 1], '!')
             for mode in ['complete', 'cancel', 'complete', 'error', 'complete']:
                 with self.subTest(codec=codec, size=size, mode=mode):
-                    result = subprocess.run([str(self.binary), mode, *queue],
+                    result = subprocess.run([str(self.binary), mode],
                                             check=True, capture_output=True, text=True, timeout=10)
-                    self.assertIn('same buffers, bounded queue, distinct threads, released', result.stdout)
+                    self.assertIn('same buffers, direct handoff, released', result.stdout)
 
 
 HARNESS = r'''
@@ -59,7 +60,6 @@ HARNESS = r'''
 #define FRAMES 64
 struct context {
  GMutex lock;
- GstElement *queue;
  GstBuffer *buffers[FRAMES];
  GstMemory *memory[FRAMES];
  GThread *producer_thread, *consumer_thread;
@@ -81,11 +81,11 @@ static GstPadProbeReturn produce(GstPad *pad, GstPadProbeInfo *info, gpointer da
  struct context *context=data;
  GstBuffer *buffer=GST_PAD_PROBE_INFO_BUFFER(info);
  GstMapInfo map;
- guint level, index;
+ guint index;
  (void)pad;
  g_mutex_lock(&context->lock);
  index=context->produced++;
- assert(index<FRAMES && context->produced-context->consumed<=3);
+ assert(index<FRAMES && context->produced-context->consumed<=1);
  if(!context->producer_thread)context->producer_thread=g_thread_self();
  assert(context->producer_thread==g_thread_self());
  assert(gst_buffer_is_writable(buffer));
@@ -96,8 +96,6 @@ static GstPadProbeReturn produce(GstPad *pad, GstPadProbeInfo *info, gpointer da
  memset(map.data,index,map.size);
  gst_buffer_unmap(buffer,&map);
  gst_mini_object_weak_ref(GST_MINI_OBJECT(buffer),released,context);
- g_object_get(context->queue,"current-level-buffers",&level,NULL);
- assert(level<=1);
  g_mutex_unlock(&context->lock);
  return GST_PAD_PROBE_OK;
 }
@@ -115,7 +113,7 @@ static GstPadProbeReturn consume(GstPad *pad, GstPadProbeInfo *info, gpointer da
  assert(context->buffers[index]==buffer && context->memory[index]==gst_buffer_peek_memory(buffer,0));
  if(!context->consumer_thread)context->consumer_thread=g_thread_self();
  assert(context->consumer_thread==g_thread_self());
- assert(context->producer_thread!=context->consumer_thread);
+ assert(context->producer_thread==context->consumer_thread);
  assert(gst_buffer_map(buffer,&map,GST_MAP_READ) && map.size==16);
  for(gsize i=0;i<map.size;i++)assert(map.data[i]==index);
  gst_buffer_unmap(buffer,&map);
@@ -148,27 +146,22 @@ int main(int argc, char **argv)
  const char *suffix[]={"identity","name=consumer","!"};
  const char *failure[]={"identity","error-after=5","!"};
  const char *sink[]={"fakesink","sync=false","async=false"};
- const char **command=g_new0(const char *,argc+24);
- guint count=0, maximum;
+ const char **command=g_new0(const char *,24);
+ guint count=0;
  gint64 deadline;
  gboolean inject_error;
- assert(argc>2);
+ assert(argc==2);
  context.cancel=!strcmp(argv[1],"cancel");
  inject_error=!strcmp(argv[1],"error");
  gst_init(NULL,NULL);
  g_mutex_init(&context.lock);
  for(guint i=0;i<G_N_ELEMENTS(prefix);i++)command[count++]=prefix[i];
- for(int i=2;i<argc;i++)command[count++]=argv[i];
  for(guint i=0;i<G_N_ELEMENTS(suffix);i++)command[count++]=suffix[i];
  if(inject_error)for(guint i=0;i<G_N_ELEMENTS(failure);i++)command[count++]=failure[i];
  for(guint i=0;i<G_N_ELEMENTS(sink);i++)command[count++]=sink[i];
  pipeline=gst_parse_launchv(command,&error);
  g_free(command);
  assert(pipeline && !error);
- context.queue=gst_bin_get_by_name(GST_BIN(pipeline),"meson8b-video-queue");
- assert(context.queue);
- g_object_get(context.queue,"max-size-buffers",&maximum,NULL);
- assert(maximum==1);
  probe(pipeline,"producer","src",produce,&context);
  probe(pipeline,"consumer","sink",consume,&context);
  bus=gst_element_get_bus(pipeline);
@@ -189,7 +182,6 @@ int main(int argc, char **argv)
  }
  assert(gst_element_set_state(pipeline,GST_STATE_NULL)!=GST_STATE_CHANGE_FAILURE);
  assert(gst_element_get_state(pipeline,NULL,NULL,5*GST_SECOND)!=GST_STATE_CHANGE_ASYNC);
- gst_object_unref(context.queue);
  gst_object_unref(bus);
  gst_object_unref(pipeline);
  assert(context.produced==context.released && context.consumed<=context.produced);
@@ -197,7 +189,7 @@ int main(int argc, char **argv)
  else assert(context.consumed>0 && context.consumed<FRAMES);
  g_mutex_clear(&context.lock);
  gst_deinit();
- g_print("same buffers, bounded queue, distinct threads, released\n");
+ g_print("same buffers, direct handoff, released\n");
  return 0;
 }
 '''

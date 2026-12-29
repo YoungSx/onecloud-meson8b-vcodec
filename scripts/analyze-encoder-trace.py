@@ -24,6 +24,82 @@ def summary(values):
             'max_us': max(values) / 1000, 'total_ms': sum(values) / 1000000}
 
 
+def regression(pairs):
+    if len(pairs) < 2:
+        return {'samples': len(pairs)}
+    xs = [pair[0] for pair in pairs]
+    ys = [pair[1] for pair in pairs]
+    mean_x = statistics.mean(xs)
+    mean_y = statistics.mean(ys)
+    var_x = sum((x - mean_x) ** 2 for x in xs)
+    var_y = sum((y - mean_y) ** 2 for y in ys)
+    if not var_x or not var_y:
+        return {'samples': len(pairs)}
+    cov = sum((x - mean_x) * (y - mean_y) for x, y in pairs)
+    slope = cov / var_x
+    return {'samples': len(pairs), 'slope': slope,
+            'intercept_us': (mean_y - slope * mean_x) / 1000,
+            'pearson_r': cov / (var_x * var_y) ** 0.5}
+
+
+def overlap_ns(start, end, intervals):
+    total = 0
+    for item_start, item_end, *_ in intervals:
+        if item_end <= start:
+            continue
+        if item_start >= end:
+            break
+        total += min(end, item_end) - max(start, item_start)
+    return total
+
+
+def contention_summary(conversions, pictures, warmup_frames):
+    """Measure mutual slowdown when conversion overlaps encoder picture work."""
+    steady_conv = conversions[warmup_frames:]
+    steady_pics = pictures[warmup_frames:]
+    conv_by_state = {key: [] for key in ('idle', 'idr', 'p_full', 'p_partial')}
+    conv_p_pairs = []
+    for start, end in steady_conv:
+        duration = end - start
+        hit_idr = False
+        overlap = 0
+        full_p = False
+        for pic_start, pic_end, command, _ in pictures:
+            if pic_end <= start:
+                continue
+            if pic_start >= end:
+                break
+            if command == 3:
+                hit_idr = True
+            else:
+                overlap += min(end, pic_end) - max(start, pic_start)
+                if pic_start <= start and pic_end >= end:
+                    full_p = True
+        if hit_idr:
+            conv_by_state['idr'].append(duration)
+        elif not overlap:
+            conv_by_state['idle'].append(duration)
+        else:
+            conv_by_state['p_full' if full_p else 'p_partial'].append(duration)
+            conv_p_pairs.append((overlap, duration))
+    p_zero, p_partial, p_overlaps, p_pairs = [], [], [], []
+    for start, end, command, _ in steady_pics:
+        if command != 4:
+            continue
+        duration = end - start
+        overlap = overlap_ns(start, end, conversions)
+        p_overlaps.append(overlap)
+        p_pairs.append((overlap, duration))
+        (p_partial if overlap else p_zero).append(duration)
+    return {'conversion_by_encoder_state': {key: summary(values) for key, values in conv_by_state.items()},
+            'conversion_p_regression': regression(conv_p_pairs),
+            'p_frame_by_conversion_overlap': {
+                'zero': summary(p_zero), 'partial': summary(p_partial),
+                'overlap_total_ms': sum(p_overlaps) / 1000000,
+                'mean_overlap_us': statistics.mean(p_overlaps) / 1000 if p_overlaps else 0,
+                'regression': regression(p_pairs)}}
+
+
 def capture_supply(events, pictures, buffer_gaps, warmup_frames):
     """Join one uninterrupted, ordered, one-to-one shared-buffer stream.
 
@@ -58,7 +134,7 @@ def capture_supply(events, pictures, buffer_gaps, warmup_frames):
         raise ValueError('capture join requires complete one-to-one frame boundaries')
     if len(buffer_gaps) != count - 1:
         raise ValueError('capture join requires uninterrupted encoder jobs')
-    conversions, to_source = [], []
+    conversions, to_source, conv_intervals = [], [], []
     components = {key: [] for key in ('capture_selection', 'conversion', 'completed_to_source',
                                       'encoder_capture', 'dispatch')}
     idle, rows = [], []
@@ -72,6 +148,7 @@ def capture_supply(events, pictures, buffer_gaps, warmup_frames):
         if not selection <= completion <= source <= dispatched[index] <= workers[index] <= start <= irq <= handoffs[index]:
             raise ValueError('frame boundaries do not form an ordered shared-buffer chain')
         conversions.append(completion - selection)
+        conv_intervals.append((selection, completion))
         to_source.append(source - completion)
         if not index:
             continue
@@ -102,6 +179,7 @@ def capture_supply(events, pictures, buffer_gaps, warmup_frames):
                              'command_to_irq_by_type': {key: summary(value) for key, value in kinds.items()},
                              'handoff_to_device_run': summary(idle),
                              'idle_components': {key: summary(value) for key, value in components.items()},
+                             'contention': contention_summary(conv_intervals, pictures, warmup_frames),
                              'gaps': rows}}
 
 

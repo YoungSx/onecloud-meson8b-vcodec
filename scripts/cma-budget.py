@@ -199,7 +199,7 @@ def parameter_sets(trace, decoder):
 
 
 def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib=8,
-                 encoder_staging=True, identity=None):
+                 encoder_staging=True, identity=None, verify_end=True):
     if cma_mib <= 0 or not 0 <= reserve_mib < cma_mib:
         raise ValueError('invalid CMA capacity or reserve')
     if decoder not in ('h264', 'hevc'):
@@ -229,7 +229,7 @@ def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib
         sizes.append(int(parts[4]))
     if not sizes:
         raise ValueError('input contains no compressed video packets')
-    if input_sha256(path) != before:
+    if verify_end and input_sha256(path) != before:
         raise ValueError('input changed during budget scan')
     fetch = max(max(sizes), 4096) + 512
     plans = []
