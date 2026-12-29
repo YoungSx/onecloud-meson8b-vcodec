@@ -5,7 +5,7 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
-## Unreleased
+## v0.6.50 — 2026-12-29
 
 - Replace H.264 decoder input metadata full-table copies and scans with sparse
   SPS/PPS dirty-bit synchronization, active-entry transaction packing, an O(1)
