@@ -49,10 +49,16 @@ static struct amvdec_session session;static struct amvdec_vb2_buffer buffers[4];
 static unsigned cursor,available,done,copies,events;static int fail_copy;static bool scaled_case;
 static bool trace_enabled;
 static unsigned capture_events;
+static unsigned capture_done_events;
 static bool trace_pool_capture_enabled(void){return trace_enabled;}
+static bool trace_pool_capture_done_enabled(void){return trace_enabled;}
 static void trace_pool_capture(int minor,int slot,u32 pending,int index,u64 timestamp){
  assert(minor==7&&slot==0&&pending==1&&timestamp==123);
  assert(capture_events<2&&index==(capture_events==0?-1:3));capture_events++;
+}
+static void trace_pool_capture_done(int minor,int slot,int index,u32 sequence,u64 timestamp,int result){
+ assert(minor==7&&slot==0&&index==3&&sequence==0&&timestamp==123&&!result);
+ assert(capture_events==2&&copies==1&&!done);capture_done_events++;
 }
 static void mutex_lock(int *lock){assert(!*lock);*lock=1;}
 static void mutex_unlock(int *lock){assert(*lock);*lock=0;}
@@ -99,7 +105,7 @@ static void trace_wait_and_resume(void){
  enqueue(1920,1080,123,false,false,false);
  deliver();assert(capture_events==1&&!done&&!copies&&session.pool.state.len==1);
  buffers[0].vb.vb2_buf.index=3;available=1;
- deliver();assert(capture_events==2&&done==1&&copies==1&&!session.pool.state.len);
+ deliver();assert(capture_events==2&&capture_done_events==1&&done==1&&copies==1&&!session.pool.state.len);
  trace_enabled=false;
 }
 static void scenario(unsigned boundary,bool failure,enum amvdec_pool_end empty_end){

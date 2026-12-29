@@ -780,6 +780,10 @@ static void amvdec_pool_deliver_locked(struct amvdec_session *sess)
 		if (pic->restart)
 			sess->sequence_cap = 0;
 		container_of(vbuf, struct amvdec_vb2_buffer, vb)->eos = pic->eos;
+		if (trace_pool_capture_done_enabled())
+			trace_pool_capture_done(sess->core->vdev_dec->minor, slot,
+						vbuf->vb2_buf.index, vbuf->sequence,
+						pic->timestamp, ret);
 		v4l2_m2m_buf_done(vbuf, ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
 		if (pic->next) {
 			struct amvdec_picture *next = pic->next;

@@ -57,6 +57,30 @@ TRACE_EVENT(pool_capture,
 		  __entry->index, (unsigned long long)__entry->timestamp)
 );
 
+TRACE_EVENT(pool_capture_done,
+	TP_PROTO(int minor, int slot, int index, u32 sequence, u64 timestamp, int result),
+	TP_ARGS(minor, slot, index, sequence, timestamp, result),
+	TP_STRUCT__entry(
+		__field(int, minor)
+		__field(int, slot)
+		__field(int, index)
+		__field(u32, sequence)
+		__field(u64, timestamp)
+		__field(int, result)
+	),
+	TP_fast_assign(
+		__entry->minor = minor;
+		__entry->slot = slot;
+		__entry->index = index;
+		__entry->sequence = sequence;
+		__entry->timestamp = timestamp;
+		__entry->result = result;
+	),
+	TP_printk("minor=%d slot=%d capture_index=%d sequence=%u timestamp_ns=%llu result=%d",
+		  __entry->minor, __entry->slot, __entry->index, __entry->sequence,
+		  (unsigned long long)__entry->timestamp, __entry->result)
+);
+
 #endif
 
 #undef TRACE_INCLUDE_PATH

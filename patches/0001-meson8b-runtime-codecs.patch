@@ -18619,7 +18619,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,907 @@
+@@ -0,0 +1,911 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -19402,6 +19402,10 @@
 +		if (pic->restart)
 +			sess->sequence_cap = 0;
 +		container_of(vbuf, struct amvdec_vb2_buffer, vb)->eos = pic->eos;
++		if (trace_pool_capture_done_enabled())
++			trace_pool_capture_done(sess->core->vdev_dec->minor, slot,
++						vbuf->vb2_buf.index, vbuf->sequence,
++						pic->timestamp, ret);
 +		v4l2_m2m_buf_done(vbuf, ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
 +		if (pic->next) {
 +			struct amvdec_picture *next = pic->next;
@@ -20137,7 +20141,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/trace-vdec.h
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,90 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#undef TRACE_SYSTEM
 +#define TRACE_SYSTEM meson_vdec
@@ -20195,6 +20199,30 @@
 +	TP_printk("minor=%d slot=%d pending_slots=%u capture_index=%d timestamp_ns=%llu",
 +		  __entry->minor, __entry->slot, __entry->pending,
 +		  __entry->index, (unsigned long long)__entry->timestamp)
++);
++
++TRACE_EVENT(pool_capture_done,
++	TP_PROTO(int minor, int slot, int index, u32 sequence, u64 timestamp, int result),
++	TP_ARGS(minor, slot, index, sequence, timestamp, result),
++	TP_STRUCT__entry(
++		__field(int, minor)
++		__field(int, slot)
++		__field(int, index)
++		__field(u32, sequence)
++		__field(u64, timestamp)
++		__field(int, result)
++	),
++	TP_fast_assign(
++		__entry->minor = minor;
++		__entry->slot = slot;
++		__entry->index = index;
++		__entry->sequence = sequence;
++		__entry->timestamp = timestamp;
++		__entry->result = result;
++	),
++	TP_printk("minor=%d slot=%d capture_index=%d sequence=%u timestamp_ns=%llu result=%d",
++		  __entry->minor, __entry->slot, __entry->index, __entry->sequence,
++		  (unsigned long long)__entry->timestamp, __entry->result)
 +);
 +
 +#endif
