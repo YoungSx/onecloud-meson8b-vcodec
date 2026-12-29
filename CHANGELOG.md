@@ -7,6 +7,11 @@ changed.
 
 ## Unreleased
 
+- Add a disabled-by-default decoded CAPTURE completion tracepoint and an
+  opt-in one-to-one shared-stream analyzer. Split steady encoder idle into
+  CAPTURE selection, remaining conversion, source enqueue, encoder CAPTURE
+  supply and dispatch; retain separate IDR/P hardware execution timings.
+
 ## v0.6.48 — 2026-12-28
 
 - Add disabled-by-default encoder command and M2M job tracepoints to separate

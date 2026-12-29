@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import statistics
 
-EVENT = re.compile(r'\s(\d+)\.(\d+): (meson8b_venc_(?:command|job)): (.*)')
+EVENT = re.compile(r'\s(\d+)\.(\d+): (meson8b_venc_(?:command|job)|pool_capture(?:_done)?): (.*)')
 DONE = {1: 7, 2: 8, 3: 9, 4: 10}
 
 
@@ -24,7 +24,90 @@ def summary(values):
             'max_us': max(values) / 1000, 'total_ms': sum(values) / 1000000}
 
 
-def analyze(trace, stats):
+def capture_supply(events, pictures, buffer_gaps, warmup_frames):
+    """Join one uninterrupted, ordered, one-to-one shared-buffer stream.
+
+    Encoder job events do not carry frame identity. This opt-in join requires
+    the caller to establish that the raw chain preserves every decoded frame.
+    CAPTURE identities and sequences validate conversion boundaries; opaque
+    timestamps are never sorted or interpreted as presentation times.
+    """
+    minors = {fields['minor'] for _, event, fields in events if event.startswith('pool_capture')}
+    contexts = {fields['ctx'] for _, event, fields in events if event.startswith('meson8b_venc_')}
+    if len(minors) != 1 or len(contexts) != 1:
+        raise ValueError('capture join requires one decoder and one encoder context')
+    selected, completed, sources, dispatched, workers, handoffs = [], [], [], [], [], []
+    for timestamp, event, fields in events:
+        if event == 'pool_capture' and int(fields['capture_index']) >= 0:
+            selected.append((timestamp, fields))
+        elif event == 'pool_capture_done':
+            completed.append((timestamp, fields))
+        elif event == 'meson8b_venc_job':
+            phase = int(fields['phase'])
+            if phase == 0 and int(fields['queue_type']) == 10:
+                sources.append(timestamp)
+            elif phase == 1:
+                dispatched.append(timestamp)
+            elif phase == 2:
+                workers.append(timestamp)
+            elif phase == 3:
+                handoffs.append(timestamp)
+    count = len(completed)
+    if not count or any(len(items) != count for items in
+                        (selected, sources, dispatched, workers, handoffs, pictures)):
+        raise ValueError('capture join requires complete one-to-one frame boundaries')
+    if len(buffer_gaps) != count - 1:
+        raise ValueError('capture join requires uninterrupted encoder jobs')
+    conversions, to_source = [], []
+    components = {key: [] for key in ('capture_selection', 'conversion', 'completed_to_source',
+                                      'encoder_capture', 'dispatch')}
+    idle, rows = [], []
+    for index, ((selection, before), (completion, after)) in enumerate(zip(selected, completed)):
+        identity = ('minor', 'slot', 'capture_index', 'timestamp_ns')
+        if (any(before[key] != after[key] for key in identity)
+                or int(after['sequence']) != index or int(after['result'])):
+            raise ValueError('invalid or failed CAPTURE completion boundary')
+        source = sources[index]
+        start, irq, _, _ = pictures[index]
+        if not selection <= completion <= source <= dispatched[index] <= workers[index] <= start <= irq <= handoffs[index]:
+            raise ValueError('frame boundaries do not form an ordered shared-buffer chain')
+        conversions.append(completion - selection)
+        to_source.append(source - completion)
+        if not index:
+            continue
+        finish, ready, dispatch = buffer_gaps[index - 1]
+        if finish != handoffs[index - 1] or dispatch != dispatched[index] or ready < max(finish, source):
+            raise ValueError('buffer readiness does not match the next shared frame')
+        if index < warmup_frames:
+            continue
+        parts = {'capture_selection': max(0, selection - finish),
+                 'conversion': max(0, completion - max(selection, finish)),
+                 'completed_to_source': max(0, source - max(completion, finish)),
+                 'encoder_capture': ready - max(source, finish),
+                 'dispatch': dispatch - ready}
+        if sum(parts.values()) != dispatch - finish:
+            raise ValueError('idle components do not cover the handoff interval')
+        for key, value in parts.items():
+            components[key].append(value)
+        idle.append(dispatch - finish)
+        rows.append({'sequence': index, **{key + '_us': value / 1000 for key, value in parts.items()}})
+    kinds = {'idr': [], 'p': []}
+    for start, irq, command, _ in pictures[warmup_frames:]:
+        kinds['idr' if command == 3 else 'p'].append(irq - start)
+    return {'decoder_minor': int(next(iter(minors))), 'encoder_context': next(iter(contexts)),
+            'frames': count, 'warmup_frames': warmup_frames,
+            'selection_to_completion': summary(conversions),
+            'completion_to_source_enqueue': summary(to_source),
+            'steady_state': {'frames': max(0, count - warmup_frames),
+                             'command_to_irq_by_type': {key: summary(value) for key, value in kinds.items()},
+                             'handoff_to_device_run': summary(idle),
+                             'idle_components': {key: summary(value) for key, value in components.items()},
+                             'gaps': rows}}
+
+
+def analyze(trace, stats, *, join_capture=False, warmup_frames=30):
+    if warmup_frames < 0:
+        raise ValueError('warmup frame count must be nonnegative')
     losses = re.findall(r'^(overrun|commit overrun|dropped events):\s*(\d+)', stats, re.M)
     if {name for name, _ in losses} != {'overrun', 'commit overrun', 'dropped events'}:
         raise ValueError('missing trace loss statistics')
@@ -37,16 +120,20 @@ def analyze(trace, stats):
         if match:
             timestamp = int(match[1]) * 1000000000 + int(match[2].ljust(9, '0'))
             events.append((timestamp, match[3], dict(re.findall(r'(\w+)=([^\s]+)', match[4]))))
-    if not events:
+    encoder_events = [event for event in events if event[1].startswith('meson8b_venc_')]
+    if not encoder_events:
         raise ValueError('no encoder events')
     events.sort(key=lambda event: event[0])
     commands, handoffs, ready, queued = {}, {}, {}, {}
     active_workers = set()
     hardware, wake, dispatch, supply, workers, gaps = [], [], [], [], [], []
     aliases = 0
+    pictures, buffer_gaps = [], []
     kinds = {'idr': [], 'p': []}
     causes = dict.fromkeys(('source', 'capture', 'both', 'ready'), 0)
     for timestamp, event, fields in events:
+        if not event.startswith('meson8b_venc_'):
+            continue
         ctx, phase = fields['ctx'], int(fields['phase'])
         if event.endswith('command'):
             status = int(fields['status'])
@@ -80,6 +167,7 @@ def analyze(trace, stats):
                     hardware.append(elapsed)
                     kinds['idr' if command['command'] == 3 else 'p'].append(elapsed)
                     wake.append(timestamp - command['irq'])
+                    pictures.append((command['start'], command['irq'], command['command'], ctx))
             else:
                 raise ValueError('unknown command phase')
             continue
@@ -109,6 +197,7 @@ def analyze(trace, stats):
                 supply_ns, dispatch_ns = ready_ns - finish, timestamp - ready_ns
                 supply.append(supply_ns)
                 dispatch.append(dispatch_ns)
+                buffer_gaps.append((finish, ready_ns, timestamp))
                 gaps.append({'ctx': ctx, 'cause': cause, 'supply_us': supply_ns / 1000,
                              'dispatch_us': dispatch_ns / 1000})
         elif phase == 2:
@@ -120,12 +209,15 @@ def analyze(trace, stats):
             raise ValueError('unknown job phase')
     if commands or queued or active_workers or not hardware:
         raise ValueError('incomplete encoder trace')
-    return {'events': len(events), 'picture_commands': len(hardware), 'picture_done_aliases': aliases,
+    report = {'events': len(encoder_events), 'picture_commands': len(hardware), 'picture_done_aliases': aliases,
             'command_to_irq': summary(hardware),
             'command_to_irq_by_type': {key: summary(value) for key, value in kinds.items()},
             'irq_to_wait_return': summary(wake), 'wait_for_buffers': summary(supply),
             'ready_to_device_run': summary(dispatch), 'device_run_to_worker': summary(workers),
             'handoff_queue_state': causes, 'gaps': gaps}
+    if join_capture:
+        report['capture_supply'] = capture_supply(events, pictures, buffer_gaps, warmup_frames)
+    return report
 
 
 def main():
@@ -133,9 +225,14 @@ def main():
     parser.add_argument('trace', type=Path)
     parser.add_argument('--stats', required=True, type=Path, help='concatenated per-CPU trace stats')
     parser.add_argument('--expected-commands', type=int, required=True)
+    parser.add_argument('--join-capture', action='store_true',
+                        help='join pool_capture/done for a known one-to-one uninterrupted raw stream')
+    parser.add_argument('--warmup-frames', type=int, default=30,
+                        help='exclude this many initial pictures from the joined steady-state report')
     parser.add_argument('--report', required=True, type=Path)
     args = parser.parse_args()
-    report = analyze(args.trace.read_text(), args.stats.read_text())
+    report = analyze(args.trace.read_text(), args.stats.read_text(),
+                     join_capture=args.join_capture, warmup_frames=args.warmup_frames)
     if report['picture_commands'] != args.expected_commands:
         raise ValueError('unexpected completed picture-command count')
     with args.report.open('x') as output:

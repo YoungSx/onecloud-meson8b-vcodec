@@ -11,8 +11,15 @@ def command(time, phase, status, ctx='a', result=0):
     return f' task [000] ..... 1.{time:06d}: meson8b_venc_command: ctx={ctx} phase={phase} status={status} result={result}'
 
 
-def job(time, phase, src, dst, ctx='a'):
-    return f' task [000] ..... 1.{time:06d}: meson8b_venc_job: ctx={ctx} phase={phase} queue_type=0 src_ready={src} dst_ready={dst}'
+def job(time, phase, src, dst, ctx='a', queue_type=0):
+    return f' task [000] ..... 1.{time:06d}: meson8b_venc_job: ctx={ctx} phase={phase} queue_type={queue_type} src_ready={src} dst_ready={dst}'
+
+
+def capture(time, sequence, done=False, minor=1, slot=0, index=0, cookie=0, result=0):
+    name = 'pool_capture_done' if done else 'pool_capture'
+    tail = f'sequence={sequence} result={result}' if done else 'pending_slots=1'
+    return (f' task [000] ..... 1.{time:06d}: {name}: minor={minor} slot={slot} '
+            f'capture_index={index} timestamp_ns={cookie} {tail}')
 
 
 class EncoderTraceAnalysisTests(unittest.TestCase):
@@ -74,3 +81,85 @@ class EncoderTraceAnalysisTests(unittest.TestCase):
                         trace.replace(job(1230, 0, 1, 1) + '\n', '')):
             with self.subTest(trace=altered), self.assertRaises(ValueError):
                 ANALYZE(altered, STATS)
+
+
+class CaptureSupplyAnalysisTests(unittest.TestCase):
+    def trace(self, selection=1130, completion=1180, source=1230, destination=1280):
+        return '\n'.join([
+            capture(0, 0), capture(10, 0, True), job(20, 0, 1, 1, queue_type=10),
+            job(30, 1, 1, 1), job(40, 2, 1, 1), command(50, 0, 3),
+            command(1000, 1, 9), command(1010, 2, 9), job(1030, 3, 1, 1),
+            # Reuse the same CAPTURE index and firmware slot with an opaque,
+            # decreasing timestamp cookie. Only the sequence orders frames.
+            capture(selection, 1, cookie=-1), capture(completion, 1, True, cookie=-1),
+            job(source, 0, 1, 0, queue_type=10), job(destination, 0, 1, 1, queue_type=9),
+            job(destination + 10, 1, 1, 1), job(destination + 15, 2, 1, 1),
+            command(destination + 20, 0, 4), command(destination + 1020, 1, 10),
+            command(destination + 1030, 2, 10), job(destination + 1040, 3, 1, 1),
+        ])
+
+    def analyze(self, trace=None, warmup=0):
+        return ANALYZE(self.trace() if trace is None else trace, STATS,
+                       join_capture=True, warmup_frames=warmup)['capture_supply']
+
+    def test_idle_components_cover_source_capture_and_dispatch_once(self):
+        report = self.analyze()
+        steady = report['steady_state']
+        parts = steady['idle_components']
+        expected = {'capture_selection': 100, 'conversion': 50,
+                    'completed_to_source': 50, 'encoder_capture': 50, 'dispatch': 10}
+        self.assertEqual({key: value['mean_us'] for key, value in parts.items()}, expected)
+        self.assertEqual(sum(value['total_ms'] for value in parts.values()),
+                         steady['handoff_to_device_run']['total_ms'])
+        self.assertEqual(report['frames'], 2)
+        self.assertEqual(steady['command_to_irq_by_type']['p']['mean_us'], 1000)
+
+    def test_work_overlapping_previous_encoding_is_not_idle(self):
+        cases = [(900, 1100, 1230, 0, 70, 130),
+                 (800, 900, 1230, 0, 0, 200),
+                 (800, 900, 1000, 0, 0, 0)]
+        for selection, completion, source, selected, converted, userspace in cases:
+            with self.subTest(source=source, completion=completion):
+                report = self.analyze(self.trace(selection, completion, source))
+                parts = report['steady_state']['idle_components']
+                self.assertEqual(parts['capture_selection']['mean_us'], selected)
+                self.assertEqual(parts['conversion']['mean_us'], converted)
+                self.assertEqual(parts['completed_to_source']['mean_us'], userspace)
+                self.assertEqual(parts['encoder_capture']['mean_us'], 1280 - max(1030, source))
+
+    def test_warmup_and_equal_cross_cpu_timestamps(self):
+        report = self.analyze(warmup=1)
+        self.assertEqual(report['steady_state']['frames'], 1)
+        self.assertEqual(report['steady_state']['command_to_irq_by_type']['idr']['samples'], 0)
+        self.assertEqual(self.analyze(warmup=2)['steady_state']['gaps'], [])
+        trace = self.trace(1230, 1230)
+        # Keep equal-time events in recorded order while scrambling CPU batches.
+        lines = trace.splitlines()
+        trace = '\n'.join(lines[::2] + lines[1::2])
+        parts = self.analyze(trace)['steady_state']['idle_components']
+        self.assertEqual(parts['capture_selection']['mean_us'], 200)
+        self.assertEqual(parts['conversion']['mean_us'], 0)
+        self.assertEqual(parts['completed_to_source']['mean_us'], 0)
+
+    def test_missing_failed_restarted_and_mismatched_chains_are_rejected(self):
+        trace = self.trace()
+        changes = [trace.replace(capture(1180, 1, True, cookie=-1) + '\n', ''),
+                   trace.replace(capture(1130, 1, cookie=-1) + '\n', ''),
+                   trace.replace(capture(1180, 1, True, cookie=-1), capture(1180, 0, True, cookie=-1)),
+                   trace.replace(capture(1180, 1, True, cookie=-1), capture(1180, 1, True, slot=1, cookie=-1)),
+                   trace.replace(capture(1180, 1, True, cookie=-1), capture(1180, 1, True, cookie=-1, result=-5)),
+                   trace.replace(job(1230, 0, 1, 0, queue_type=10) + '\n', ''),
+                   self.trace(completion=1240), self.trace(source=1300),
+                   trace + '\n' + capture(0, 0, minor=2),
+                   trace + '\n' + command(100, 0, 3, ctx='b') + '\n' +
+                   command(200, 1, 9, ctx='b') + '\n' + command(210, 2, 9, ctx='b')]
+        for altered in changes:
+            with self.subTest(trace=altered), self.assertRaises(ValueError):
+                self.analyze(altered)
+        with self.assertRaises(ValueError):
+            self.analyze(warmup=-1)
+
+    def test_encoder_only_analysis_remains_available(self):
+        report = ANALYZE(self.trace(), STATS)
+        self.assertEqual(report['picture_commands'], 2)
+        self.assertNotIn('capture_supply', report)
