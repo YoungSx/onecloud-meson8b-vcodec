@@ -7998,3 +7998,44 @@ compose 候选文件的激活失败已恢复原应用，后续将 compose 与工
     消费者归零、根目录 RW 与 ext4 错误 0），恢复计时器已停止，保留
     `/opt/meson8b-vcodec/rollback-v0.6.48-from-v0.6.49-f29d795`。
   - 1.3×（≤46.15 s）、长稳、#34 与独立启动失败恢复仍开放。
+
+## v0.6.50 H.264 解码输入元数据稀疏事务优化
+
+- **发行身份**：标签 [v0.6.50](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.50)，
+  源 `d86e3ce40d97f53e5bc4f5a64c9e21c9410e395f`，main CI `52585638337` 与
+  tag Release `52590435451` 全部通过；运行包与源码包与 main CI 产物逐字节
+  一致（运行包 SHA-256
+  `c32a5731399702f4003d48c7578345b3118ba4acaf0cfb74f1b754c4a53ad68c`，
+  源码包 SHA-256
+  `640fc7f4884d7836a3cb93b09e8a6436b120c4d0289ae19e3889485257fce644`）。
+- **变更范围**：[h264-order.h](../vdec/h264-order.h)、
+  [h264-metadata.h](../vdec/h264-metadata.h)、
+  [h264-input.h](../vdec/h264-input.h)、
+  [h264-output.h](../vdec/h264-output.h) 与
+  [codec_h264.c](../vdec/codec_h264.c) 消除 H.264 输入元数据整表拷贝与
+  2048 槽全表线性扫描，并同步更新导出内核补丁
+  `patches/0001-meson8b-runtime-codecs.patch`。本机 `make test` 通过
+  **467/467** 与全部 C/NEON/文档检查。
+- **实机验收与部署**（12-29 19:27:17 UTC 接受热部署，未改 `/boot`、内核、
+  时钟、CMA 或 OpenList 镜像；原件按仓库规则在设备外校验归档）：
+  - `trial` 试运行与正式在役的 60/1800 帧（30 段、8 MiB DMA 预留、零 CPU
+    帧复制）均通过容器内官方 FFmpeg 8.1.3 独立解码核验（同 `v0.6.49`，
+    `psnr` 前两路加不改像素的 `setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`）：
+    - 试运行 1800 帧：最低 Y/U/V PSNR `35.11/43.01/36.92 dB`，PCM SNR
+      `49.73 dB`、相关系数 `0.999995`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 **`44.708 s`**（`endlist` `6.667 s`、`play` `0.606 s`）。
+    - 正式 60 帧：最低 Y/U/V PSNR `35.73/43.01/36.96 dB`，PCM SNR
+      `38.93 dB`、相关系数 `0.999937`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 `7.186 s`（`endlist` `7.129 s`、`play` `0.601 s`）。
+    - 正式 1800 帧：最低 Y/U/V PSNR `35.11/43.01/36.92 dB`，PCM SNR
+      `49.73 dB`、相关系数 `0.999995`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 `50.952 s`（`endlist` `11.771 s`、`play` `1.615 s`）。
+  - 普通 FFmpeg 路径（官方 8.1.3）：MKV/TS 硬解各 `12/12`、HEVC 短片
+    `10/10` 平面与相对 PTS 全部精确一致；H.264 硬转码 `12/12` 最低 Y/U/V
+    PSNR `44.73/43.62/42.71 dB`。
+  - 已完成 `trial` 自动回退 `v0.6.49` 演练与两轮最终健康检查（包/模块
+    `build-id`/`cookie`、`boot_id`、受保护文件、服务/容器、HTTP、帧池/
+    消费者归零、根目录 RW 与 ext4 错误 0），恢复计时器已停止，保留
+    `/opt/meson8b-vcodec/rollback-v0.6.49-from-v0.6.50`。
+  - 单次试运行低于 `46.15 s` 不代表稳定达标；持续 1.3×、长稳、#34 与独立
+    启动失败恢复仍开放。
