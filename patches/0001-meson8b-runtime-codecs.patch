@@ -521,7 +521,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_h264.c
-@@ -0,0 +1,871 @@
+@@ -0,0 +1,875 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2019 BayLibre, SAS
@@ -1268,14 +1268,18 @@
 +		frames[i].status = amvdec_read_dos(core, AV_SCRATCH_1 + i * 4);
 +		frames[i].offset = (frames[i].status >> OFFSET_BIT) & OFFSET_MASK;
 +		frames[i].offset |= get_offset_msb(core, i);
-+		frames[i].has_timestamp = amvdec_timestamp_for_offset(sess,
-+			frames[i].offset, &frames[i].timestamp);
-+		if (trace_h264_picture_ready_enabled())
++		if (trace_h264_picture_ready_enabled()) {
++			frames[i].has_timestamp = amvdec_timestamp_for_offset(sess,
++				frames[i].offset, &frames[i].timestamp);
 +			trace_h264_picture_ready(core->vdev_dec->minor, i,
 +						 frames[i].status & BUF_IDX_MASK,
 +						 frames[i].offset, frames[i].status,
 +						 frames[i].has_timestamp,
 +						 frames[i].has_timestamp ? frames[i].timestamp : 0);
++		} else {
++			frames[i].has_timestamp = false;
++			frames[i].timestamp = 0;
++		}
 +	}
 +	/* V4L2 timestamps may be opaque AU cookies. Keep firmware display order. */
 +	for (i = 0; i < num_frames; i++) {
@@ -15922,7 +15926,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-input.h
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,353 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/* The codec lock serializes staged input, completion and cancellation. */
 +#ifndef MESON8B_H264_INPUT_H
@@ -15952,6 +15956,7 @@
 +	struct h264_order_event event;
 +	struct h264_input_stamp stamp;
 +	u64 id;
++	u32 slot_idx;
 +	bool pair;
 +};
 +
@@ -16008,23 +16013,130 @@
 +	return 0;
 +}
 +
++static inline void h264_order_parameters_sync_dirty(struct h264_order_parameters *dst,
++						    struct h264_order_parameters *src)
++{
++	u32 mask, id, w;
++
++	mask = src->sps_dirty;
++	while (mask) {
++		id = __builtin_ctz(mask);
++		dst->sps[id] = src->sps[id];
++		mask &= mask - 1;
++	}
++	src->sps_dirty = 0;
++	for (w = 0; w < 8; w++) {
++		mask = src->pps_dirty[w];
++		while (mask) {
++			id = (w << 5) | __builtin_ctz(mask);
++			dst->pps[id] = src->pps[id];
++			mask &= mask - 1;
++		}
++		src->pps_dirty[w] = 0;
++	}
++}
++
++static inline void h264_order_parameters_restore_dirty(struct h264_order_parameters *work,
++						       const struct h264_order_parameters *live)
++{
++	u32 mask, id, w;
++
++	mask = work->sps_dirty;
++	while (mask) {
++		id = __builtin_ctz(mask);
++		work->sps[id] = live->sps[id];
++		mask &= mask - 1;
++	}
++	work->sps_dirty = 0;
++	for (w = 0; w < 8; w++) {
++		mask = work->pps_dirty[w];
++		while (mask) {
++			id = (w << 5) | __builtin_ctz(mask);
++			work->pps[id] = live->pps[id];
++			mask &= mask - 1;
++		}
++		work->pps_dirty[w] = 0;
++	}
++}
++
++/* Copy parser runtime state and only the live prefix slice; parameters stay
++ * synchronized sparsely through sps_dirty/pps_dirty.
++ */
++static inline void h264_input_bank_copy_state(struct h264_input_bank *dst,
++					      const struct h264_input_bank *src)
++{
++	const struct h264_annexb *sp = &src->parser;
++	struct h264_annexb *dp = &dst->parser;
++
++	dp->history = sp->history;
++	dp->last = sp->last;
++	if (sp->length)
++		memcpy(dp->prefix, sp->prefix, sp->length);
++	dp->epoch = sp->epoch;
++	dp->nal_cookie = sp->nal_cookie;
++	memcpy(dp->zero_cookie, sp->zero_cookie, sizeof(dp->zero_cookie));
++	dp->length = sp->length;
++	dp->zeros = sp->zeros;
++	dp->nal_offset = sp->nal_offset;
++	dp->nal_start = sp->nal_start;
++	dp->au_start = sp->au_start;
++	dp->next_attempt = sp->next_attempt;
++	memcpy(dp->zero_offset, sp->zero_offset, sizeof(dp->zero_offset));
++	dp->error = sp->error;
++	dp->started = sp->started;
++	dp->done = sp->done;
++	dp->have_last = sp->have_last;
++	dp->boundary = sp->boundary;
++	dp->idr_paired = sp->idr_paired;
++	dp->ended = sp->ended;
++	dp->au_pending = sp->au_pending;
++	memcpy(dst->owners, src->owners, sizeof(dst->owners));
++	dst->serial = src->serial;
++}
++
 +static inline int h264_input_prepare(struct h264_input_tx *tx, const struct h264_metadata *q,
 +				     const u8 *data, u32 size, u32 offset, bool end,
 +				     const struct h264_input_stamp *stamp)
 +{
-+	u32 i;
++	u32 i, seen, limit, trial_last_idx = 0;
 +	u64 token = 0;
 +	int ret;
 +
 +	if (!tx || !q || !q->entries || q->capacity > H264_METADATA_MAX || (!data && size) ||
 +	    (!stamp && size))
 +		return -EINVAL;
++	h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
++					    &tx->live.parser.parameters);
 +	tx->valid = false;
 +	tx->count = 0;
-+	tx->work = tx->live;
-+	tx->trial = *q;
-+	memcpy(tx->scratch, q->entries, sizeof(*q->entries) * q->capacity);
-+	tx->trial.entries = tx->scratch;
++	h264_input_bank_copy_state(&tx->work, &tx->live);
++	/* Compactly snapshot only active entries into tx->scratch (zero 304 KiB copy). */
++	limit = h264_metadata_scan_limit(q);
++	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
++		if (!q->entries[i].active)
++			continue;
++		if (q->have_last && q->entries[i].id == q->last_id)
++			trial_last_idx = seen;
++		tx->scratch[seen++] = q->entries[i];
++	}
++	if (seen != q->count)
++		return -EINVAL;
++	tx->trial = (struct h264_metadata){
++		.entries = tx->scratch,
++		.serial = q->serial,
++		.last_id = q->last_id,
++		.capacity = q->capacity,
++		.count = q->count,
++		.slots = q->slots,
++		.occupied = q->occupied,
++		.last_start = q->last_start,
++		.max_span = q->max_span,
++		.last_idx = trial_last_idx,
++		.high_water = seen,
++		.have_last = q->have_last,
++		.sealed = q->sealed,
++		.packed = true,
++	};
 +	for (i = 0; i < H264_INPUT_OWNERS; i++) {
 +		struct h264_input_owner *owner = &tx->work.owners[i];
 +
@@ -16048,38 +16160,52 @@
 +	}
 +	ret = h264_annexb_feed(&tx->work.parser, data, size, offset, token, end, h264_input_collect,
 +			       tx);
-+	if (ret)
++	if (ret) {
++		h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
++						    &tx->live.parser.parameters);
 +		return ret;
++	}
 +	tx->end = offset + size;
 +	if (tx->trial.have_last && !tx->trial.sealed) {
 +		ret = h264_metadata_advance(&tx->trial, tx->end);
-+		if (ret)
++		if (ret) {
++			h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
++							    &tx->live.parser.parameters);
 +			return ret;
++		}
 +	}
 +	if (end) {
 +		ret = h264_metadata_seal(&tx->trial);
-+		if (ret)
++		if (ret) {
++			h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
++							    &tx->live.parser.parameters);
 +			return ret;
++		}
 +	}
 +	tx->valid = true;
 +	return 0;
 +}
 +
-+/* The IRQ may consume old entries after prepare. Snapshot only at COMMIT and
-+ * append the staged new events; never install the stale admission snapshot.
-+ * Charge publishes the count before the caller unlocks visibility to IRQs.
++/* The IRQ may consume old entries after prepare. Append staged events directly
++ * with a sparse undo log (only touched slots are saved), never copying the full
++ * metadata table. Charge publishes the count before unlocking IRQ visibility.
 + */
 +static inline int h264_input_commit(struct h264_input_tx *tx, struct h264_metadata *q,
 +				    void (*charge)(void *, u32), void *opaque)
 +{
 +	struct h264_metadata before;
-+	u32 i, j, pictures = 0;
++	struct h264_metadata_entry saved_prev;
++	u32 i, prev_idx = 0, added = 0, pictures = 0;
++	bool had_prev = false;
 +	int ret = 0;
 +
 +	if (!tx || !q || !q->entries || !tx->valid || !charge)
 +		return -EINVAL;
 +	before = *q;
-+	memcpy(tx->scratch, q->entries, sizeof(*q->entries) * q->capacity);
++	if (!h264_metadata_last_index(q, &prev_idx)) {
++		saved_prev = q->entries[prev_idx];
++		had_prev = true;
++	}
 +	for (i = 0; i < tx->count; i++) {
 +		if (tx->events[i].pair) {
 +			ret = h264_metadata_pair(q, &tx->events[i].event);
@@ -16089,9 +16215,14 @@
 +				goto rollback;
 +			}
 +		} else {
-+			ret = h264_metadata_add(q, &tx->events[i].event);
++			u32 slot_idx = 0;
++
++			ret = h264_metadata_add_saved(q, &tx->events[i].event, &slot_idx,
++						      &tx->scratch[added]);
 +			if (ret)
 +				goto rollback;
++			tx->events[i].slot_idx = slot_idx;
++			added++;
 +			pictures++;
 +		}
 +	}
@@ -16107,26 +16238,34 @@
 +	}
 +	/* All fallible queue mutations have succeeded before side metadata changes. */
 +	for (i = 0; i < tx->count; i++)
-+		for (j = 0; j < q->capacity; j++) {
-+			if (!tx->events[i].pair && q->entries[j].active &&
-+			    q->entries[j].id == tx->events[i].id) {
-+				tx->stamps[j] = tx->events[i].stamp;
-+				break;
-+			}
-+		}
-+	tx->live = tx->work;
++		if (!tx->events[i].pair)
++			tx->stamps[tx->events[i].slot_idx] = tx->events[i].stamp;
++	h264_order_parameters_sync_dirty(&tx->live.parser.parameters,
++					 &tx->work.parser.parameters);
++	h264_input_bank_copy_state(&tx->live, &tx->work);
 +	tx->valid = false;
 +	charge(opaque, pictures);
 +	return 0;
 +rollback:
-+	memcpy(q->entries, tx->scratch, sizeof(*q->entries) * q->capacity);
++	for (i = tx->count; i > 0; i--) {
++		if (!tx->events[i - 1].pair && added) {
++			added--;
++			q->entries[tx->events[i - 1].slot_idx] = tx->scratch[added];
++		}
++	}
++	if (had_prev)
++		q->entries[prev_idx] = saved_prev;
 +	*q = before;
++	h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
++					    &tx->live.parser.parameters);
 +	tx->valid = false;
 +	return ret;
 +}
 +
 +static inline void h264_input_discard(struct h264_input_tx *tx)
 +{
++	h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
++					    &tx->live.parser.parameters);
 +	tx->valid = false;
 +}
 +
@@ -16135,6 +16274,7 @@
 +	u64 serial = tx->live.serial;
 +
 +	memset(&tx->live, 0, sizeof(tx->live));
++	memset(&tx->work, 0, sizeof(tx->work));
 +	tx->live.serial = serial;
 +	tx->valid = false;
 +	return h264_metadata_cancel(q);
@@ -16142,7 +16282,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-metadata.h
-@@ -0,0 +1,314 @@
+@@ -0,0 +1,413 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON8B_H264_METADATA_H
 +#define MESON8B_H264_METADATA_H
@@ -16164,8 +16304,43 @@
 +	struct h264_metadata_entry *entries;
 +	u64 serial, last_id;
 +	u32 capacity, count, slots, occupied, last_start, max_span;
-+	bool have_last, sealed;
++	u32 last_idx, high_water;
++	bool have_last, sealed, packed;
 +};
++
++static inline u32 h264_metadata_scan_limit(const struct h264_metadata *q)
++{
++	return q->packed ? q->high_water : q->capacity;
++}
++
++static inline int h264_metadata_last_index(const struct h264_metadata *q, u32 *out_idx)
++{
++	u32 i, seen, limit;
++
++	if (!q->have_last)
++		return -ENOENT;
++	if (q->last_idx < q->capacity && (!q->packed || q->last_idx < q->high_water)) {
++		const struct h264_metadata_entry *entry = &q->entries[q->last_idx];
++
++		if (entry->active && entry->id == q->last_id) {
++			*out_idx = q->last_idx;
++			return 0;
++		}
++	}
++	limit = h264_metadata_scan_limit(q);
++	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
++		const struct h264_metadata_entry *entry = &q->entries[i];
++
++		if (!entry->active)
++			continue;
++		seen++;
++		if (entry->id == q->last_id) {
++			*out_idx = i;
++			return 0;
++		}
++	}
++	return -ENOENT;
++}
 +
 +static inline int h264_metadata_init(struct h264_metadata *q,
 +				     struct h264_metadata_entry *storage,
@@ -16186,11 +16361,13 @@
 +	return (u32)(offset - e->event.au_offset) < (u32)(e->end - e->event.au_offset);
 +}
 +
-+static inline int h264_metadata_add(struct h264_metadata *q,
-+				    const struct h264_order_event *event)
++static inline int h264_metadata_add_saved(struct h264_metadata *q,
++					  const struct h264_order_event *event,
++					  u32 *out_idx,
++					  struct h264_metadata_entry *saved_slot)
 +{
 +	struct h264_metadata_entry *previous = NULL, *free = NULL;
-+	u32 i, span;
++	u32 i, seen, limit, span, free_idx = 0, prev_idx = 0;
 +
 +	if (!q || !event || !q->entries)
 +		return -EINVAL;
@@ -16208,22 +16385,38 @@
 +		    event->au_offset - q->last_start > q->max_span)
 +			return -EINVAL;
 +	}
-+	for (i = 0; i < q->capacity; i++) {
++	limit = h264_metadata_scan_limit(q);
++	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
 +		struct h264_metadata_entry *entry = &q->entries[i];
 +
 +		if (!entry->active) {
-+			if (!free)
++			if (!free) {
 +				free = entry;
++				free_idx = i;
++			}
 +		} else {
++			seen++;
 +			/* Keep every live range within one unambiguous offset window. */
 +			if (event->offset - entry->event.au_offset >= q->max_span)
 +				return -EAGAIN;
-+			if (entry->id == q->last_id)
++			if (q->have_last && entry->id == q->last_id) {
 +				previous = entry;
++				prev_idx = i;
++			}
 +		}
 +	}
-+	if (!free)
-+		return -EAGAIN;
++	if (!free) {
++		if (q->packed) {
++			if (q->high_water >= q->capacity)
++				return -EAGAIN;
++			free_idx = q->high_water;
++		} else {
++			if (i >= q->capacity)
++				return -EAGAIN;
++			free_idx = i;
++		}
++		free = &q->entries[free_idx];
++	}
 +	if (previous) {
 +		span = event->au_offset - previous->event.au_offset;
 +		if (span <= previous->event.offset - previous->event.au_offset)
@@ -16233,15 +16426,31 @@
 +			return -EINVAL;
 +		previous->end = event->au_offset;
 +		previous->closed = true;
++		(void)prev_idx;
 +	}
++	if (saved_slot)
++		*saved_slot = q->packed && free_idx >= q->high_water
++				      ? (struct h264_metadata_entry){0}
++				      : *free;
++	if (q->packed && free_idx == q->high_water)
++		q->high_water++;
 +	*free = (struct h264_metadata_entry) {
 +		.event = *event, .id = ++q->serial, .end = event->offset + 1, .active = true,
 +	};
 +	q->last_id = free->id;
++	q->last_idx = free_idx;
 +	q->last_start = event->au_offset;
 +	q->have_last = true;
 +	q->count++;
++	if (out_idx)
++		*out_idx = free_idx;
 +	return 0;
++}
++
++static inline int h264_metadata_add(struct h264_metadata *q,
++				    const struct h264_order_event *event)
++{
++	return h264_metadata_add_saved(q, event, NULL, NULL);
 +}
 +
 +/* Adjacent PAFF coalescing: adjacent complementary fields share one
@@ -16250,17 +16459,16 @@
 +static inline int h264_metadata_pair(struct h264_metadata *q, const struct h264_order_event *event)
 +{
 +	struct h264_metadata_entry *previous = NULL;
-+	u32 i, span;
++	u32 prev_idx, span;
 +
 +	if (!q || !event || !q->entries)
 +		return -EINVAL;
 +	if (q->sealed)
 +		return -EPIPE;
-+	for (i = 0; i < q->capacity; i++)
-+		if (q->entries[i].active && q->entries[i].id == q->last_id) {
-+			previous = &q->entries[i];
-+			break;
-+		}
++	if (!h264_metadata_last_index(q, &prev_idx)) {
++		q->last_idx = prev_idx;
++		previous = &q->entries[prev_idx];
++	}
 +	if (!previous || !previous->event.field || previous->event.field == 3)
 +		return 0;
 +	if ((event->field != 1 && event->field != 2) ||
@@ -16300,48 +16508,56 @@
 +/* Extend only the current AU to the submitted input watermark, before DMA kick. */
 +static inline int h264_metadata_advance(struct h264_metadata *q, u32 end)
 +{
-+	u32 i;
++	u32 i, seen, limit, prev_idx;
 +
 +	if (!q || !q->entries || !q->have_last || q->sealed)
 +		return -EINVAL;
 +	if (!((u32)(end - q->last_start)) || end - q->last_start > q->max_span)
 +		return -ERANGE;
-+	for (i = 0; i < q->capacity; i++) {
++	limit = h264_metadata_scan_limit(q);
++	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
 +		struct h264_metadata_entry *entry = &q->entries[i];
 +
-+		if (entry->active && end - entry->event.au_offset > q->max_span)
++		if (!entry->active)
++			continue;
++		seen++;
++		if (end - entry->event.au_offset > q->max_span)
 +			return -ERANGE;
 +	}
-+	for (i = 0; i < q->capacity; i++) {
-+		struct h264_metadata_entry *entry = &q->entries[i];
++	if (!h264_metadata_last_index(q, &prev_idx)) {
++		struct h264_metadata_entry *entry = &q->entries[prev_idx];
 +
-+		if (!entry->active || entry->id != q->last_id)
-+			continue;
++		q->last_idx = prev_idx;
 +		if (end - q->last_start < entry->end - q->last_start)
 +			return -EINVAL;
 +		entry->end = end;
-+		break;
 +	}
 +	return 0;
 +}
 +
-+static inline int h264_metadata_ready(struct h264_metadata *q, u32 offset, u32 slot)
++static inline int h264_metadata_ready_at(struct h264_metadata *q, u32 offset, u32 slot,
++					 u32 *out_idx)
 +{
 +	struct h264_metadata_entry *match = NULL;
-+	u32 i;
++	u32 i, seen, limit, match_idx = 0;
 +
 +	if (!q || !q->entries || slot >= q->slots)
 +		return -EINVAL;
 +	if (q->occupied & (1u << slot))
 +		return -EBUSY;
-+	for (i = 0; i < q->capacity; i++) {
++	limit = h264_metadata_scan_limit(q);
++	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
 +		struct h264_metadata_entry *entry = &q->entries[i];
 +
-+		if (!entry->active || !h264_metadata_contains(entry, offset))
++		if (!entry->active)
++			continue;
++		seen++;
++		if (!h264_metadata_contains(entry, offset))
 +			continue;
 +		if (match)
 +			return -EINVAL;
 +		match = entry;
++		match_idx = i;
 +	}
 +	if (!match)
 +		return -ENOENT;
@@ -16351,7 +16567,14 @@
 +	match->slot = slot;
 +	match->ready = true;
 +	q->occupied |= 1u << slot;
++	if (out_idx)
++		*out_idx = match_idx;
 +	return 0;
++}
++
++static inline int h264_metadata_ready(struct h264_metadata *q, u32 offset, u32 slot)
++{
++	return h264_metadata_ready_at(q, offset, slot, NULL);
 +}
 +
 +/* Orders the currently registered pictures only. Before calling, the decoder
@@ -16362,15 +16585,17 @@
 +				     struct h264_metadata_entry *output)
 +{
 +	struct h264_metadata_entry *first = NULL;
-+	u32 i;
++	u32 i, seen, limit;
 +
 +	if (!q || !q->entries || !output)
 +		return -EINVAL;
-+	for (i = 0; i < q->capacity; i++) {
++	limit = h264_metadata_scan_limit(q);
++	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
 +		struct h264_metadata_entry *entry = &q->entries[i];
 +
 +		if (!entry->active)
 +			continue;
++		seen++;
 +		if (!first || entry->event.epoch < first->event.epoch ||
 +		    (entry->event.epoch == first->event.epoch &&
 +		     (entry->event.poc.picture < first->event.poc.picture ||
@@ -16393,14 +16618,18 @@
 + */
 +static inline int h264_metadata_finish(struct h264_metadata *q, u64 id, bool delivered)
 +{
-+	u32 i;
++	u32 i, seen, limit;
 +
 +	if (!q || !q->entries || !id)
 +		return -EINVAL;
-+	for (i = 0; i < q->capacity; i++) {
++	limit = h264_metadata_scan_limit(q);
++	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
 +		struct h264_metadata_entry *entry = &q->entries[i];
 +
-+		if (!entry->active || entry->id != id)
++		if (!entry->active)
++			continue;
++		seen++;
++		if (entry->id != id)
 +			continue;
 +		if (!entry->held)
 +			return -EINVAL;
@@ -16425,17 +16654,24 @@
 + */
 +static inline int h264_metadata_seal(struct h264_metadata *q)
 +{
-+	u32 i;
++	u32 i, seen, limit, prev_idx;
 +
 +	if (!q || !q->entries)
 +		return -EINVAL;
-+	for (i = 0; i < q->capacity; i++)
-+		if (q->entries[i].active && !q->entries[i].discarded &&
-+		    (q->entries[i].event.field == 1 || q->entries[i].event.field == 2))
++	limit = h264_metadata_scan_limit(q);
++	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
++		const struct h264_metadata_entry *entry = &q->entries[i];
++
++		if (!entry->active)
++			continue;
++		seen++;
++		if (!entry->discarded &&
++		    (entry->event.field == 1 || entry->event.field == 2))
 +			return -EINVAL;
-+	for (i = 0; i < q->capacity; i++) {
-+		if (q->entries[i].active && q->entries[i].id == q->last_id)
-+			q->entries[i].closed = true;
++	}
++	if (!h264_metadata_last_index(q, &prev_idx)) {
++		q->last_idx = prev_idx;
++		q->entries[prev_idx].closed = true;
 +	}
 +	q->sealed = true;
 +	return 0;
@@ -16451,15 +16687,18 @@
 +	__builtin_memset(q->entries, 0, sizeof(*q->entries) * q->capacity);
 +	q->count = 0;
 +	q->occupied = 0;
++	q->last_idx = 0;
++	q->high_water = 0;
 +	q->have_last = false;
 +	q->sealed = false;
++	q->packed = false;
 +	return occupied;
 +}
 +
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-order.h
-@@ -0,0 +1,603 @@
+@@ -0,0 +1,607 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON8B_H264_ORDER_H
 +#define MESON8B_H264_ORDER_H
@@ -16539,6 +16778,8 @@
 +struct h264_order_parameters {
 +	struct h264_order_sps sps[32];
 +	struct h264_order_pps pps[256];
++	u32 sps_dirty;
++	u32 pps_dirty[8];
 +};
 +
 +struct h264_order_picture {
@@ -16790,6 +17031,7 @@
 +	if (b->error)
 +		return b->error;
 +	p->sps[s->id] = *s;
++	p->sps_dirty |= 1u << s->id;
 +	return 0;
 +}
 +
@@ -16861,6 +17103,7 @@
 +		return b->error;
 +	s.valid = true;
 +	p->pps[s.id] = s;
++	p->pps_dirty[s.id >> 5] |= 1u << (s.id & 31);
 +	return 0;
 +}
 +
@@ -17065,7 +17308,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-output.h
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,578 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/* H.264 input metadata and display ordering, serialized by the codec lock.
 + */
@@ -17226,13 +17469,16 @@
 +
 +	for (;;) {
 +		struct h264_metadata_entry *earliest = NULL;
-+		u32 i, known = 0;
++		u32 i, seen, limit = h264_metadata_scan_limit(&input->q), known = 0;
 +		bool closed = input->q.sealed;
 +
-+		for (i = 0; i < input->q.capacity; i++) {
++		for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
 +			struct h264_metadata_entry *entry = &input->entries[i];
 +
-+			if (!entry->active || entry->discarded ||
++			if (!entry->active)
++				continue;
++			seen++;
++			if (entry->discarded ||
 +			    (input->source_pending && entry->id >= input->source_id))
 +				continue;
 +			if (!earliest || entry->event.epoch < earliest->event.epoch ||
@@ -17246,10 +17492,13 @@
 +			return 0;
 +		if (input->source_pending && earliest->id >= input->source_id)
 +			return 0;
-+		for (i = 0; i < input->q.capacity; i++) {
++		for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
 +			struct h264_metadata_entry *entry = &input->entries[i];
 +
-+			if (!entry->active || entry->discarded)
++			if (!entry->active)
++				continue;
++			seen++;
++			if (entry->discarded)
 +				continue;
 +			if (entry->event.epoch > earliest->event.epoch)
 +				closed = true;
@@ -17276,17 +17525,30 @@
 +			return -EINVAL;
 +		picture = input->ready_picture[out.slot];
 +		picture.eos = input->q.sealed;
-+		for (i = 0; i < input->q.capacity; i++)
-+			if (input->entries[i].active && !input->entries[i].discarded &&
-+			    input->entries[i].id != out.id)
-+				picture.eos = false;
++		if (picture.eos) {
++			for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
++				if (!input->entries[i].active)
++					continue;
++				seen++;
++				if (!input->entries[i].discarded && input->entries[i].id != out.id) {
++					picture.eos = false;
++					break;
++				}
++			}
++		}
 +		if (input->source_pending && out.id < input->source_id) {
 +			bool last = true;
 +
-+			for (i = 0; i < input->q.capacity; i++)
-+				if (input->entries[i].active && input->entries[i].id != out.id &&
-+				    input->entries[i].id < input->source_id)
++			for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
++				if (!input->entries[i].active)
++					continue;
++				seen++;
++				if (input->entries[i].id != out.id &&
++				    input->entries[i].id < input->source_id) {
 +					last = false;
++					break;
++				}
++			}
 +			if (last) {
 +				picture.flags |= V4L2_BUF_FLAG_LAST;
 +				picture.restart = true;
@@ -17352,20 +17614,14 @@
 +		ret = -EALREADY;
 +		goto failed;
 +	}
-+	ret = h264_metadata_ready(&input->q, offset, slot);
++	ret = h264_metadata_ready_at(&input->q, offset, slot, &i);
 +
 +	if (ret)
 +		goto failed;
 +	input->completed_slots |= 1u << slot;
 +	input->completed_offset[slot] = offset;
-+	for (i = 0; i < input->q.capacity; i++) {
-+		if (input->entries[i].active && input->entries[i].ready &&
-+		    input->entries[i].slot == slot) {
-+			entry = &input->entries[i];
-+			break;
-+		}
-+	}
-+	if (!entry) {
++	entry = &input->entries[i];
++	if (!entry->active || !entry->ready || entry->slot != slot) {
 +		ret = -EINVAL;
 +		goto failed;
 +	}
@@ -17453,11 +17709,17 @@
 +		ret = codec_h264_publish_picture_locked(sess);
 +	if (!ret && !input->eos_sent) {
 +		bool display = false;
-+		u32 i;
++		u32 i, seen, limit = h264_metadata_scan_limit(&input->q);
 +
-+		for (i = 0; i < input->q.capacity; i++)
-+			if (input->entries[i].active && !input->entries[i].discarded)
++		for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
++			if (!input->entries[i].active)
++				continue;
++			seen++;
++			if (!input->entries[i].discarded) {
 +				display = true;
++				break;
++			}
++		}
 +		if (!display) {
 +			input->eos_sent = true;
 +			amvdec_flush_capture_buffers(sess);
@@ -17496,12 +17758,15 @@
 +static int codec_h264_discard_prior_locked(struct amvdec_session *sess, u64 id)
 +{
 +	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
-+	u32 i;
++	u32 i, seen, initial = input->q.count, limit = h264_metadata_scan_limit(&input->q);
 +
-+	for (i = 0; i < input->q.capacity; i++) {
++	for (i = 0, seen = 0; i < limit && seen < initial; i++) {
 +		struct h264_metadata_entry *e = &input->entries[i];
 +
-+		if (!e->active || e->id >= id)
++		if (!e->active)
++			continue;
++		seen++;
++		if (e->id >= id)
 +			continue;
 +		if (e->held)
 +			return -EINVAL;
@@ -17519,7 +17784,7 @@
 +static int codec_h264_source_prepare(struct amvdec_session *sess, u64 id)
 +{
 +	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
-+	u32 i;
++	u32 i, seen, limit;
 +	int ret = 0;
 +
 +	mutex_lock(&input->lock);
@@ -17527,10 +17792,14 @@
 +		ret = -EPIPE;
 +		goto out;
 +	}
-+	for (i = 0; i < input->q.capacity; i++) {
++	limit = h264_metadata_scan_limit(&input->q);
++	for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
 +		struct h264_metadata_entry *e = &input->entries[i];
 +
-+		if (!e->active || e->id >= id)
++		if (!e->active)
++			continue;
++		seen++;
++		if (e->id >= id)
 +			continue;
 +		if (!e->ready || e->held) {
 +			ret = -EAGAIN;
@@ -17580,9 +17849,19 @@
 +		return 0;
 +	}
 +	input->source_waiting = false;
-+	for (i = 0; i < input->q.capacity; i++)
-+		if (input->entries[i].active && input->entries[i].id < input->source_id)
-+			have_old = true;
++	{
++		u32 seen, limit = h264_metadata_scan_limit(&input->q);
++
++		for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
++			if (!input->entries[i].active)
++				continue;
++			seen++;
++			if (input->entries[i].id < input->source_id) {
++				have_old = true;
++				break;
++			}
++		}
++	}
 +	/* NEEDS_RESUME prevents same-size source notifications from bypassing LAST. */
 +	sess->status = STATUS_NEEDS_RESUME;
 +	sess->reference_width = input->source_geo.reference_width;
