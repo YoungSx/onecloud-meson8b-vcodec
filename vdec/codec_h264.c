@@ -744,14 +744,18 @@ static void codec_h264_frames_ready(struct amvdec_session *sess, u32 status)
 		frames[i].status = amvdec_read_dos(core, AV_SCRATCH_1 + i * 4);
 		frames[i].offset = (frames[i].status >> OFFSET_BIT) & OFFSET_MASK;
 		frames[i].offset |= get_offset_msb(core, i);
-		frames[i].has_timestamp = amvdec_timestamp_for_offset(sess,
-			frames[i].offset, &frames[i].timestamp);
-		if (trace_h264_picture_ready_enabled())
+		if (trace_h264_picture_ready_enabled()) {
+			frames[i].has_timestamp = amvdec_timestamp_for_offset(sess,
+				frames[i].offset, &frames[i].timestamp);
 			trace_h264_picture_ready(core->vdev_dec->minor, i,
 						 frames[i].status & BUF_IDX_MASK,
 						 frames[i].offset, frames[i].status,
 						 frames[i].has_timestamp,
 						 frames[i].has_timestamp ? frames[i].timestamp : 0);
+		} else {
+			frames[i].has_timestamp = false;
+			frames[i].timestamp = 0;
+		}
 	}
 	/* V4L2 timestamps may be opaque AU cookies. Keep firmware display order. */
 	for (i = 0; i < num_frames; i++) {

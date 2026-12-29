@@ -77,6 +77,8 @@ struct h264_order_pps {
 struct h264_order_parameters {
 	struct h264_order_sps sps[32];
 	struct h264_order_pps pps[256];
+	u32 sps_dirty;
+	u32 pps_dirty[8];
 };
 
 struct h264_order_picture {
@@ -328,6 +330,7 @@ static inline int h264_order_sps_parse(struct h264_order_parameters *p,
 	if (b->error)
 		return b->error;
 	p->sps[s->id] = *s;
+	p->sps_dirty |= 1u << s->id;
 	return 0;
 }
 
@@ -399,6 +402,7 @@ static inline int h264_order_pps_parse(struct h264_order_parameters *p,
 		return b->error;
 	s.valid = true;
 	p->pps[s.id] = s;
+	p->pps_dirty[s.id >> 5] |= 1u << (s.id & 31);
 	return 0;
 }
 

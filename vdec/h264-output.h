@@ -158,13 +158,16 @@ static int codec_h264_publish_picture_locked(struct amvdec_session *sess)
 
 	for (;;) {
 		struct h264_metadata_entry *earliest = NULL;
-		u32 i, known = 0;
+		u32 i, seen, limit = h264_metadata_scan_limit(&input->q), known = 0;
 		bool closed = input->q.sealed;
 
-		for (i = 0; i < input->q.capacity; i++) {
+		for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
 			struct h264_metadata_entry *entry = &input->entries[i];
 
-			if (!entry->active || entry->discarded ||
+			if (!entry->active)
+				continue;
+			seen++;
+			if (entry->discarded ||
 			    (input->source_pending && entry->id >= input->source_id))
 				continue;
 			if (!earliest || entry->event.epoch < earliest->event.epoch ||
@@ -178,10 +181,13 @@ static int codec_h264_publish_picture_locked(struct amvdec_session *sess)
 			return 0;
 		if (input->source_pending && earliest->id >= input->source_id)
 			return 0;
-		for (i = 0; i < input->q.capacity; i++) {
+		for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
 			struct h264_metadata_entry *entry = &input->entries[i];
 
-			if (!entry->active || entry->discarded)
+			if (!entry->active)
+				continue;
+			seen++;
+			if (entry->discarded)
 				continue;
 			if (entry->event.epoch > earliest->event.epoch)
 				closed = true;
@@ -208,17 +214,30 @@ static int codec_h264_publish_picture_locked(struct amvdec_session *sess)
 			return -EINVAL;
 		picture = input->ready_picture[out.slot];
 		picture.eos = input->q.sealed;
-		for (i = 0; i < input->q.capacity; i++)
-			if (input->entries[i].active && !input->entries[i].discarded &&
-			    input->entries[i].id != out.id)
-				picture.eos = false;
+		if (picture.eos) {
+			for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
+				if (!input->entries[i].active)
+					continue;
+				seen++;
+				if (!input->entries[i].discarded && input->entries[i].id != out.id) {
+					picture.eos = false;
+					break;
+				}
+			}
+		}
 		if (input->source_pending && out.id < input->source_id) {
 			bool last = true;
 
-			for (i = 0; i < input->q.capacity; i++)
-				if (input->entries[i].active && input->entries[i].id != out.id &&
-				    input->entries[i].id < input->source_id)
+			for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
+				if (!input->entries[i].active)
+					continue;
+				seen++;
+				if (input->entries[i].id != out.id &&
+				    input->entries[i].id < input->source_id) {
 					last = false;
+					break;
+				}
+			}
 			if (last) {
 				picture.flags |= V4L2_BUF_FLAG_LAST;
 				picture.restart = true;
@@ -284,20 +303,14 @@ static void codec_h264_picture_done(struct amvdec_session *sess, u32 slot, u32 o
 		ret = -EALREADY;
 		goto failed;
 	}
-	ret = h264_metadata_ready(&input->q, offset, slot);
+	ret = h264_metadata_ready_at(&input->q, offset, slot, &i);
 
 	if (ret)
 		goto failed;
 	input->completed_slots |= 1u << slot;
 	input->completed_offset[slot] = offset;
-	for (i = 0; i < input->q.capacity; i++) {
-		if (input->entries[i].active && input->entries[i].ready &&
-		    input->entries[i].slot == slot) {
-			entry = &input->entries[i];
-			break;
-		}
-	}
-	if (!entry) {
+	entry = &input->entries[i];
+	if (!entry->active || !entry->ready || entry->slot != slot) {
 		ret = -EINVAL;
 		goto failed;
 	}
@@ -385,11 +398,17 @@ static int codec_h264_input_seal(struct amvdec_session *sess)
 		ret = codec_h264_publish_picture_locked(sess);
 	if (!ret && !input->eos_sent) {
 		bool display = false;
-		u32 i;
+		u32 i, seen, limit = h264_metadata_scan_limit(&input->q);
 
-		for (i = 0; i < input->q.capacity; i++)
-			if (input->entries[i].active && !input->entries[i].discarded)
+		for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
+			if (!input->entries[i].active)
+				continue;
+			seen++;
+			if (!input->entries[i].discarded) {
 				display = true;
+				break;
+			}
+		}
 		if (!display) {
 			input->eos_sent = true;
 			amvdec_flush_capture_buffers(sess);
@@ -428,12 +447,15 @@ static u32 codec_h264_input_cancel(struct amvdec_session *sess)
 static int codec_h264_discard_prior_locked(struct amvdec_session *sess, u64 id)
 {
 	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
-	u32 i;
+	u32 i, seen, initial = input->q.count, limit = h264_metadata_scan_limit(&input->q);
 
-	for (i = 0; i < input->q.capacity; i++) {
+	for (i = 0, seen = 0; i < limit && seen < initial; i++) {
 		struct h264_metadata_entry *e = &input->entries[i];
 
-		if (!e->active || e->id >= id)
+		if (!e->active)
+			continue;
+		seen++;
+		if (e->id >= id)
 			continue;
 		if (e->held)
 			return -EINVAL;
@@ -451,7 +473,7 @@ static int codec_h264_discard_prior_locked(struct amvdec_session *sess, u64 id)
 static int codec_h264_source_prepare(struct amvdec_session *sess, u64 id)
 {
 	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
-	u32 i;
+	u32 i, seen, limit;
 	int ret = 0;
 
 	mutex_lock(&input->lock);
@@ -459,10 +481,14 @@ static int codec_h264_source_prepare(struct amvdec_session *sess, u64 id)
 		ret = -EPIPE;
 		goto out;
 	}
-	for (i = 0; i < input->q.capacity; i++) {
+	limit = h264_metadata_scan_limit(&input->q);
+	for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
 		struct h264_metadata_entry *e = &input->entries[i];
 
-		if (!e->active || e->id >= id)
+		if (!e->active)
+			continue;
+		seen++;
+		if (e->id >= id)
 			continue;
 		if (!e->ready || e->held) {
 			ret = -EAGAIN;
@@ -512,9 +538,19 @@ static int codec_h264_source_continue(struct amvdec_session *sess)
 		return 0;
 	}
 	input->source_waiting = false;
-	for (i = 0; i < input->q.capacity; i++)
-		if (input->entries[i].active && input->entries[i].id < input->source_id)
-			have_old = true;
+	{
+		u32 seen, limit = h264_metadata_scan_limit(&input->q);
+
+		for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
+			if (!input->entries[i].active)
+				continue;
+			seen++;
+			if (input->entries[i].id < input->source_id) {
+				have_old = true;
+				break;
+			}
+		}
+	}
 	/* NEEDS_RESUME prevents same-size source notifications from bypassing LAST. */
 	sess->status = STATUS_NEEDS_RESUME;
 	sess->reference_width = input->source_geo.reference_width;

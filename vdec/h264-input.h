@@ -27,6 +27,7 @@ struct h264_input_event {
 	struct h264_order_event event;
 	struct h264_input_stamp stamp;
 	u64 id;
+	u32 slot_idx;
 	bool pair;
 };
 
@@ -83,23 +84,130 @@ static inline int h264_input_collect(void *opaque, const struct h264_order_event
 	return 0;
 }
 
+static inline void h264_order_parameters_sync_dirty(struct h264_order_parameters *dst,
+						    struct h264_order_parameters *src)
+{
+	u32 mask, id, w;
+
+	mask = src->sps_dirty;
+	while (mask) {
+		id = __builtin_ctz(mask);
+		dst->sps[id] = src->sps[id];
+		mask &= mask - 1;
+	}
+	src->sps_dirty = 0;
+	for (w = 0; w < 8; w++) {
+		mask = src->pps_dirty[w];
+		while (mask) {
+			id = (w << 5) | __builtin_ctz(mask);
+			dst->pps[id] = src->pps[id];
+			mask &= mask - 1;
+		}
+		src->pps_dirty[w] = 0;
+	}
+}
+
+static inline void h264_order_parameters_restore_dirty(struct h264_order_parameters *work,
+						       const struct h264_order_parameters *live)
+{
+	u32 mask, id, w;
+
+	mask = work->sps_dirty;
+	while (mask) {
+		id = __builtin_ctz(mask);
+		work->sps[id] = live->sps[id];
+		mask &= mask - 1;
+	}
+	work->sps_dirty = 0;
+	for (w = 0; w < 8; w++) {
+		mask = work->pps_dirty[w];
+		while (mask) {
+			id = (w << 5) | __builtin_ctz(mask);
+			work->pps[id] = live->pps[id];
+			mask &= mask - 1;
+		}
+		work->pps_dirty[w] = 0;
+	}
+}
+
+/* Copy parser runtime state and only the live prefix slice; parameters stay
+ * synchronized sparsely through sps_dirty/pps_dirty.
+ */
+static inline void h264_input_bank_copy_state(struct h264_input_bank *dst,
+					      const struct h264_input_bank *src)
+{
+	const struct h264_annexb *sp = &src->parser;
+	struct h264_annexb *dp = &dst->parser;
+
+	dp->history = sp->history;
+	dp->last = sp->last;
+	if (sp->length)
+		memcpy(dp->prefix, sp->prefix, sp->length);
+	dp->epoch = sp->epoch;
+	dp->nal_cookie = sp->nal_cookie;
+	memcpy(dp->zero_cookie, sp->zero_cookie, sizeof(dp->zero_cookie));
+	dp->length = sp->length;
+	dp->zeros = sp->zeros;
+	dp->nal_offset = sp->nal_offset;
+	dp->nal_start = sp->nal_start;
+	dp->au_start = sp->au_start;
+	dp->next_attempt = sp->next_attempt;
+	memcpy(dp->zero_offset, sp->zero_offset, sizeof(dp->zero_offset));
+	dp->error = sp->error;
+	dp->started = sp->started;
+	dp->done = sp->done;
+	dp->have_last = sp->have_last;
+	dp->boundary = sp->boundary;
+	dp->idr_paired = sp->idr_paired;
+	dp->ended = sp->ended;
+	dp->au_pending = sp->au_pending;
+	memcpy(dst->owners, src->owners, sizeof(dst->owners));
+	dst->serial = src->serial;
+}
+
 static inline int h264_input_prepare(struct h264_input_tx *tx, const struct h264_metadata *q,
 				     const u8 *data, u32 size, u32 offset, bool end,
 				     const struct h264_input_stamp *stamp)
 {
-	u32 i;
+	u32 i, seen, limit, trial_last_idx = 0;
 	u64 token = 0;
 	int ret;
 
 	if (!tx || !q || !q->entries || q->capacity > H264_METADATA_MAX || (!data && size) ||
 	    (!stamp && size))
 		return -EINVAL;
+	h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
+					    &tx->live.parser.parameters);
 	tx->valid = false;
 	tx->count = 0;
-	tx->work = tx->live;
-	tx->trial = *q;
-	memcpy(tx->scratch, q->entries, sizeof(*q->entries) * q->capacity);
-	tx->trial.entries = tx->scratch;
+	h264_input_bank_copy_state(&tx->work, &tx->live);
+	/* Compactly snapshot only active entries into tx->scratch (zero 304 KiB copy). */
+	limit = h264_metadata_scan_limit(q);
+	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
+		if (!q->entries[i].active)
+			continue;
+		if (q->have_last && q->entries[i].id == q->last_id)
+			trial_last_idx = seen;
+		tx->scratch[seen++] = q->entries[i];
+	}
+	if (seen != q->count)
+		return -EINVAL;
+	tx->trial = (struct h264_metadata){
+		.entries = tx->scratch,
+		.serial = q->serial,
+		.last_id = q->last_id,
+		.capacity = q->capacity,
+		.count = q->count,
+		.slots = q->slots,
+		.occupied = q->occupied,
+		.last_start = q->last_start,
+		.max_span = q->max_span,
+		.last_idx = trial_last_idx,
+		.high_water = seen,
+		.have_last = q->have_last,
+		.sealed = q->sealed,
+		.packed = true,
+	};
 	for (i = 0; i < H264_INPUT_OWNERS; i++) {
 		struct h264_input_owner *owner = &tx->work.owners[i];
 
@@ -123,38 +231,52 @@ static inline int h264_input_prepare(struct h264_input_tx *tx, const struct h264
 	}
 	ret = h264_annexb_feed(&tx->work.parser, data, size, offset, token, end, h264_input_collect,
 			       tx);
-	if (ret)
+	if (ret) {
+		h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
+						    &tx->live.parser.parameters);
 		return ret;
+	}
 	tx->end = offset + size;
 	if (tx->trial.have_last && !tx->trial.sealed) {
 		ret = h264_metadata_advance(&tx->trial, tx->end);
-		if (ret)
+		if (ret) {
+			h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
+							    &tx->live.parser.parameters);
 			return ret;
+		}
 	}
 	if (end) {
 		ret = h264_metadata_seal(&tx->trial);
-		if (ret)
+		if (ret) {
+			h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
+							    &tx->live.parser.parameters);
 			return ret;
+		}
 	}
 	tx->valid = true;
 	return 0;
 }
 
-/* The IRQ may consume old entries after prepare. Snapshot only at COMMIT and
- * append the staged new events; never install the stale admission snapshot.
- * Charge publishes the count before the caller unlocks visibility to IRQs.
+/* The IRQ may consume old entries after prepare. Append staged events directly
+ * with a sparse undo log (only touched slots are saved), never copying the full
+ * metadata table. Charge publishes the count before unlocking IRQ visibility.
  */
 static inline int h264_input_commit(struct h264_input_tx *tx, struct h264_metadata *q,
 				    void (*charge)(void *, u32), void *opaque)
 {
 	struct h264_metadata before;
-	u32 i, j, pictures = 0;
+	struct h264_metadata_entry saved_prev;
+	u32 i, prev_idx = 0, added = 0, pictures = 0;
+	bool had_prev = false;
 	int ret = 0;
 
 	if (!tx || !q || !q->entries || !tx->valid || !charge)
 		return -EINVAL;
 	before = *q;
-	memcpy(tx->scratch, q->entries, sizeof(*q->entries) * q->capacity);
+	if (!h264_metadata_last_index(q, &prev_idx)) {
+		saved_prev = q->entries[prev_idx];
+		had_prev = true;
+	}
 	for (i = 0; i < tx->count; i++) {
 		if (tx->events[i].pair) {
 			ret = h264_metadata_pair(q, &tx->events[i].event);
@@ -164,9 +286,14 @@ static inline int h264_input_commit(struct h264_input_tx *tx, struct h264_metada
 				goto rollback;
 			}
 		} else {
-			ret = h264_metadata_add(q, &tx->events[i].event);
+			u32 slot_idx = 0;
+
+			ret = h264_metadata_add_saved(q, &tx->events[i].event, &slot_idx,
+						      &tx->scratch[added]);
 			if (ret)
 				goto rollback;
+			tx->events[i].slot_idx = slot_idx;
+			added++;
 			pictures++;
 		}
 	}
@@ -182,26 +309,34 @@ static inline int h264_input_commit(struct h264_input_tx *tx, struct h264_metada
 	}
 	/* All fallible queue mutations have succeeded before side metadata changes. */
 	for (i = 0; i < tx->count; i++)
-		for (j = 0; j < q->capacity; j++) {
-			if (!tx->events[i].pair && q->entries[j].active &&
-			    q->entries[j].id == tx->events[i].id) {
-				tx->stamps[j] = tx->events[i].stamp;
-				break;
-			}
-		}
-	tx->live = tx->work;
+		if (!tx->events[i].pair)
+			tx->stamps[tx->events[i].slot_idx] = tx->events[i].stamp;
+	h264_order_parameters_sync_dirty(&tx->live.parser.parameters,
+					 &tx->work.parser.parameters);
+	h264_input_bank_copy_state(&tx->live, &tx->work);
 	tx->valid = false;
 	charge(opaque, pictures);
 	return 0;
 rollback:
-	memcpy(q->entries, tx->scratch, sizeof(*q->entries) * q->capacity);
+	for (i = tx->count; i > 0; i--) {
+		if (!tx->events[i - 1].pair && added) {
+			added--;
+			q->entries[tx->events[i - 1].slot_idx] = tx->scratch[added];
+		}
+	}
+	if (had_prev)
+		q->entries[prev_idx] = saved_prev;
 	*q = before;
+	h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
+					    &tx->live.parser.parameters);
 	tx->valid = false;
 	return ret;
 }
 
 static inline void h264_input_discard(struct h264_input_tx *tx)
 {
+	h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
+					    &tx->live.parser.parameters);
 	tx->valid = false;
 }
 
@@ -210,6 +345,7 @@ static inline u32 h264_input_cancel(struct h264_input_tx *tx, struct h264_metada
 	u64 serial = tx->live.serial;
 
 	memset(&tx->live, 0, sizeof(tx->live));
+	memset(&tx->work, 0, sizeof(tx->work));
 	tx->live.serial = serial;
 	tx->valid = false;
 	return h264_metadata_cancel(q);

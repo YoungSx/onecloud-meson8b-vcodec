@@ -19,8 +19,43 @@ struct h264_metadata {
 	struct h264_metadata_entry *entries;
 	u64 serial, last_id;
 	u32 capacity, count, slots, occupied, last_start, max_span;
-	bool have_last, sealed;
+	u32 last_idx, high_water;
+	bool have_last, sealed, packed;
 };
+
+static inline u32 h264_metadata_scan_limit(const struct h264_metadata *q)
+{
+	return q->packed ? q->high_water : q->capacity;
+}
+
+static inline int h264_metadata_last_index(const struct h264_metadata *q, u32 *out_idx)
+{
+	u32 i, seen, limit;
+
+	if (!q->have_last)
+		return -ENOENT;
+	if (q->last_idx < q->capacity && (!q->packed || q->last_idx < q->high_water)) {
+		const struct h264_metadata_entry *entry = &q->entries[q->last_idx];
+
+		if (entry->active && entry->id == q->last_id) {
+			*out_idx = q->last_idx;
+			return 0;
+		}
+	}
+	limit = h264_metadata_scan_limit(q);
+	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
+		const struct h264_metadata_entry *entry = &q->entries[i];
+
+		if (!entry->active)
+			continue;
+		seen++;
+		if (entry->id == q->last_id) {
+			*out_idx = i;
+			return 0;
+		}
+	}
+	return -ENOENT;
+}
 
 static inline int h264_metadata_init(struct h264_metadata *q,
 				     struct h264_metadata_entry *storage,
@@ -41,11 +76,13 @@ static inline bool h264_metadata_contains(const struct h264_metadata_entry *e, u
 	return (u32)(offset - e->event.au_offset) < (u32)(e->end - e->event.au_offset);
 }
 
-static inline int h264_metadata_add(struct h264_metadata *q,
-				    const struct h264_order_event *event)
+static inline int h264_metadata_add_saved(struct h264_metadata *q,
+					  const struct h264_order_event *event,
+					  u32 *out_idx,
+					  struct h264_metadata_entry *saved_slot)
 {
 	struct h264_metadata_entry *previous = NULL, *free = NULL;
-	u32 i, span;
+	u32 i, seen, limit, span, free_idx = 0, prev_idx = 0;
 
 	if (!q || !event || !q->entries)
 		return -EINVAL;
@@ -63,22 +100,38 @@ static inline int h264_metadata_add(struct h264_metadata *q,
 		    event->au_offset - q->last_start > q->max_span)
 			return -EINVAL;
 	}
-	for (i = 0; i < q->capacity; i++) {
+	limit = h264_metadata_scan_limit(q);
+	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
 		struct h264_metadata_entry *entry = &q->entries[i];
 
 		if (!entry->active) {
-			if (!free)
+			if (!free) {
 				free = entry;
+				free_idx = i;
+			}
 		} else {
+			seen++;
 			/* Keep every live range within one unambiguous offset window. */
 			if (event->offset - entry->event.au_offset >= q->max_span)
 				return -EAGAIN;
-			if (entry->id == q->last_id)
+			if (q->have_last && entry->id == q->last_id) {
 				previous = entry;
+				prev_idx = i;
+			}
 		}
 	}
-	if (!free)
-		return -EAGAIN;
+	if (!free) {
+		if (q->packed) {
+			if (q->high_water >= q->capacity)
+				return -EAGAIN;
+			free_idx = q->high_water;
+		} else {
+			if (i >= q->capacity)
+				return -EAGAIN;
+			free_idx = i;
+		}
+		free = &q->entries[free_idx];
+	}
 	if (previous) {
 		span = event->au_offset - previous->event.au_offset;
 		if (span <= previous->event.offset - previous->event.au_offset)
@@ -88,15 +141,31 @@ static inline int h264_metadata_add(struct h264_metadata *q,
 			return -EINVAL;
 		previous->end = event->au_offset;
 		previous->closed = true;
+		(void)prev_idx;
 	}
+	if (saved_slot)
+		*saved_slot = q->packed && free_idx >= q->high_water
+				      ? (struct h264_metadata_entry){0}
+				      : *free;
+	if (q->packed && free_idx == q->high_water)
+		q->high_water++;
 	*free = (struct h264_metadata_entry) {
 		.event = *event, .id = ++q->serial, .end = event->offset + 1, .active = true,
 	};
 	q->last_id = free->id;
+	q->last_idx = free_idx;
 	q->last_start = event->au_offset;
 	q->have_last = true;
 	q->count++;
+	if (out_idx)
+		*out_idx = free_idx;
 	return 0;
+}
+
+static inline int h264_metadata_add(struct h264_metadata *q,
+				    const struct h264_order_event *event)
+{
+	return h264_metadata_add_saved(q, event, NULL, NULL);
 }
 
 /* Adjacent PAFF coalescing: adjacent complementary fields share one
@@ -105,17 +174,16 @@ static inline int h264_metadata_add(struct h264_metadata *q,
 static inline int h264_metadata_pair(struct h264_metadata *q, const struct h264_order_event *event)
 {
 	struct h264_metadata_entry *previous = NULL;
-	u32 i, span;
+	u32 prev_idx, span;
 
 	if (!q || !event || !q->entries)
 		return -EINVAL;
 	if (q->sealed)
 		return -EPIPE;
-	for (i = 0; i < q->capacity; i++)
-		if (q->entries[i].active && q->entries[i].id == q->last_id) {
-			previous = &q->entries[i];
-			break;
-		}
+	if (!h264_metadata_last_index(q, &prev_idx)) {
+		q->last_idx = prev_idx;
+		previous = &q->entries[prev_idx];
+	}
 	if (!previous || !previous->event.field || previous->event.field == 3)
 		return 0;
 	if ((event->field != 1 && event->field != 2) ||
@@ -155,48 +223,56 @@ static inline int h264_metadata_pair(struct h264_metadata *q, const struct h264_
 /* Extend only the current AU to the submitted input watermark, before DMA kick. */
 static inline int h264_metadata_advance(struct h264_metadata *q, u32 end)
 {
-	u32 i;
+	u32 i, seen, limit, prev_idx;
 
 	if (!q || !q->entries || !q->have_last || q->sealed)
 		return -EINVAL;
 	if (!((u32)(end - q->last_start)) || end - q->last_start > q->max_span)
 		return -ERANGE;
-	for (i = 0; i < q->capacity; i++) {
+	limit = h264_metadata_scan_limit(q);
+	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
 		struct h264_metadata_entry *entry = &q->entries[i];
 
-		if (entry->active && end - entry->event.au_offset > q->max_span)
+		if (!entry->active)
+			continue;
+		seen++;
+		if (end - entry->event.au_offset > q->max_span)
 			return -ERANGE;
 	}
-	for (i = 0; i < q->capacity; i++) {
-		struct h264_metadata_entry *entry = &q->entries[i];
+	if (!h264_metadata_last_index(q, &prev_idx)) {
+		struct h264_metadata_entry *entry = &q->entries[prev_idx];
 
-		if (!entry->active || entry->id != q->last_id)
-			continue;
+		q->last_idx = prev_idx;
 		if (end - q->last_start < entry->end - q->last_start)
 			return -EINVAL;
 		entry->end = end;
-		break;
 	}
 	return 0;
 }
 
-static inline int h264_metadata_ready(struct h264_metadata *q, u32 offset, u32 slot)
+static inline int h264_metadata_ready_at(struct h264_metadata *q, u32 offset, u32 slot,
+					 u32 *out_idx)
 {
 	struct h264_metadata_entry *match = NULL;
-	u32 i;
+	u32 i, seen, limit, match_idx = 0;
 
 	if (!q || !q->entries || slot >= q->slots)
 		return -EINVAL;
 	if (q->occupied & (1u << slot))
 		return -EBUSY;
-	for (i = 0; i < q->capacity; i++) {
+	limit = h264_metadata_scan_limit(q);
+	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
 		struct h264_metadata_entry *entry = &q->entries[i];
 
-		if (!entry->active || !h264_metadata_contains(entry, offset))
+		if (!entry->active)
+			continue;
+		seen++;
+		if (!h264_metadata_contains(entry, offset))
 			continue;
 		if (match)
 			return -EINVAL;
 		match = entry;
+		match_idx = i;
 	}
 	if (!match)
 		return -ENOENT;
@@ -206,7 +282,14 @@ static inline int h264_metadata_ready(struct h264_metadata *q, u32 offset, u32 s
 	match->slot = slot;
 	match->ready = true;
 	q->occupied |= 1u << slot;
+	if (out_idx)
+		*out_idx = match_idx;
 	return 0;
+}
+
+static inline int h264_metadata_ready(struct h264_metadata *q, u32 offset, u32 slot)
+{
+	return h264_metadata_ready_at(q, offset, slot, NULL);
 }
 
 /* Orders the currently registered pictures only. Before calling, the decoder
@@ -217,15 +300,17 @@ static inline int h264_metadata_take(struct h264_metadata *q,
 				     struct h264_metadata_entry *output)
 {
 	struct h264_metadata_entry *first = NULL;
-	u32 i;
+	u32 i, seen, limit;
 
 	if (!q || !q->entries || !output)
 		return -EINVAL;
-	for (i = 0; i < q->capacity; i++) {
+	limit = h264_metadata_scan_limit(q);
+	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
 		struct h264_metadata_entry *entry = &q->entries[i];
 
 		if (!entry->active)
 			continue;
+		seen++;
 		if (!first || entry->event.epoch < first->event.epoch ||
 		    (entry->event.epoch == first->event.epoch &&
 		     (entry->event.poc.picture < first->event.poc.picture ||
@@ -248,14 +333,18 @@ static inline int h264_metadata_take(struct h264_metadata *q,
  */
 static inline int h264_metadata_finish(struct h264_metadata *q, u64 id, bool delivered)
 {
-	u32 i;
+	u32 i, seen, limit;
 
 	if (!q || !q->entries || !id)
 		return -EINVAL;
-	for (i = 0; i < q->capacity; i++) {
+	limit = h264_metadata_scan_limit(q);
+	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
 		struct h264_metadata_entry *entry = &q->entries[i];
 
-		if (!entry->active || entry->id != id)
+		if (!entry->active)
+			continue;
+		seen++;
+		if (entry->id != id)
 			continue;
 		if (!entry->held)
 			return -EINVAL;
@@ -280,17 +369,24 @@ static inline int h264_metadata_finish(struct h264_metadata *q, u64 id, bool del
  */
 static inline int h264_metadata_seal(struct h264_metadata *q)
 {
-	u32 i;
+	u32 i, seen, limit, prev_idx;
 
 	if (!q || !q->entries)
 		return -EINVAL;
-	for (i = 0; i < q->capacity; i++)
-		if (q->entries[i].active && !q->entries[i].discarded &&
-		    (q->entries[i].event.field == 1 || q->entries[i].event.field == 2))
+	limit = h264_metadata_scan_limit(q);
+	for (i = 0, seen = 0; i < limit && seen < q->count; i++) {
+		const struct h264_metadata_entry *entry = &q->entries[i];
+
+		if (!entry->active)
+			continue;
+		seen++;
+		if (!entry->discarded &&
+		    (entry->event.field == 1 || entry->event.field == 2))
 			return -EINVAL;
-	for (i = 0; i < q->capacity; i++) {
-		if (q->entries[i].active && q->entries[i].id == q->last_id)
-			q->entries[i].closed = true;
+	}
+	if (!h264_metadata_last_index(q, &prev_idx)) {
+		q->last_idx = prev_idx;
+		q->entries[prev_idx].closed = true;
 	}
 	q->sealed = true;
 	return 0;
@@ -306,8 +402,11 @@ static inline u32 h264_metadata_cancel(struct h264_metadata *q)
 	__builtin_memset(q->entries, 0, sizeof(*q->entries) * q->capacity);
 	q->count = 0;
 	q->occupied = 0;
+	q->last_idx = 0;
+	q->high_water = 0;
 	q->have_last = false;
 	q->sealed = false;
+	q->packed = false;
 	return occupied;
 }
 
