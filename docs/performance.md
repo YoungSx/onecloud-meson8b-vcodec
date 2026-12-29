@@ -108,6 +108,38 @@ python3 scripts/analyze-encoder-trace.py build/reports/encoder.trace \
 统计；脚本拒绝截断、超时和不匹配的事件。picture-command 数包含重编码
 尝试，不能替代输出帧数、完整像素、音频和吞吐验收。
 
+已知共享链逐帧保序、没有丢弃/重复或重编码时，可在同一 tracing instance
+同时启用 `meson_vdec:pool_capture` 和 `meson_vdec:pool_capture_done`。
+后者在转换结束、元数据赋值后、交还用户空间前记录完整边界，默认关闭。
+采集必须从单次会话开始前至最后编码任务交还后，使用统一时钟并保存零丢失
+统计。联合分析只支持一个 decoder minor 和一个 encoder context：
+
+```sh
+python3 scripts/analyze-encoder-trace.py build/reports/shared.trace \
+  --stats build/reports/shared.stats --expected-commands 1800 \
+  --join-capture --warmup-frames 30 \
+  --report build/reports/shared-timing.json
+```
+
+转换前后的 minor、槽、CAPTURE index、时间戳和从零开始的 sequence 必须
+一致，且转换、源入队、派发、worker、命令及交还边界必须完整有序。
+时间戳可能是 opaque cookie，不按其数值重排。编码任务事件没有帧身份，
+因此调用者仍须确认原始帧到编码源入队的一一对应关系；多会话、重开、
+跳帧或重编码不能使用此模式。
+
+`capture_supply.steady_state` 默认排除前 30 幅，按 IDR/P 统计硬件等待。
+每个空闲区间分成 CAPTURE 选择、剩余转换、完成后至源入队、随后等待编码
+CAPTURE、就绪后派发，五项互不重叠且完整覆盖交还至下次派发。源与编码
+CAPTURE 可并行等待；这里先划分源就绪前的时间，再划分其后的 CAPTURE
+等待，描述时序而不证明根因。完整转换与完成至源入队统计包含正常编码
+重叠和背压，不能直接当作空闲收益。
+
+12-29 的三组 1800 幅有界追踪表明，新增压缩队列会把部分空闲转为编码
+CAPTURE 等待；TS 字节队列也未获得可确认的端到端收益，因此均未采纳。
+P 命令等待随运行窗口波动，不能用单次空闲下降宣称整链提速。生产仍使用
+v0.6.48；候选边界和验收缺口见
+[本轮分析](validation-records.md#12-29-p-帧等待与稳态供帧追踪)。
+
 ## 可复用测量入口
 
 在具备取证/恢复条件的测试设备上，对解码、缩放、编码及完整命令分别运行
