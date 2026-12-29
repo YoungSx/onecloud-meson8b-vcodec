@@ -7962,3 +7962,39 @@ compose 候选文件的激活失败已恢复原应用，后续将 compose 与工
 独立解码全部媒体，故这些诊断结果不构成新发行二进制的内容验收或稳定
 提速证明。原件按仓库规则在设备外校验归档，仅本机保留；生产仍为 v0.6.48，
 1.3×、长稳、#34 与独立启动失败恢复仍开放。
+
+## v0.6.49 直连供帧与启动预检优化
+
+- **发行身份**：标签 [v0.6.49](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.49)，
+  源 `f29d795e1e51e3b4b60a40cf1c5b40da19abd1b9`，main CI `52567375194` 与
+  tag Release `52570784281` 全部通过；运行包与源码包与 main CI 产物逐字节
+  一致（运行包 SHA-256
+  `80f617ad2f7674a8652ed4b162830a84af6ad832900a61362d3deda7a95a2cec`，
+  源码包 SHA-256
+  `cf6d80ca4fee08bc60c9ed0a2ebfc5ffce431d59308da6446b70b7c1d81442ef`）。
+- **变更范围**：移除 `meson8b-video-queue` 改为共享 CAPTURE 直连编码器；
+  预检并行 `ffprobe`/首轮 SHA-256、去除中间重复哈希（`cma-budget.py` 默认
+  不变）、时间与 AAC 清单改用精确整数交叉相乘、以仅作并发调度提示的 MP4
+  `stsd` 标签重叠 CMA 预算扫描；分析器增加编码状态与转换争用拆分。本机
+  `make test` 通过 **467/467** 与全部 C/NEON/文档检查。
+- **实机验收与部署**（12-29 17:47:56 UTC 接受热部署，未改 `/boot`、内核、
+  时钟、CMA 或 OpenList 镜像；原件按仓库规则在设备外校验归档）：
+  - `trial` 试运行与正式在役的 60/1800 帧（30 段、8 MiB DMA 预留、零 CPU
+    帧复制）均通过容器内官方 FFmpeg 8.1.3 独立解码核验（因原片色彩范围为
+    `unknown`、输出为 `tv/bt709`，在 `psnr` 前对两路同时加不改像素的
+    `setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`
+    避免 FFmpeg 8.1.3 隐式范围转换）：
+    - 正式 60 帧：最低 Y/U/V PSNR `35.73/43.01/36.96 dB`，PCM SNR
+      `38.93 dB`、相关系数 `0.999937`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 `6.517 s`（`endlist` `6.473 s`、`play` `0.593 s`）。
+    - 正式 1800 帧：最低 Y/U/V PSNR `35.11/43.01/36.92 dB`，PCM SNR
+      `49.73 dB`、相关系数 `0.999995`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 `48.758 s`（`endlist` `8.702 s`、`play` `0.662 s`）。
+  - 普通 FFmpeg 路径（官方 8.1.3）：MKV/TS 硬解各 `12/12`、HEVC 短片
+    `10/10` 平面与相对 PTS 全部精确一致；H.264 硬转码 `12/12` 最低 Y/U/V
+    PSNR `44.73/43.62/42.71 dB`。
+  - 已完成 `trial` 自动回退 `v0.6.48` 演练与两轮最终健康检查（包/模块
+    `build-id`/`cookie`、`boot_id`、受保护文件、服务/容器、HTTP、帧池/
+    消费者归零、根目录 RW 与 ext4 错误 0），恢复计时器已停止，保留
+    `/opt/meson8b-vcodec/rollback-v0.6.48-from-v0.6.49-f29d795`。
+  - 1.3×（≤46.15 s）、长稳、#34 与独立启动失败恢复仍开放。

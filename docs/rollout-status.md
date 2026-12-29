@@ -8,7 +8,37 @@
 归档在设备外置盘备份。首次启动修正了 bpfilter helper 的宿主编译器依赖；
 详见[部署记录](validation-records.md#12-26-新内核正式部署与内核模块同步)。
 
-**当前在役 v0.6.48**（源 `0130c6da8d81eca2cd3c7c54098101a9d5e66059`）。
+**当前在役 v0.6.49**（源 `f29d795e1e51e3b4b60a40cf1c5b40da19abd1b9`）。
+12-29 17:47:56 UTC 接受热部署，运行包 SHA-256 为
+`80f617ad2f7674a8652ed4b162830a84af6ad832900a61362d3deda7a95a2cec`，
+源码包 SHA-256 为
+`cf6d80ca4fee08bc60c9ed0a2ebfc5ffce431d59308da6446b70b7c1d81442ef`。
+main CI `52567375194`、tag Release `52570784281` 全通过，运行与源码归档
+各自逐字节一致。配套 OpenList 镜像保持 `local.0bf799d30bf8`，官方 FFmpeg
+8.1.3 与库不变。
+
+移除解码 CAPTURE 到 `v4l2h264enc` 间的单幅中间队列（直连交接），保留固定
+五槽 CAPTURE 与两槽严格编码输入。启动预检并行 `ffprobe` 与首轮 SHA-256、
+去掉中间重复哈希、时间与音频清单改用精确整数交叉相乘，并通过仅作并发调度
+提示的 MP4 `stsd` 标签重叠 CMA 预算扫描；准入与就绪前两次全文件 SHA-256
+校验完整保留。`meson_vdec` 包含默认关闭的转换完成追踪事件。
+
+试运行及正式安装的 60/1800 帧、30 段通过独立画质（1800 帧最低 Y/U/V PSNR
+35.11/43.01/36.92 dB）、PCM（SNR 49.73 dB、相关系数 0.999995）、时钟
+误差 0.0 s 与尾部保留检查，均全程持有 8 MiB DMA 预留、零 CPU 帧复制。正式
+复验 1800 帧 API 墙钟 **48.758 s**（`endlist` 8.702 s，`play` 0.662 s）；
+普通 MKV/TS 硬解各 12/12、HEVC 短片 10/10 平面与相对 PTS 精确一致，
+H.264 硬转码 12/12 通过（最低 Y/U/V PSNR 44.73/43.62/42.71 dB）。
+
+实际回退 v0.6.48、两轮基线及两轮最终健康通过。包/模块 `build-id`/`cookie`、
+原启动文件/固件/state、其他服务/容器、HTTP、帧池/消费者归零、根目录 RW 与
+ext4 错误 0 核对通过。部署身份已持久记录，恢复计时器停止，保留
+`/opt/meson8b-vcodec/rollback-v0.6.48-from-v0.6.49-f29d795`。本次未改
+`/boot`、内核、时钟或 CMA；1.3×（≤46.15 s）、长稳与独立启动失败恢复仍开放。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.49) ·
+[本次验收](validation-records.md#v0649-直连供帧与启动预检优化)
+
+**此前在役 v0.6.48**（源 `0130c6da8d81eca2cd3c7c54098101a9d5e66059`）。
 12-28 21:44:12 UTC 接受热部署，运行包 SHA-256 为
 `ecda5413fc09ec9fe20f96370bc819ec8d19378c0e5ad09e7283ce697a60cd95`。
 main CI `52378523707`、tag Release `52383107642` 全通过，运行和源码归档
