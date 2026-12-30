@@ -14375,7 +14375,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/esparser.c
-@@ -0,0 +1,698 @@
+@@ -0,0 +1,721 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -14851,7 +14851,18 @@
 +	 */
 +	if (codec_ops->prepare_input_size) {
 +		u32 prepared_size;
++		u64 min_span = sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 ?
++			       max_t(u64, payload_size, 4096) : 4096;
 +
++		ret = esparser_input_space(sess, min_span);
++		if (ret == -EAGAIN)
++			return ret;
++		if (ret) {
++			v4l2_m2m_src_buf_remove_by_buf(sess->m2m_ctx, vbuf);
++			v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
++			amvdec_abort(sess);
++			return ret;
++		}
 +		ret = esparser_prepare_input(sess, vb, 0, &prepared_size, true);
 +		/* Codec metadata admission can be temporarily full, like the VIFIFO. */
 +		if (ret == -EAGAIN)
@@ -14862,7 +14873,8 @@
 +			amvdec_abort(sess);
 +			return 0;
 +		}
-+		ret = esparser_input_space(sess, max_t(u64, prepared_size, 4096));
++		ret = max_t(u64, prepared_size, 4096) <= min_span ?
++		      0 : esparser_input_space(sess, max_t(u64, prepared_size, 4096));
 +	} else if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VP9) {
 +		if (codec_ops->num_pending_bufs)
 +			num_dst_bufs = codec_ops->num_pending_bufs(sess);
@@ -14966,32 +14978,43 @@
 + * VIFIFO is full (-EAGAIN leaves the buffer queued for the next run). */
 +void esparser_queue_all(struct amvdec_session *sess)
 +{
-+	struct v4l2_m2m_buffer *buf, *n;
++	struct vb2_v4l2_buffer *vbuf;
 +
-+	mutex_lock(&sess->lock);
-+	v4l2_m2m_for_each_src_buf_safe(sess->m2m_ctx, buf, n) {
-+		if (READ_ONCE(sess->should_stop) || READ_ONCE(sess->stop_requested))
++	mutex_lock(&sess->input_lock);
++	for (;;) {
++		int ret;
++
++		mutex_lock(&sess->lock);
++		if (READ_ONCE(sess->should_stop) || READ_ONCE(sess->stop_requested) ||
++		    sess->status == STATUS_STOPPED ||
++		    (!(sess->fmt_out->flags & V4L2_FMT_FLAG_DYN_RESOLUTION) &&
++		     !sess->streamon_cap)) {
++			mutex_unlock(&sess->lock);
 +			break;
++		}
 +
-+		/* STREAMOFF of either queue while running ends the session
-+		 * and frees its VIFIFO, which the ESPARSER still points at;
-+		 * input queued on the other queue must not be written there.
++		vbuf = v4l2_m2m_next_src_buf(sess->m2m_ctx);
++		if (!vbuf) {
++			mutex_unlock(&sess->lock);
++			break;
++		}
++		/* Keep sess->lock free during prepare/memcpy/parse/IRQ wait.
++		 * Stop/restart paths hold sess->lock and wait on input_wq.
 +		 */
-+		if (sess->status == STATUS_STOPPED)
-+			break;
++		WRITE_ONCE(sess->input_active, true);
++		mutex_unlock(&sess->lock);
 +
-+		/* For formats without dynamic-resolution events, the
-+		 * firmware decodes straight into the capture canvases;
-+		 * don't feed it before those exist.
-+		 */
-+		if (!(sess->fmt_out->flags & V4L2_FMT_FLAG_DYN_RESOLUTION) &&
-+		    !sess->streamon_cap)
-+			break;
++		ret = esparser_queue(sess, vbuf);
 +
-+		if (esparser_queue(sess, &buf->vb) < 0)
++		smp_mb();
++		WRITE_ONCE(sess->input_active, false);
++		smp_mb();
++		wake_up(&sess->input_wq);
++
++		if (ret < 0)
 +			break;
 +	}
-+	mutex_unlock(&sess->lock);
++	mutex_unlock(&sess->input_lock);
 +}
 +
 +void esparser_queue_all_src(struct work_struct *work)
@@ -15076,7 +15099,7 @@
 +}
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/esparser.h
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,43 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -15108,6 +15131,13 @@
 + */
 +void esparser_queue_all(struct amvdec_session *sess);
 +void esparser_queue_all_src(struct work_struct *work);
++
++/* Called with sess->lock held so esparser_queue_all() cannot start a new buffer. */
++static inline void esparser_wait_idle(struct amvdec_session *sess)
++{
++	wait_event(sess->input_wq, !READ_ONCE(sess->input_active));
++	smp_rmb();
++}
 +
 +#define ESPARSER_MIN_PACKET_SIZE SZ_4K
 +#define ESPARSER_INTERNAL_FIFO_SIZE (6 * 1024)
@@ -15926,7 +15956,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-input.h
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,377 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/* The codec lock serializes staged input, completion and cancellation. */
 +#ifndef MESON8B_H264_INPUT_H
@@ -16094,16 +16124,17 @@
 +	dst->serial = src->serial;
 +}
 +
-+static inline int h264_input_prepare(struct h264_input_tx *tx, const struct h264_metadata *q,
-+				     const u8 *data, u32 size, u32 offset, bool end,
-+				     const struct h264_input_stamp *stamp)
++static inline int h264_input_stage_begin(struct h264_input_tx *tx,
++					 const struct h264_metadata *q,
++					 const u8 *data, u32 size,
++					 const struct h264_input_stamp *stamp,
++					 u64 *token_out)
 +{
 +	u32 i, seen, limit, trial_last_idx = 0;
 +	u64 token = 0;
-+	int ret;
 +
 +	if (!tx || !q || !q->entries || q->capacity > H264_METADATA_MAX || (!data && size) ||
-+	    (!stamp && size))
++	    (!stamp && size) || !token_out)
 +		return -EINVAL;
 +	h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
 +					    &tx->live.parser.parameters);
@@ -16158,29 +16189,52 @@
 +		token = ++tx->work.serial;
 +		*free = (struct h264_input_owner){.stamp = *stamp, .id = token, .valid = true};
 +	}
-+	ret = h264_annexb_feed(&tx->work.parser, data, size, offset, token, end, h264_input_collect,
-+			       tx);
++	*token_out = token;
++	return 0;
++}
++
++/* Parse exclusively on tx->work/tx->events/tx->scratch/tx->trial so callers
++ * may release input->lock during the Annex-B scan.
++ */
++static inline int h264_input_stage_parse(struct h264_input_tx *tx,
++					 const u8 *data, u32 size, u32 offset,
++					 bool end, u64 token)
++{
++	int ret;
++
++	ret = h264_annexb_feed(&tx->work.parser, data, size, offset, token, end,
++			       h264_input_collect, tx);
++	if (ret)
++		return ret;
++	tx->end = offset + size;
++	if (tx->trial.have_last && !tx->trial.sealed) {
++		ret = h264_metadata_advance(&tx->trial, tx->end);
++		if (ret)
++			return ret;
++	}
++	if (end) {
++		ret = h264_metadata_seal(&tx->trial);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++static inline int h264_input_prepare(struct h264_input_tx *tx, const struct h264_metadata *q,
++				     const u8 *data, u32 size, u32 offset, bool end,
++				     const struct h264_input_stamp *stamp)
++{
++	u64 token = 0;
++	int ret;
++
++	ret = h264_input_stage_begin(tx, q, data, size, stamp, &token);
++	if (ret)
++		return ret;
++	ret = h264_input_stage_parse(tx, data, size, offset, end, token);
 +	if (ret) {
 +		h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
 +						    &tx->live.parser.parameters);
 +		return ret;
-+	}
-+	tx->end = offset + size;
-+	if (tx->trial.have_last && !tx->trial.sealed) {
-+		ret = h264_metadata_advance(&tx->trial, tx->end);
-+		if (ret) {
-+			h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
-+							    &tx->live.parser.parameters);
-+			return ret;
-+		}
-+	}
-+	if (end) {
-+		ret = h264_metadata_seal(&tx->trial);
-+		if (ret) {
-+			h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
-+							    &tx->live.parser.parameters);
-+			return ret;
-+		}
 +	}
 +	tx->valid = true;
 +	return 0;
@@ -17308,7 +17362,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/h264-output.h
-@@ -0,0 +1,578 @@
+@@ -0,0 +1,634 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/* H.264 input metadata and display ordering, serialized by the codec lock.
 + */
@@ -17356,6 +17410,7 @@
 +	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 +	struct h264_input_stamp stamp = codec_h264_input_stamp(vb);
 +	u32 payload = amvdec_input_size(vb), offset = codec_h264_input_offset(sess);
++	u64 token = 0;
 +	int ret;
 +
 +	if (payload > INT_MAX)
@@ -17365,19 +17420,32 @@
 +	input->prepared = NULL;
 +	input->inspected = false;
 +	if (input->stopped) {
-+		ret = -EPIPE;
-+		goto out;
++		mutex_unlock(&input->lock);
++		return -EPIPE;
 +	}
-+	ret = h264_input_prepare(input->tx, &input->q, amvdec_input_data(vb), payload, offset,
-+				 false, &stamp);
-+	if (!ret) {
++	ret = h264_input_stage_begin(input->tx, &input->q, amvdec_input_data(vb),
++				     payload, &stamp, &token);
++	mutex_unlock(&input->lock);
++	if (ret)
++		return ret;
++
++	ret = h264_input_stage_parse(input->tx, amvdec_input_data(vb), payload,
++				     offset, false, token);
++
++	mutex_lock(&input->lock);
++	if (input->stopped) {
++		h264_input_discard(input->tx);
++		ret = -EPIPE;
++	} else if (ret) {
++		h264_input_discard(input->tx);
++	} else {
++		input->tx->valid = true;
 +		input->prepared = vb;
 +		input->stamp = stamp;
 +		input->payload = payload;
 +		input->offset = offset;
 +		ret = payload;
 +	}
-+out:
 +	mutex_unlock(&input->lock);
 +	return ret;
 +}
@@ -17386,29 +17454,48 @@
 +{
 +	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 +	struct h264_input_stamp stamp = codec_h264_input_stamp(vb);
++	u32 payload;
++	u64 token = 0;
 +	int ret = -EINVAL;
 +
 +	mutex_lock(&input->lock);
 +	input->inspected = false;
 +	if (input->stopped) {
 +		ret = -EPIPE;
-+		goto out;
++		goto fail_locked;
 +	}
 +	if (input->prepared != vb || offset != input->offset ||
 +	    amvdec_input_size(vb) != input->payload || stamp.timestamp != input->stamp.timestamp ||
 +	    stamp.flags != input->stamp.flags ||
 +	    memcmp(&stamp.timecode, &input->stamp.timecode, sizeof(stamp.timecode)))
-+		goto out;
++		goto fail_locked;
++	payload = input->payload;
 +	/* Reparse while input CPU access is held. Do not publish a stale admission
 +	 * snapshot; its bytes and the IRQ-visible queue may have changed meanwhile.
 +	 */
-+	ret = h264_input_prepare(input->tx, &input->q, amvdec_input_data(vb), input->payload,
-+				 offset, false, &stamp);
-+	if (!ret)
-+		input->inspected = true;
-+out:
++	ret = h264_input_stage_begin(input->tx, &input->q, amvdec_input_data(vb),
++				     payload, &stamp, &token);
 +	if (ret)
-+		h264_input_discard(input->tx);
++		goto fail_locked;
++	mutex_unlock(&input->lock);
++
++	ret = h264_input_stage_parse(input->tx, amvdec_input_data(vb), payload,
++				     offset, false, token);
++
++	mutex_lock(&input->lock);
++	if (input->stopped) {
++		ret = -EPIPE;
++		goto fail_locked;
++	}
++	if (ret)
++		goto fail_locked;
++	input->tx->valid = true;
++	input->inspected = true;
++	mutex_unlock(&input->lock);
++	return 0;
++
++fail_locked:
++	h264_input_discard(input->tx);
 +	mutex_unlock(&input->lock);
 +	return ret;
 +}
@@ -17420,7 +17507,7 @@
 +	atomic_add(pictures, &sess->esparser_queued_bufs);
 +}
 +
-+static int codec_h264_publish_picture_locked(struct amvdec_session *sess);
++static int codec_h264_publish_picture_locked(struct amvdec_session *sess, bool *wake_feed);
 +static int codec_h264_source_continue(struct amvdec_session *sess);
 +
 +static void codec_h264_picture_done(struct amvdec_session *sess, u32 slot, u32 offset, u32 field);
@@ -17439,7 +17526,8 @@
 +		goto out;
 +	ret = h264_input_commit(input->tx, &input->q, codec_h264_input_charge, sess);
 +	if (!ret)
-+		ret = codec_h264_publish_picture_locked(sess);
++		/* Called synchronously from esparser_queue_all(), so no extra wake. */
++		ret = codec_h264_publish_picture_locked(sess, NULL);
 +	if (ret)
 +		input->stopped = true;
 +out:
@@ -17460,11 +17548,12 @@
 +/* Transfer codec-held pictures to the existing pool, which alone recycles
 + * their physical canvases after conversion. Metadata is never pixel storage.
 + */
-+static int codec_h264_publish_picture_locked(struct amvdec_session *sess)
++static int codec_h264_publish_picture_locked(struct amvdec_session *sess, bool *wake_feed)
 +{
 +	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 +	struct h264_metadata_entry out;
 +	struct amvdec_picture picture;
++	bool published = false;
 +	int ret;
 +
 +	for (;;) {
@@ -17488,10 +17577,16 @@
 +			       entry->id < earliest->id))))
 +				earliest = entry;
 +		}
-+		if (!earliest || !earliest->ready || earliest->held)
++		if (!earliest || !earliest->ready || earliest->held) {
++			if (published && wake_feed)
++				*wake_feed = true;
 +			return 0;
-+		if (input->source_pending && earliest->id >= input->source_id)
++		}
++		if (input->source_pending && earliest->id >= input->source_id) {
++			if (published && wake_feed)
++				*wake_feed = true;
 +			return 0;
++		}
 +		for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
 +			struct h264_metadata_entry *entry = &input->entries[i];
 +
@@ -17512,8 +17607,11 @@
 +		 */
 +		if (input->source_pending && earliest->id < input->source_id)
 +			closed = true;
-+		if (!closed && known <= earliest->event.reorder)
++		if (!closed && known <= earliest->event.reorder) {
++			if (published && wake_feed)
++				*wake_feed = true;
 +			return 0;
++		}
 +		if (input->delivered && (earliest->event.epoch < input->last_epoch ||
 +					 (earliest->event.epoch == input->last_epoch &&
 +					  earliest->event.poc.picture < input->last_poc)))
@@ -17569,8 +17667,7 @@
 +		amvdec_pool_push(sess, out.slot, &picture);
 +		if (v4l2_m2m_get_dst_vq(sess->m2m_ctx)->error)
 +			return -EIO;
-+		/* Metadata admission and VIFIFO space may have blocked the next input. */
-+		schedule_work(&sess->esparser_queue_work);
++		published = true;
 +	}
 +}
 +
@@ -17580,6 +17677,7 @@
 +{
 +	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 +	struct h264_metadata_entry *entry = NULL;
++	bool wake_feed = false;
 +	u32 i;
 +	int ret = 0;
 +
@@ -17605,7 +17703,7 @@
 +		input->completed_slots |= 1u << slot;
 +		input->completed_offset[slot] = offset;
 +		amvdec_recycle(sess, slot);
-+		schedule_work(&sess->esparser_queue_work);
++		wake_feed = true;
 +		goto out;
 +	}
 +	if (input->q.sealed && !input->q.count)
@@ -17632,7 +17730,7 @@
 +		input->q.occupied &= ~(1u << slot);
 +		atomic_dec(&sess->esparser_queued_bufs);
 +		amvdec_recycle(sess, slot);
-+		schedule_work(&sess->esparser_queue_work);
++		wake_feed = true;
 +		if (input->q.sealed && !input->q.count && !input->eos_sent) {
 +			input->eos_sent = true;
 +			amvdec_flush_capture_buffers(sess);
@@ -17673,15 +17771,19 @@
 +	/* STOP may have closed feeding while the final header is still being sealed. */
 +	if (READ_ONCE(sess->should_stop) && !input->q.sealed)
 +		goto out;
-+	ret = codec_h264_publish_picture_locked(sess);
++	ret = codec_h264_publish_picture_locked(sess, &wake_feed);
 +	if (ret)
 +		goto failed;
 +	goto out;
 +failed:
 +	input->stopped = true;
-+	h264_input_discard(input->tx);
++	/* Input callbacks discard tx after observing input->stopped under lock;
++	 * do not race an unlocked h264_input_stage_parse() on tx->work.
++	 */
 +out:
 +	mutex_unlock(&input->lock);
++	if (wake_feed)
++		schedule_work(&sess->esparser_queue_work);
 +	if (!ret && READ_ONCE(input->source_waiting))
 +		ret = codec_h264_source_continue(sess);
 +	if (ret && ret != -EAGAIN)
@@ -17692,6 +17794,7 @@
 +{
 +	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 +	u32 offset = codec_h264_input_offset(sess);
++	bool wake_feed = false;
 +	int ret;
 +
 +	mutex_lock(&input->lock);
@@ -17706,7 +17809,7 @@
 +	if (!ret)
 +		ret = h264_input_commit(input->tx, &input->q, codec_h264_input_charge, sess);
 +	if (!ret)
-+		ret = codec_h264_publish_picture_locked(sess);
++		ret = codec_h264_publish_picture_locked(sess, &wake_feed);
 +	if (!ret && !input->eos_sent) {
 +		bool display = false;
 +		u32 i, seen, limit = h264_metadata_scan_limit(&input->q);
@@ -17731,6 +17834,8 @@
 +	}
 +out:
 +	mutex_unlock(&input->lock);
++	if (wake_feed)
++		schedule_work(&sess->esparser_queue_work);
 +	return ret;
 +}
 +
@@ -17816,6 +17921,7 @@
 +static int codec_h264_source_resume(struct amvdec_session *sess)
 +{
 +	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
++	bool wake_feed = false;
 +	int ret = 0;
 +
 +	mutex_lock(&input->lock);
@@ -17825,11 +17931,13 @@
 +	}
 +	input->source_pending = false;
 +	input->delivered = false;
-+	ret = codec_h264_publish_picture_locked(sess);
++	ret = codec_h264_publish_picture_locked(sess, &wake_feed);
 +	if (ret)
 +		input->stopped = true;
 +out:
 +	mutex_unlock(&input->lock);
++	if (wake_feed)
++		schedule_work(&sess->esparser_queue_work);
 +	return ret;
 +}
 +
@@ -17837,7 +17945,7 @@
 +{
 +	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 +	u32 i;
-+	bool have_old = false;
++	bool have_old = false, wake_feed = false;
 +	int ret;
 +
 +	ret = codec_h264_source_prepare(sess, input->source_id);
@@ -17869,12 +17977,14 @@
 +	sess->crop_left = input->source_geo.crop_left;
 +	sess->crop_top = input->source_geo.crop_top;
 +	amvdec_src_change(sess, input->source_width, input->source_height, input->source_dpb);
-+	ret = codec_h264_publish_picture_locked(sess);
++	ret = codec_h264_publish_picture_locked(sess, &wake_feed);
 +	if (!ret && !have_old)
 +		amvdec_pool_end(sess, AMVDEC_POOL_RESTART);
 +	if (ret)
 +		input->stopped = true;
 +	mutex_unlock(&input->lock);
++	if (wake_feed)
++		schedule_work(&sess->esparser_queue_work);
 +	return ret;
 +}
 +
@@ -20665,7 +20775,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,2185 @@
+@@ -0,0 +1,2193 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -21376,6 +21486,7 @@
 +	    (sess->status == STATUS_NEEDS_RESUME &&
 +	     (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ||
 +	      !sess->streamon_out || !sess->streamon_cap))) {
++		esparser_wait_idle(sess);
 +		disable_irq(core->vdec_irq);
 +		/* Drain work can queue delivery; stop its producers before consumers. */
 +		if (sess->priv && codec_ops->quiesce)
@@ -21526,6 +21637,7 @@
 +		vdec_reset_bufs_recycle(sess);
 +		mutex_unlock(&sess->bufs_recycle_lock);
 +	}
++	esparser_wait_idle(sess);
 +	disable_irq(core->vdec_irq);
 +	if (codec_ops->quiesce)
 +		codec_ops->quiesce(sess);
@@ -21551,6 +21663,7 @@
 +	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
 +	int ret;
 +
++	esparser_wait_idle(sess);
 +	disable_irq(core->vdec_irq);
 +	if (codec_ops->quiesce)
 +		codec_ops->quiesce(sess);
@@ -22076,6 +22189,7 @@
 +	}
 +	/* A worker can already have removed the final OUTPUT buffer for submission. */
 +	mutex_lock(&sess->lock);
++	esparser_wait_idle(sess);
 +	if (!(sess->streamon_out & sess->streamon_cap) ||
 +	    generation != sess->session_generation)
 +		goto unlock;
@@ -22493,6 +22607,8 @@
 +	INIT_LIST_HEAD(&sess->bufs_recycle);
 +	INIT_WORK(&sess->esparser_queue_work, esparser_queue_all_src);
 +	mutex_init(&sess->lock);
++	mutex_init(&sess->input_lock);
++	init_waitqueue_head(&sess->input_wq);
 +	mutex_init(&sess->bufs_recycle_lock);
 +	init_waitqueue_head(&sess->recycle_wq);
 +	amvdec_pool_init(sess);
@@ -22530,6 +22646,7 @@
 +	v4l2_m2m_release(sess->m2m_dev);
 +err_free_sess:
 +	mutex_destroy(&sess->lock);
++	mutex_destroy(&sess->input_lock);
 +	mutex_destroy(&sess->bufs_recycle_lock);
 +	mutex_destroy(&sess->pool.lock);
 +	mutex_destroy(&sess->pool.delivery_lock);
@@ -22553,6 +22670,7 @@
 +	v4l2_ctrl_handler_free(&sess->ctrl_handler);
 +
 +	mutex_destroy(&sess->lock);
++	mutex_destroy(&sess->input_lock);
 +	mutex_destroy(&sess->bufs_recycle_lock);
 +	mutex_destroy(&sess->pool.lock);
 +	mutex_destroy(&sess->pool.delivery_lock);
@@ -22853,7 +22971,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,457 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -23197,6 +23315,9 @@
 + * @pixelaspect: Pixel Aspect Ratio reported by the decoder
 + * @esparser_queued_bufs: number of buffers currently queued into ESPARSER
 + * @esparser_queue_work: work struct for the ESPARSER to process src buffers
++ * @input_lock: serializes ESPARSER feeding callers (workqueue and DEC_CMD_STOP)
++ * @input_wq: woken when an active esparser_queue() finishes outside sess->lock
++ * @input_active: true while esparser_queue() runs without holding sess->lock
 + * @input_staging_vaddr: coherent buffer for cached MMAP inputs
 + * @input_staging_paddr: DMA address of the input staging buffer
 + * @input_staging_size: allocation size, grown while the parser is idle
@@ -23255,6 +23376,9 @@
 +
 +	atomic_t esparser_queued_bufs;
 +	struct work_struct esparser_queue_work;
++	struct mutex input_lock;
++	wait_queue_head_t input_wq;
++	bool input_active;
 +	void *input_staging_vaddr;
 +	dma_addr_t input_staging_paddr;
 +	size_t input_staging_size;

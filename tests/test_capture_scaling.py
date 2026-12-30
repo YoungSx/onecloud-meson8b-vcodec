@@ -93,6 +93,7 @@ struct amvdec_session {struct amvdec_core *core;const struct amvdec_format *fmt_
  dma_addr_t vififo_paddr;u32 vififo_size,status,streamon_out,streamon_cap,dpb_size;
  struct meson_capture_geometry capture;struct amvdec_pool pool;};
 static struct amvdec_session *vb2_get_drv_priv(struct vb2_queue *q){(void)q;extern struct amvdec_session session;return &session;}
+static void esparser_wait_idle(struct amvdec_session *s){(void)s;}
 static void disable_irq(int irq){(void)irq;}
 static void enable_irq(int irq){(void)irq;}
 static bool vdec_codec_needs_recycle(struct amvdec_session *s){(void)s;return false;}
@@ -366,6 +367,7 @@ struct amvdec_session {struct amvdec_core *core;const struct amvdec_format *fmt_
  dma_addr_t vififo_paddr;u32 vififo_size,status,streamon_out,streamon_cap,dpb_size;
  struct meson_capture_geometry capture;struct amvdec_pool pool;};
 static struct amvdec_session *vb2_get_drv_priv(struct vb2_queue *q){(void)q;extern struct amvdec_session session;return &session;}
+static void esparser_wait_idle(struct amvdec_session *s){(void)s;}
 static void disable_irq(int irq){(void)irq;}
 static void enable_irq(int irq){(void)irq;}
 static bool vdec_codec_needs_recycle(struct amvdec_session *s){(void)s;return false;}

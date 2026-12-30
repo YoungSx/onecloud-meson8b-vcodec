@@ -55,7 +55,9 @@ int main(void)
 							.event = {.au_offset = 500, .offset = 508},
 							.end = 600};
 	sess.esparser_queued_bufs = 1;
-	assert(!codec_h264_publish_picture_locked(&sess));
+	bool wake_feed = false;
+	assert(!codec_h264_publish_picture_locked(&sess, &wake_feed));
+	assert(!wake_feed);
 	input.eos_sent = true;
 	amvdec_flush_capture_buffers(&sess);
 	codec_h264_picture_done(&sess, 0, 510, V4L2_FIELD_NONE);

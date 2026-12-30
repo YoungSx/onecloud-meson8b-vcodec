@@ -31,6 +31,8 @@ typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t dma_addr_t;
 #define SIZE_WORKSPACE 2097152
 #define READ_ONCE(x) atomic_load(&(x))
 #define WRITE_ONCE(x,v) atomic_store(&(x),(v))
+#define smp_mb() atomic_thread_fence(memory_order_seq_cst)
+#define smp_rmb() atomic_thread_fence(memory_order_acquire)
 #define max_t(t,a,b) ((t)(a)>(t)(b)?(t)(a):(t)(b))
 #define container_of(p,t,m) ((void)(p),&codec)
 #define time_is_after_jiffies64(x) ((x)>mock_now)
@@ -55,8 +57,9 @@ struct amvdec_core {void *dev,*dev_dec,*regmap_ao,*vdec_1_clk,*dos_clk,*dos_pars
 struct amvdec_pool {struct work_struct work;};
 struct amvdec_session {struct amvdec_core *core;struct amvdec_format *fmt_out;void *m2m_ctx,*priv,*vififo_vaddr,*recycle_thread;
  dma_addr_t vififo_paddr;u32 vififo_size,status,streamon_out,streamon_cap,dpb_size;
- _Atomic int should_stop;_Atomic bool stop_requested,irq_active;_Atomic u64 last_irq_jiffies;
- int esparser_queued_bufs,capture;struct amvdec_pool pool;struct work_struct esparser_queue_work;pthread_mutex_t lock;};
+ _Atomic int should_stop;_Atomic bool stop_requested,irq_active,input_active;_Atomic u64 last_irq_jiffies;
+ int esparser_queued_bufs,capture;struct amvdec_pool pool;struct work_struct esparser_queue_work;
+ pthread_mutex_t lock,input_lock;pthread_cond_t input_wq;};
 struct codec_vc1 {void *workspace_vaddr;dma_addr_t workspace_paddr;struct amvdec_session *sess;struct delayed_work drain_work;u64 drain_jiffies;bool draining;_Atomic u32 pending;pthread_mutex_t lock;};
 static struct codec_vc1 codec;static struct amvdec_session session;
 static int mode,gate,ready,finished,joined,pool_cancelled,pool_pending,warnings,aborts;
@@ -66,7 +69,7 @@ static bool powered=true,vififo_freed=false;
 static pthread_t worker;static pthread_mutex_t gate_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_changed=PTHREAD_COND_INITIALIZER;
 static void wait_gate(void){pthread_mutex_lock(&gate_lock);ready=1;pthread_cond_broadcast(&gate_changed);while(!gate)pthread_cond_wait(&gate_changed,&gate_lock);pthread_mutex_unlock(&gate_lock);}
-static void release_and_wait(void){pthread_mutex_lock(&gate_lock);gate=1;pthread_cond_broadcast(&gate_changed);while(!finished)pthread_cond_wait(&gate_changed,&gate_lock);pthread_mutex_unlock(&gate_lock);}
+static void release_and_wait(void){pthread_mutex_lock(&gate_lock);gate=1;pthread_cond_broadcast(&gate_changed);pthread_mutex_unlock(&gate_lock);}
 static void cancel_delayed_work_sync(struct delayed_work *w){(void)w;if(mode==TAIL&&!joined){release_and_wait();assert(!pthread_join(worker,0));joined=1;}}
 static void cancel_work_sync(struct work_struct *w){if(w==&session.pool.work){pool_cancelled=1;pool_pending=0;}else if(mode==INPUT&&!joined){release_and_wait();assert(!pthread_join(worker,0));joined=1;}}
 static void clk_disable_unprepare(void *clock){if(clock==(void*)1){powered=false;if(mode==TAIL&&!finished)release_and_wait();}}
@@ -105,15 +108,21 @@ static void kfree(const void *p){(void)p;}
 static struct vb2_v4l2_buffer *v4l2_m2m_src_buf_remove(void *ctx){(void)ctx;return NULL;}
 static struct vb2_v4l2_buffer *v4l2_m2m_dst_buf_remove(void *ctx){(void)ctx;return NULL;}
 static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *b,int state){(void)b;(void)state;}
-static void mutex_lock(pthread_mutex_t *m){
+static void wake_up(pthread_cond_t *wq){pthread_mutex_lock(&gate_lock);pthread_cond_broadcast(wq);pthread_mutex_unlock(&gate_lock);}
+static void esparser_wait_idle(struct amvdec_session *s){
  if(mode==INPUT&&!pthread_equal(pthread_self(),worker)&&!finished)release_and_wait();
- assert(!pthread_mutex_lock(m));
+ pthread_mutex_lock(&gate_lock);while(READ_ONCE(s->input_active))pthread_cond_wait(&s->input_wq,&gate_lock);pthread_mutex_unlock(&gate_lock);
+ smp_rmb();
 }
+static void mutex_lock(pthread_mutex_t *m){assert(!pthread_mutex_lock(m));}
 static void mutex_unlock(pthread_mutex_t *m){assert(!pthread_mutex_unlock(m));}
-static struct v4l2_m2m_buffer input_buffer;
-#define v4l2_m2m_for_each_src_buf_safe(ctx,buf,n) \
- for(int once=1;once;once=0)for(buf=&input_buffer,n=0;buf;buf=0)
-static int esparser_queue(struct amvdec_session *s,int *buf){(void)s;(void)buf;wait_gate();if(vififo_freed)input_after_free++;if(!powered)input_after_poweroff++;return 0;}
+static struct vb2_v4l2_buffer input_buffer;
+static int src_available=1;
+static struct vb2_v4l2_buffer *v4l2_m2m_next_src_buf(void *ctx){(void)ctx;return src_available?&input_buffer:NULL;}
+static int esparser_queue(struct amvdec_session *s,struct vb2_v4l2_buffer *buf){
+ (void)s;(void)buf;src_available=0;wait_gate();
+ if(vififo_freed)input_after_free++;if(!powered)input_after_poweroff++;return 0;
+}
 
 static void codec_vc1_forget_inputs(struct codec_vc1 *p){(void)p;}
 static bool codec_vc1_has_two_tail_references(struct codec_vc1 *p){(void)p;return false;}
@@ -129,7 +138,7 @@ int main(int argc,char **argv){
  struct amvdec_codec_ops ops={.stop=codec_vc1_stop,.quiesce=codec_vc1_quiesce};struct amvdec_ops engine={.stop=vdec_1_stop};
  struct amvdec_format format={.codec_ops=&ops,.vdec_ops=&engine,.flags=V4L2_FMT_FLAG_DYN_RESOLUTION};
  session=(struct amvdec_session){.core=&core,.fmt_out=&format,.priv=&codec,.vififo_vaddr=(void*)3,.status=STATUS_RUNNING,.streamon_out=1,.streamon_cap=1,.esparser_queued_bufs=2};
- pthread_mutex_init(&session.lock,0);core.cur_sess=&session;
+ pthread_mutex_init(&session.lock,0);pthread_mutex_init(&session.input_lock,0);pthread_cond_init(&session.input_wq,0);core.cur_sess=&session;
  codec=(struct codec_vc1){.workspace_vaddr=(void*)2,.sess=&session,.draining=true};
  pthread_mutex_init(&codec.lock,0);
  if(mode==BUSY){
@@ -153,5 +162,5 @@ int main(int argc,char **argv){
   struct vb2_queue other={.type=capture_first?V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE:V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE};
   mutex_lock(&session.lock);vdec_stop_streaming_locked(&other);mutex_unlock(&session.lock);
  }
- pthread_mutex_destroy(&session.lock);return 0;
+ pthread_cond_destroy(&session.input_wq);pthread_mutex_destroy(&session.input_lock);pthread_mutex_destroy(&session.lock);return 0;
 }

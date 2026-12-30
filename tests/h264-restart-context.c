@@ -37,6 +37,10 @@ struct amvdec_session {
 };
 static int irq_off, quiesced, worker_stopped, recycle_locked, powered_off, canvas_freed, pool_freed,
     reset_count, power_result, wakes;
+static void esparser_wait_idle(struct amvdec_session *s)
+{
+	(void)s;
+}
 static void disable_irq(int i)
 {
 	(void)i;

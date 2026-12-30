@@ -29,15 +29,17 @@ int main(void)
 	e.poc.picture = 6;
 	assert(!h264_metadata_add(&input.q, &e) && !h264_metadata_advance(&input.q, 200));
 	sess.esparser_queued_bufs++;
-	assert(!codec_h264_publish_picture_locked(&sess) && !output_count);
+	bool wake_feed = false;
+	assert(!codec_h264_publish_picture_locked(&sess, &wake_feed) && !output_count && !wake_feed);
 	e.au_offset = 200;
 	e.slice_offset = 204;
 	e.offset = 208;
 	e.poc.picture = 2;
 	assert(!h264_metadata_add(&input.q, &e) && !h264_metadata_advance(&input.q, 300));
 	sess.esparser_queued_bufs++;
-	assert(!codec_h264_publish_picture_locked(&sess) && output_count == 1 &&
-	       input.q.count == 2);
+	u32 wakes_before = feed_scheduled;
+	assert(!codec_h264_publish_picture_locked(&sess, &wake_feed) && output_count == 1 &&
+	       input.q.count == 2 && wake_feed && feed_scheduled == wakes_before);
 	for (u32 i = 0; i < 16; i++)
 		if (input.entries[i].active && input.entries[i].event.poc.picture == 6)
 			owner[1] = expect(&input, i);
@@ -56,12 +58,16 @@ int main(void)
 	assert(output_count == 2 && outputs[1].poc == 2 && input.q.count == 2);
 	/* Later POC ready must not bypass the earliest not-ready picture. */
 	input.q.sealed = true;
-	assert(!codec_h264_publish_picture_locked(&sess) && output_count == 2);
+	wake_feed = false;
+	assert(!codec_h264_publish_picture_locked(&sess, &wake_feed) && output_count == 2 &&
+	       !wake_feed);
+	wakes_before = feed_scheduled;
 	for (u32 i = 0; i < 16; i++)
 		if (input.entries[i].active && input.entries[i].event.poc.picture == 4)
 			owner[3] = expect(&input, i);
 	codec_h264_picture_done(&sess, 3, 310, V4L2_FIELD_NONE);
 	assert(output_count == 4 && outputs[2].poc == 4 && outputs[3].poc == 6 && eos_count == 1);
+	assert(feed_scheduled == wakes_before + 1);
 	codec_h264_quiesce(&sess);
 	input.stopped = false;
 	input.delivered = false;

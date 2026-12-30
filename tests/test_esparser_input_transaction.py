@@ -16,23 +16,28 @@ class ParserInputTransactionTests(unittest.TestCase):
 #include <assert.h>
 #include <stdbool.h>
 #define READ_ONCE(x) (x)
+#define WRITE_ONCE(x,v) ((x)=(v))
+#define smp_mb() ((void)0)
 #define STATUS_STOPPED 0
 #define V4L2_FMT_FLAG_DYN_RESOLUTION 1
-struct v4l2_m2m_buffer {int vb;};
+struct vb2_v4l2_buffer {int vb;};
 struct format {int flags;};
-struct amvdec_session {bool should_stop,stop_requested,streamon_cap;int status,lock;void *m2m_ctx;struct format *fmt_out;};
-static struct v4l2_m2m_buffer buffers[2];static int cursor,submitted;
-#define v4l2_m2m_for_each_src_buf_safe(ctx,buf,n) \
- for(cursor=0,buf=&buffers[0],n=&buffers[1];cursor<2;cursor++,buf=&buffers[cursor])
+struct amvdec_session {bool should_stop,stop_requested,streamon_cap,input_active;int status,lock,input_lock,input_wq;void *m2m_ctx;struct format *fmt_out;};
+static struct vb2_v4l2_buffer buffers[2];static int cursor,submitted,wakes;
+static struct vb2_v4l2_buffer *v4l2_m2m_next_src_buf(void *ctx){(void)ctx;return cursor<2?&buffers[cursor]:0;}
+static void wake_up(int *wq){(void)wq;wakes++;}
 static void mutex_lock(int *p){assert(!*p);*p=1;}
 static void mutex_unlock(int *p){assert(*p);*p=0;}
-static int esparser_queue(struct amvdec_session *s,int *b){assert(s->lock&&!s->stop_requested);(void)b;submitted++;return 0;}
+static int esparser_queue(struct amvdec_session *s,struct vb2_v4l2_buffer *b){
+ assert(s->input_lock&&!s->lock&&s->input_active&&!s->stop_requested);
+ (void)b;cursor++;submitted++;return 0;
+}
 ''' + body + r'''
 int main(void){struct format f={.flags=V4L2_FMT_FLAG_DYN_RESOLUTION};struct amvdec_session s={.status=1,.fmt_out=&f};
- s.stop_requested=true;esparser_queue_all(&s);assert(!submitted&&!s.lock);
- s.stop_requested=false;esparser_queue_all(&s);assert(submitted==2&&!s.lock);
- s.should_stop=true;esparser_queue_all(&s);assert(submitted==2&&!s.lock);
- s.should_stop=false;s.status=STATUS_STOPPED;esparser_queue_all(&s);assert(submitted==2&&!s.lock);
+ s.stop_requested=true;esparser_queue_all(&s);assert(!submitted&&!s.lock&&!s.input_lock&&!s.input_active);
+ s.stop_requested=false;esparser_queue_all(&s);assert(submitted==2&&wakes==2&&!s.lock&&!s.input_lock&&!s.input_active);
+ cursor=0;s.should_stop=true;esparser_queue_all(&s);assert(submitted==2&&!s.lock&&!s.input_lock&&!s.input_active);
+ cursor=0;s.should_stop=false;s.status=STATUS_STOPPED;esparser_queue_all(&s);assert(submitted==2&&!s.lock&&!s.input_lock&&!s.input_active);
  return 0;}
 '''
         with tempfile.TemporaryDirectory() as directory:
@@ -65,6 +70,7 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t d
 #define V4L2_PIX_FMT_VC1_ANNEX_L 3
 #define V4L2_PIX_FMT_JPEG 5
 #define V4L2_PIX_FMT_DIV3 6
+#define V4L2_PIX_FMT_H264 7
 #define ESPARSER_PAD_SPAN(n) (((n) < 4096 ? 4096 : (n)) + 512)
 #define SEARCH_PATTERN_LEN 512
 #define SZ_1M (1024u*1024)
@@ -120,7 +126,8 @@ static int atomic_read(int *p){return *p;}
 static void atomic_inc(int *p){(*p)++;}
 static void amvdec_abort(struct amvdec_session *s){(void)s;aborted++;}
 static u32 esparser_get_offset(struct amvdec_session *s){(void)s;return 0x80;}
-static int size_hint(struct amvdec_session *s,struct vb2_buffer *b){(void)s;assert(!imported||cpu_access);assert(amvdec_input_size(b)==16);return hint_size;}
+static int size_hint_calls;
+static int size_hint(struct amvdec_session *s,struct vb2_buffer *b){(void)s;(void)b;assert(!imported||cpu_access);size_hint_calls++;return hint_size;}
 static int prepare(struct amvdec_session *s,struct vb2_buffer *b,u32 offset){(void)s;assert(!imported||cpu_access);assert(offset==0x80);assert(amvdec_input_size(b)==16);amvdec_input_set_size(b,32);prepared++;staged=!inspect_error;dma_prepared=false;return inspect_error;}
 static int publish_input(struct amvdec_session *s,struct vb2_buffer *b,u32 offset){
  (void)s;assert(dma_prepared&&!cpu_access&&staged&&offset==0x80&&amvdec_input_size(b)==32);
@@ -205,9 +212,19 @@ int main(void){struct amvdec_codec_ops ops={.inspect_input=prepare};struct amvde
  /* Prepared/translated payloads use the same permanent capacity check. */
  f.pixfmt=V4L2_PIX_FMT_DIV3;ops.prepare_input_size=size_hint;hint_size=limit+1;b.vb2_buf.size=16;
  assert(esparser_queue(&s,&b)==-E2BIG&&kicks==7);
+ /* H.264 checks exact raw payload space before invoking prepare_input_size. */
+ f.pixfmt=V4L2_PIX_FMT_H264;ops.prepare_input_size=size_hint;hint_size=8192;
+ free_space=8191;b.vb2_buf.size=8192;
+ int old_hints=size_hint_calls,old_begins_h=begins;
+ int old_taken=taken,old_error=error,old_abort=aborted;
+ assert(esparser_queue(&s,&b)==-EAGAIN&&size_hint_calls==old_hints&&begins==old_begins_h);
+ assert(taken==old_taken&&error==old_error&&aborted==old_abort&&kicks==7);
+ b.vb2_buf.size=limit+1;free_space=limit;
+ assert(esparser_queue(&s,&b)==-E2BIG&&size_hint_calls==old_hints&&begins==old_begins_h);
+ assert(taken==old_taken+1&&error==old_error+1&&aborted==old_abort+1&&kicks==7);
  /* A valid small input retains queue ownership while the FIFO is merely busy. */
  f.pixfmt=4;ops.prepare_input_size=0;free_space=4095;b.vb2_buf.size=32;
- int old_taken=taken,old_error=error,old_abort=aborted;
+ old_taken=taken;old_error=error;old_abort=aborted;
  assert(esparser_queue(&s,&b)==-EAGAIN&&taken==old_taken&&error==old_error&&aborted==old_abort);
  free_space=4096;
  assert(!esparser_queue(&s,&b)&&kicks==8&&done==7);

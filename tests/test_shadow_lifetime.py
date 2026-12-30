@@ -138,6 +138,7 @@ static void cancel_work_sync(int *work){(void)work;assert(!producer_active);canc
 ''' + allocator + slots + prepare + cleanup + r'''
 static bool amvdec_has_pool(struct amvdec_session *session){assert(session->core->platform->revision==1);return true;}
 static bool vdec_codec_needs_recycle(struct amvdec_session *session){(void)session;return true;}
+static void esparser_wait_idle(struct amvdec_session *session){(void)session;}
 static void disable_irq(int irq){(void)irq;assert(!irq_disabled);irq_disabled=true;}
 static void enable_irq(int irq){(void)irq;assert(irq_disabled);irq_disabled=false;}
 static void quiesce(struct amvdec_session *session){(void)session;assert(irq_disabled);producer_active=false;quiesces++;}

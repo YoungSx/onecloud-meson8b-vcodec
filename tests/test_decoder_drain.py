@@ -396,6 +396,7 @@ static void esparser_queue_all(struct amvdec_session *s) {
  }
 }
 static void msleep(int ms) {(void)ms;}
+static void esparser_wait_idle(struct amvdec_session *s) {(void)s;}
 static int vdec_wait_inactive(struct amvdec_session *s) {(void)s;waited++;if(race==1){pthread_barrier_wait(&submitting);pthread_barrier_wait(&submitting);}return 0;}
 static void amvdec_abort(struct amvdec_session *s) {(void)s;aborted++;}
 static void custom_drain(struct amvdec_session *s) {assert(s->stop_requested && !queued);if(race)assert(s->priv);assert(pthread_mutex_trylock(&s->lock)==EBUSY);custom_calls++;}

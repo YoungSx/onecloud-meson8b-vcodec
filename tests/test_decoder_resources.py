@@ -50,7 +50,7 @@ struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;
  const struct amvdec_format *fmt_out;
  int pixfmt_cap,width,height,src_buffer_size;
  struct {int numerator,denominator;} pixelaspect;
- int timestamps,bufs_recycle,lock,bufs_recycle_lock,recycle_wq,ts_spinlock;
+ int timestamps,bufs_recycle,lock,input_lock,input_wq,bufs_recycle_lock,recycle_wq,ts_spinlock;
  struct work esparser_queue_work;
  struct {struct work work;int lock,delivery_lock;} pool;
  struct v4l2_fh fh;
@@ -84,7 +84,7 @@ static int m2m_queue_init(void *s,void *a,void *b) {(void)s;(void)a;(void)b;retu
 static void *v4l2_m2m_ctx_init(void *dev,void *priv,int (*init)(void *,void *,void *)) {
  (void)dev;(void)init;
  struct amvdec_session *s=priv;
- assert(s->lock && s->bufs_recycle_lock && s->timestamps && s->bufs_recycle);
+ assert(s->lock && s->input_lock && s->bufs_recycle_lock && s->timestamps && s->bufs_recycle);
  assert(s->pool.work.initialized && s->esparser_queue_work.initialized);
  assert(s->fmt_out && s->width==1280 && s->height==720);
  if(failure==3)return ERR_PTR(-ENOMEM);

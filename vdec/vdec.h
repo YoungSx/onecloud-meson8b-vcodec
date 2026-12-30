@@ -341,6 +341,9 @@ enum amvdec_status {
  * @pixelaspect: Pixel Aspect Ratio reported by the decoder
  * @esparser_queued_bufs: number of buffers currently queued into ESPARSER
  * @esparser_queue_work: work struct for the ESPARSER to process src buffers
+ * @input_lock: serializes ESPARSER feeding callers (workqueue and DEC_CMD_STOP)
+ * @input_wq: woken when an active esparser_queue() finishes outside sess->lock
+ * @input_active: true while esparser_queue() runs without holding sess->lock
  * @input_staging_vaddr: coherent buffer for cached MMAP inputs
  * @input_staging_paddr: DMA address of the input staging buffer
  * @input_staging_size: allocation size, grown while the parser is idle
@@ -399,6 +402,9 @@ struct amvdec_session {
 
 	atomic_t esparser_queued_bufs;
 	struct work_struct esparser_queue_work;
+	struct mutex input_lock;
+	wait_queue_head_t input_wq;
+	bool input_active;
 	void *input_staging_vaddr;
 	dma_addr_t input_staging_paddr;
 	size_t input_staging_size;

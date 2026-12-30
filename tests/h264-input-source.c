@@ -26,6 +26,7 @@ int main(int argc, char **argv)
 	assert(codec_h264_input_prepare(&sess, &buffer.vb2_buf) == size);
 	assert(!codec_h264_input_inspect(&sess, &buffer.vb2_buf, 0));
 	assert(!codec_h264_input_publish(&sess, &buffer.vb2_buf, 0));
+	assert(!feed_scheduled);
 	assert(input.q.count == 12);
 	for (u32 i = 0; i < 32; i++)
 		if (input.entries[i].active) {

@@ -473,7 +473,18 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 	 */
 	if (codec_ops->prepare_input_size) {
 		u32 prepared_size;
+		u64 min_span = sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 ?
+			       max_t(u64, payload_size, 4096) : 4096;
 
+		ret = esparser_input_space(sess, min_span);
+		if (ret == -EAGAIN)
+			return ret;
+		if (ret) {
+			v4l2_m2m_src_buf_remove_by_buf(sess->m2m_ctx, vbuf);
+			v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_ERROR);
+			amvdec_abort(sess);
+			return ret;
+		}
 		ret = esparser_prepare_input(sess, vb, 0, &prepared_size, true);
 		/* Codec metadata admission can be temporarily full, like the VIFIFO. */
 		if (ret == -EAGAIN)
@@ -484,7 +495,8 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
 			amvdec_abort(sess);
 			return 0;
 		}
-		ret = esparser_input_space(sess, max_t(u64, prepared_size, 4096));
+		ret = max_t(u64, prepared_size, 4096) <= min_span ?
+		      0 : esparser_input_space(sess, max_t(u64, prepared_size, 4096));
 	} else if (sess->fmt_out->pixfmt == V4L2_PIX_FMT_VP9) {
 		if (codec_ops->num_pending_bufs)
 			num_dst_bufs = codec_ops->num_pending_bufs(sess);
@@ -588,32 +600,43 @@ esparser_queue(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
  * VIFIFO is full (-EAGAIN leaves the buffer queued for the next run). */
 void esparser_queue_all(struct amvdec_session *sess)
 {
-	struct v4l2_m2m_buffer *buf, *n;
+	struct vb2_v4l2_buffer *vbuf;
 
-	mutex_lock(&sess->lock);
-	v4l2_m2m_for_each_src_buf_safe(sess->m2m_ctx, buf, n) {
-		if (READ_ONCE(sess->should_stop) || READ_ONCE(sess->stop_requested))
+	mutex_lock(&sess->input_lock);
+	for (;;) {
+		int ret;
+
+		mutex_lock(&sess->lock);
+		if (READ_ONCE(sess->should_stop) || READ_ONCE(sess->stop_requested) ||
+		    sess->status == STATUS_STOPPED ||
+		    (!(sess->fmt_out->flags & V4L2_FMT_FLAG_DYN_RESOLUTION) &&
+		     !sess->streamon_cap)) {
+			mutex_unlock(&sess->lock);
 			break;
+		}
 
-		/* STREAMOFF of either queue while running ends the session
-		 * and frees its VIFIFO, which the ESPARSER still points at;
-		 * input queued on the other queue must not be written there.
+		vbuf = v4l2_m2m_next_src_buf(sess->m2m_ctx);
+		if (!vbuf) {
+			mutex_unlock(&sess->lock);
+			break;
+		}
+		/* Keep sess->lock free during prepare/memcpy/parse/IRQ wait.
+		 * Stop/restart paths hold sess->lock and wait on input_wq.
 		 */
-		if (sess->status == STATUS_STOPPED)
-			break;
+		WRITE_ONCE(sess->input_active, true);
+		mutex_unlock(&sess->lock);
 
-		/* For formats without dynamic-resolution events, the
-		 * firmware decodes straight into the capture canvases;
-		 * don't feed it before those exist.
-		 */
-		if (!(sess->fmt_out->flags & V4L2_FMT_FLAG_DYN_RESOLUTION) &&
-		    !sess->streamon_cap)
-			break;
+		ret = esparser_queue(sess, vbuf);
 
-		if (esparser_queue(sess, &buf->vb) < 0)
+		smp_mb();
+		WRITE_ONCE(sess->input_active, false);
+		smp_mb();
+		wake_up(&sess->input_wq);
+
+		if (ret < 0)
 			break;
 	}
-	mutex_unlock(&sess->lock);
+	mutex_unlock(&sess->input_lock);
 }
 
 void esparser_queue_all_src(struct work_struct *work)

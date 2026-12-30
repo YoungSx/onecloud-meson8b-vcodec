@@ -708,6 +708,7 @@ static void vdec_stop_streaming_locked(struct vb2_queue *q)
 	    (sess->status == STATUS_NEEDS_RESUME &&
 	     (q->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ||
 	      !sess->streamon_out || !sess->streamon_cap))) {
+		esparser_wait_idle(sess);
 		disable_irq(core->vdec_irq);
 		/* Drain work can queue delivery; stop its producers before consumers. */
 		if (sess->priv && codec_ops->quiesce)
@@ -858,6 +859,7 @@ static void vdec_restart_legacy_decoder(struct amvdec_session *sess)
 		vdec_reset_bufs_recycle(sess);
 		mutex_unlock(&sess->bufs_recycle_lock);
 	}
+	esparser_wait_idle(sess);
 	disable_irq(core->vdec_irq);
 	if (codec_ops->quiesce)
 		codec_ops->quiesce(sess);
@@ -883,6 +885,7 @@ static int vdec_restart_after_eos(struct amvdec_session *sess)
 	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
 	int ret;
 
+	esparser_wait_idle(sess);
 	disable_irq(core->vdec_irq);
 	if (codec_ops->quiesce)
 		codec_ops->quiesce(sess);
@@ -1408,6 +1411,7 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 	}
 	/* A worker can already have removed the final OUTPUT buffer for submission. */
 	mutex_lock(&sess->lock);
+	esparser_wait_idle(sess);
 	if (!(sess->streamon_out & sess->streamon_cap) ||
 	    generation != sess->session_generation)
 		goto unlock;
@@ -1825,6 +1829,8 @@ static int vdec_open(struct file *file)
 	INIT_LIST_HEAD(&sess->bufs_recycle);
 	INIT_WORK(&sess->esparser_queue_work, esparser_queue_all_src);
 	mutex_init(&sess->lock);
+	mutex_init(&sess->input_lock);
+	init_waitqueue_head(&sess->input_wq);
 	mutex_init(&sess->bufs_recycle_lock);
 	init_waitqueue_head(&sess->recycle_wq);
 	amvdec_pool_init(sess);
@@ -1862,6 +1868,7 @@ err_m2m_release:
 	v4l2_m2m_release(sess->m2m_dev);
 err_free_sess:
 	mutex_destroy(&sess->lock);
+	mutex_destroy(&sess->input_lock);
 	mutex_destroy(&sess->bufs_recycle_lock);
 	mutex_destroy(&sess->pool.lock);
 	mutex_destroy(&sess->pool.delivery_lock);
@@ -1885,6 +1892,7 @@ static int vdec_close(struct file *file)
 	v4l2_ctrl_handler_free(&sess->ctrl_handler);
 
 	mutex_destroy(&sess->lock);
+	mutex_destroy(&sess->input_lock);
 	mutex_destroy(&sess->bufs_recycle_lock);
 	mutex_destroy(&sess->pool.lock);
 	mutex_destroy(&sess->pool.delivery_lock);

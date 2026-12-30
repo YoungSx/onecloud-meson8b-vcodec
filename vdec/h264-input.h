@@ -165,16 +165,17 @@ static inline void h264_input_bank_copy_state(struct h264_input_bank *dst,
 	dst->serial = src->serial;
 }
 
-static inline int h264_input_prepare(struct h264_input_tx *tx, const struct h264_metadata *q,
-				     const u8 *data, u32 size, u32 offset, bool end,
-				     const struct h264_input_stamp *stamp)
+static inline int h264_input_stage_begin(struct h264_input_tx *tx,
+					 const struct h264_metadata *q,
+					 const u8 *data, u32 size,
+					 const struct h264_input_stamp *stamp,
+					 u64 *token_out)
 {
 	u32 i, seen, limit, trial_last_idx = 0;
 	u64 token = 0;
-	int ret;
 
 	if (!tx || !q || !q->entries || q->capacity > H264_METADATA_MAX || (!data && size) ||
-	    (!stamp && size))
+	    (!stamp && size) || !token_out)
 		return -EINVAL;
 	h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
 					    &tx->live.parser.parameters);
@@ -229,29 +230,52 @@ static inline int h264_input_prepare(struct h264_input_tx *tx, const struct h264
 		token = ++tx->work.serial;
 		*free = (struct h264_input_owner){.stamp = *stamp, .id = token, .valid = true};
 	}
-	ret = h264_annexb_feed(&tx->work.parser, data, size, offset, token, end, h264_input_collect,
-			       tx);
+	*token_out = token;
+	return 0;
+}
+
+/* Parse exclusively on tx->work/tx->events/tx->scratch/tx->trial so callers
+ * may release input->lock during the Annex-B scan.
+ */
+static inline int h264_input_stage_parse(struct h264_input_tx *tx,
+					 const u8 *data, u32 size, u32 offset,
+					 bool end, u64 token)
+{
+	int ret;
+
+	ret = h264_annexb_feed(&tx->work.parser, data, size, offset, token, end,
+			       h264_input_collect, tx);
+	if (ret)
+		return ret;
+	tx->end = offset + size;
+	if (tx->trial.have_last && !tx->trial.sealed) {
+		ret = h264_metadata_advance(&tx->trial, tx->end);
+		if (ret)
+			return ret;
+	}
+	if (end) {
+		ret = h264_metadata_seal(&tx->trial);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+static inline int h264_input_prepare(struct h264_input_tx *tx, const struct h264_metadata *q,
+				     const u8 *data, u32 size, u32 offset, bool end,
+				     const struct h264_input_stamp *stamp)
+{
+	u64 token = 0;
+	int ret;
+
+	ret = h264_input_stage_begin(tx, q, data, size, stamp, &token);
+	if (ret)
+		return ret;
+	ret = h264_input_stage_parse(tx, data, size, offset, end, token);
 	if (ret) {
 		h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
 						    &tx->live.parser.parameters);
 		return ret;
-	}
-	tx->end = offset + size;
-	if (tx->trial.have_last && !tx->trial.sealed) {
-		ret = h264_metadata_advance(&tx->trial, tx->end);
-		if (ret) {
-			h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
-							    &tx->live.parser.parameters);
-			return ret;
-		}
-	}
-	if (end) {
-		ret = h264_metadata_seal(&tx->trial);
-		if (ret) {
-			h264_order_parameters_restore_dirty(&tx->work.parser.parameters,
-							    &tx->live.parser.parameters);
-			return ret;
-		}
 	}
 	tx->valid = true;
 	return 0;

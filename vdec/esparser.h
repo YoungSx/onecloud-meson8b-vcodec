@@ -30,6 +30,13 @@ int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len);
 void esparser_queue_all(struct amvdec_session *sess);
 void esparser_queue_all_src(struct work_struct *work);
 
+/* Called with sess->lock held so esparser_queue_all() cannot start a new buffer. */
+static inline void esparser_wait_idle(struct amvdec_session *sess)
+{
+	wait_event(sess->input_wq, !READ_ONCE(sess->input_active));
+	smp_rmb();
+}
+
 #define ESPARSER_MIN_PACKET_SIZE SZ_4K
 #define ESPARSER_INTERNAL_FIFO_SIZE (6 * 1024)
 

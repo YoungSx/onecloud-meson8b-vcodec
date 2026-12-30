@@ -45,6 +45,7 @@ static int codec_h264_input_prepare(struct amvdec_session *sess, struct vb2_buff
 	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 	struct h264_input_stamp stamp = codec_h264_input_stamp(vb);
 	u32 payload = amvdec_input_size(vb), offset = codec_h264_input_offset(sess);
+	u64 token = 0;
 	int ret;
 
 	if (payload > INT_MAX)
@@ -54,19 +55,32 @@ static int codec_h264_input_prepare(struct amvdec_session *sess, struct vb2_buff
 	input->prepared = NULL;
 	input->inspected = false;
 	if (input->stopped) {
-		ret = -EPIPE;
-		goto out;
+		mutex_unlock(&input->lock);
+		return -EPIPE;
 	}
-	ret = h264_input_prepare(input->tx, &input->q, amvdec_input_data(vb), payload, offset,
-				 false, &stamp);
-	if (!ret) {
+	ret = h264_input_stage_begin(input->tx, &input->q, amvdec_input_data(vb),
+				     payload, &stamp, &token);
+	mutex_unlock(&input->lock);
+	if (ret)
+		return ret;
+
+	ret = h264_input_stage_parse(input->tx, amvdec_input_data(vb), payload,
+				     offset, false, token);
+
+	mutex_lock(&input->lock);
+	if (input->stopped) {
+		h264_input_discard(input->tx);
+		ret = -EPIPE;
+	} else if (ret) {
+		h264_input_discard(input->tx);
+	} else {
+		input->tx->valid = true;
 		input->prepared = vb;
 		input->stamp = stamp;
 		input->payload = payload;
 		input->offset = offset;
 		ret = payload;
 	}
-out:
 	mutex_unlock(&input->lock);
 	return ret;
 }
@@ -75,29 +89,48 @@ static int codec_h264_input_inspect(struct amvdec_session *sess, struct vb2_buff
 {
 	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 	struct h264_input_stamp stamp = codec_h264_input_stamp(vb);
+	u32 payload;
+	u64 token = 0;
 	int ret = -EINVAL;
 
 	mutex_lock(&input->lock);
 	input->inspected = false;
 	if (input->stopped) {
 		ret = -EPIPE;
-		goto out;
+		goto fail_locked;
 	}
 	if (input->prepared != vb || offset != input->offset ||
 	    amvdec_input_size(vb) != input->payload || stamp.timestamp != input->stamp.timestamp ||
 	    stamp.flags != input->stamp.flags ||
 	    memcmp(&stamp.timecode, &input->stamp.timecode, sizeof(stamp.timecode)))
-		goto out;
+		goto fail_locked;
+	payload = input->payload;
 	/* Reparse while input CPU access is held. Do not publish a stale admission
 	 * snapshot; its bytes and the IRQ-visible queue may have changed meanwhile.
 	 */
-	ret = h264_input_prepare(input->tx, &input->q, amvdec_input_data(vb), input->payload,
-				 offset, false, &stamp);
-	if (!ret)
-		input->inspected = true;
-out:
+	ret = h264_input_stage_begin(input->tx, &input->q, amvdec_input_data(vb),
+				     payload, &stamp, &token);
 	if (ret)
-		h264_input_discard(input->tx);
+		goto fail_locked;
+	mutex_unlock(&input->lock);
+
+	ret = h264_input_stage_parse(input->tx, amvdec_input_data(vb), payload,
+				     offset, false, token);
+
+	mutex_lock(&input->lock);
+	if (input->stopped) {
+		ret = -EPIPE;
+		goto fail_locked;
+	}
+	if (ret)
+		goto fail_locked;
+	input->tx->valid = true;
+	input->inspected = true;
+	mutex_unlock(&input->lock);
+	return 0;
+
+fail_locked:
+	h264_input_discard(input->tx);
 	mutex_unlock(&input->lock);
 	return ret;
 }
@@ -109,7 +142,7 @@ static void codec_h264_input_charge(void *opaque, u32 pictures)
 	atomic_add(pictures, &sess->esparser_queued_bufs);
 }
 
-static int codec_h264_publish_picture_locked(struct amvdec_session *sess);
+static int codec_h264_publish_picture_locked(struct amvdec_session *sess, bool *wake_feed);
 static int codec_h264_source_continue(struct amvdec_session *sess);
 
 static void codec_h264_picture_done(struct amvdec_session *sess, u32 slot, u32 offset, u32 field);
@@ -128,7 +161,8 @@ static int codec_h264_input_publish(struct amvdec_session *sess, struct vb2_buff
 		goto out;
 	ret = h264_input_commit(input->tx, &input->q, codec_h264_input_charge, sess);
 	if (!ret)
-		ret = codec_h264_publish_picture_locked(sess);
+		/* Called synchronously from esparser_queue_all(), so no extra wake. */
+		ret = codec_h264_publish_picture_locked(sess, NULL);
 	if (ret)
 		input->stopped = true;
 out:
@@ -149,11 +183,12 @@ out:
 /* Transfer codec-held pictures to the existing pool, which alone recycles
  * their physical canvases after conversion. Metadata is never pixel storage.
  */
-static int codec_h264_publish_picture_locked(struct amvdec_session *sess)
+static int codec_h264_publish_picture_locked(struct amvdec_session *sess, bool *wake_feed)
 {
 	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 	struct h264_metadata_entry out;
 	struct amvdec_picture picture;
+	bool published = false;
 	int ret;
 
 	for (;;) {
@@ -177,10 +212,16 @@ static int codec_h264_publish_picture_locked(struct amvdec_session *sess)
 			       entry->id < earliest->id))))
 				earliest = entry;
 		}
-		if (!earliest || !earliest->ready || earliest->held)
+		if (!earliest || !earliest->ready || earliest->held) {
+			if (published && wake_feed)
+				*wake_feed = true;
 			return 0;
-		if (input->source_pending && earliest->id >= input->source_id)
+		}
+		if (input->source_pending && earliest->id >= input->source_id) {
+			if (published && wake_feed)
+				*wake_feed = true;
 			return 0;
+		}
 		for (i = 0, seen = 0; i < limit && seen < input->q.count; i++) {
 			struct h264_metadata_entry *entry = &input->entries[i];
 
@@ -201,8 +242,11 @@ static int codec_h264_publish_picture_locked(struct amvdec_session *sess)
 		 */
 		if (input->source_pending && earliest->id < input->source_id)
 			closed = true;
-		if (!closed && known <= earliest->event.reorder)
+		if (!closed && known <= earliest->event.reorder) {
+			if (published && wake_feed)
+				*wake_feed = true;
 			return 0;
+		}
 		if (input->delivered && (earliest->event.epoch < input->last_epoch ||
 					 (earliest->event.epoch == input->last_epoch &&
 					  earliest->event.poc.picture < input->last_poc)))
@@ -258,8 +302,7 @@ static int codec_h264_publish_picture_locked(struct amvdec_session *sess)
 		amvdec_pool_push(sess, out.slot, &picture);
 		if (v4l2_m2m_get_dst_vq(sess->m2m_ctx)->error)
 			return -EIO;
-		/* Metadata admission and VIFIFO space may have blocked the next input. */
-		schedule_work(&sess->esparser_queue_work);
+		published = true;
 	}
 }
 
@@ -269,6 +312,7 @@ static void codec_h264_picture_done(struct amvdec_session *sess, u32 slot, u32 o
 {
 	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 	struct h264_metadata_entry *entry = NULL;
+	bool wake_feed = false;
 	u32 i;
 	int ret = 0;
 
@@ -294,7 +338,7 @@ static void codec_h264_picture_done(struct amvdec_session *sess, u32 slot, u32 o
 		input->completed_slots |= 1u << slot;
 		input->completed_offset[slot] = offset;
 		amvdec_recycle(sess, slot);
-		schedule_work(&sess->esparser_queue_work);
+		wake_feed = true;
 		goto out;
 	}
 	if (input->q.sealed && !input->q.count)
@@ -321,7 +365,7 @@ static void codec_h264_picture_done(struct amvdec_session *sess, u32 slot, u32 o
 		input->q.occupied &= ~(1u << slot);
 		atomic_dec(&sess->esparser_queued_bufs);
 		amvdec_recycle(sess, slot);
-		schedule_work(&sess->esparser_queue_work);
+		wake_feed = true;
 		if (input->q.sealed && !input->q.count && !input->eos_sent) {
 			input->eos_sent = true;
 			amvdec_flush_capture_buffers(sess);
@@ -362,15 +406,19 @@ static void codec_h264_picture_done(struct amvdec_session *sess, u32 slot, u32 o
 	/* STOP may have closed feeding while the final header is still being sealed. */
 	if (READ_ONCE(sess->should_stop) && !input->q.sealed)
 		goto out;
-	ret = codec_h264_publish_picture_locked(sess);
+	ret = codec_h264_publish_picture_locked(sess, &wake_feed);
 	if (ret)
 		goto failed;
 	goto out;
 failed:
 	input->stopped = true;
-	h264_input_discard(input->tx);
+	/* Input callbacks discard tx after observing input->stopped under lock;
+	 * do not race an unlocked h264_input_stage_parse() on tx->work.
+	 */
 out:
 	mutex_unlock(&input->lock);
+	if (wake_feed)
+		schedule_work(&sess->esparser_queue_work);
 	if (!ret && READ_ONCE(input->source_waiting))
 		ret = codec_h264_source_continue(sess);
 	if (ret && ret != -EAGAIN)
@@ -381,6 +429,7 @@ static int codec_h264_input_seal(struct amvdec_session *sess)
 {
 	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 	u32 offset = codec_h264_input_offset(sess);
+	bool wake_feed = false;
 	int ret;
 
 	mutex_lock(&input->lock);
@@ -395,7 +444,7 @@ static int codec_h264_input_seal(struct amvdec_session *sess)
 	if (!ret)
 		ret = h264_input_commit(input->tx, &input->q, codec_h264_input_charge, sess);
 	if (!ret)
-		ret = codec_h264_publish_picture_locked(sess);
+		ret = codec_h264_publish_picture_locked(sess, &wake_feed);
 	if (!ret && !input->eos_sent) {
 		bool display = false;
 		u32 i, seen, limit = h264_metadata_scan_limit(&input->q);
@@ -420,6 +469,8 @@ static int codec_h264_input_seal(struct amvdec_session *sess)
 	}
 out:
 	mutex_unlock(&input->lock);
+	if (wake_feed)
+		schedule_work(&sess->esparser_queue_work);
 	return ret;
 }
 
@@ -505,6 +556,7 @@ out:
 static int codec_h264_source_resume(struct amvdec_session *sess)
 {
 	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
+	bool wake_feed = false;
 	int ret = 0;
 
 	mutex_lock(&input->lock);
@@ -514,11 +566,13 @@ static int codec_h264_source_resume(struct amvdec_session *sess)
 	}
 	input->source_pending = false;
 	input->delivered = false;
-	ret = codec_h264_publish_picture_locked(sess);
+	ret = codec_h264_publish_picture_locked(sess, &wake_feed);
 	if (ret)
 		input->stopped = true;
 out:
 	mutex_unlock(&input->lock);
+	if (wake_feed)
+		schedule_work(&sess->esparser_queue_work);
 	return ret;
 }
 
@@ -526,7 +580,7 @@ static int codec_h264_source_continue(struct amvdec_session *sess)
 {
 	struct codec_h264_input *input = ((struct codec_h264 *)sess->priv)->input;
 	u32 i;
-	bool have_old = false;
+	bool have_old = false, wake_feed = false;
 	int ret;
 
 	ret = codec_h264_source_prepare(sess, input->source_id);
@@ -558,12 +612,14 @@ static int codec_h264_source_continue(struct amvdec_session *sess)
 	sess->crop_left = input->source_geo.crop_left;
 	sess->crop_top = input->source_geo.crop_top;
 	amvdec_src_change(sess, input->source_width, input->source_height, input->source_dpb);
-	ret = codec_h264_publish_picture_locked(sess);
+	ret = codec_h264_publish_picture_locked(sess, &wake_feed);
 	if (!ret && !have_old)
 		amvdec_pool_end(sess, AMVDEC_POOL_RESTART);
 	if (ret)
 		input->stopped = true;
 	mutex_unlock(&input->lock);
+	if (wake_feed)
+		schedule_work(&sess->esparser_queue_work);
 	return ret;
 }
 

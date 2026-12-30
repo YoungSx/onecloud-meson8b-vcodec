@@ -5,6 +5,20 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.51 — 2026-12-30
+
+- Shorten `esparser_queue_all()` lock scope by serializing feeding callers
+  with a dedicated `input_lock`, releasing `sess->lock` during input
+  preparation, staging copy, parsing and ESPARSER IRQ waits, and synchronizing
+  stop/restart paths through `esparser_wait_idle()`.
+- Split H.264 input staging so Annex-B parsing runs outside `input->lock`,
+  reducing `vdec_threaded_isr` blocking ahead of `AV_SCRATCH_0` completion,
+  and avoid redundant `esparser_queue_work` scheduling during synchronous
+  input publication (coalescing non-feeder wakes outside `input->lock`).
+- Check VIFIFO space before calling `prepare_input_size()` (using the exact
+  payload size for H.264 and the 4 KiB floor otherwise) to skip wasted
+  preparation when the FIFO is full or the input exceeds FIFO capacity.
+
 ## v0.6.50 — 2026-12-29
 
 - Replace H.264 decoder input metadata full-table copies and scans with sparse

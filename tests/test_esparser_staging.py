@@ -39,6 +39,7 @@ typedef uintptr_t dma_addr_t;
 #define V4L2_PIX_FMT_VC1_ANNEX_L 3
 #define V4L2_PIX_FMT_JPEG 4
 #define V4L2_PIX_FMT_HEVC 5
+#define V4L2_PIX_FMT_H264 6
 #define V4L2_FMT_FLAG_DYN_RESOLUTION 1
 #define V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE 10
 #define V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE 9
@@ -269,6 +270,7 @@ static int vb2_queue_init(struct vb2_queue *q)
     assert(q->ops == &vdec_vb2_ops && q->min_buffers_needed == 1);
     return 0;
 }
+static void esparser_wait_idle(struct amvdec_session *sess) { (void)sess; }
 static void disable_irq(int irq) { (void)irq; }
 static void enable_irq(int irq) { (void)irq; }
 static bool amvdec_has_pool(struct amvdec_session *sess) { (void)sess; return false; }
