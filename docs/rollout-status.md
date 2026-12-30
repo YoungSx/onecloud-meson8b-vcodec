@@ -8,7 +8,44 @@
 归档在设备外置盘备份。首次启动修正了 bpfilter helper 的宿主编译器依赖；
 详见[部署记录](validation-records.md#12-26-新内核正式部署与内核模块同步)。
 
-**当前在役 v0.6.51**（源 `f1a5b4f9a47f7ac0fc3083425291a039c9438525`）。
+**当前在役 v0.6.52**（源 `eda0609bd43e0a7335d8172ebe7527981b017b53`）。
+12-30 08:25:44 UTC 接受热部署，运行包 SHA-256 为
+`fe470644d99f6147379dc6a9dae3a6ee328f2ce4d833e78357077b4bb0a040b6`，
+源码包 SHA-256 为
+`bec8fb2fde9f817bfe7822b3f665f721039a9e522b52e8169b2ef914461dcb02`。
+main CI `52702145393`、tag Release `52704429775` 全通过，运行与源码归档
+各自逐字节一致。配套 OpenList 镜像保持 `local.0bf799d30bf8`，官方 FFmpeg
+8.1.3 与库不变。
+
+将 Meson8b `VDEC_1` 时钟从 `182.14 MHz`（`fclk_div7 / 2`）切换至
+`255.00 MHz`（复用设备树已有固定父时钟 `hevc_parent` = `fclk_div5 / 2`，
+无需改 DT overlay，切换后经 `clk_is_match()` 与分频回读双重校验，不触碰
+`mpll2` / 以太网 RGMII / `clk81` / `vpu` / `vdec_hcodec`），并在
+`venc_work()` 为单上下文引入有界批处理续跑（最多连续 16 帧直接完成缓冲
+交接并续跑，遇 `job_abort`、错误、排空末帧、多实例或 `need_resched()`
+立即回退原路径），消除 `system_wq` + `system_unbound_wq` 双重跳转。
+保留固定五槽 CAPTURE、两槽严格编码输入与原 64 MiB CMA。
+
+试运行及正式安装的 60/1800 帧、30 段通过独立画质（1800 帧最低 Y/U/V PSNR
+35.11/43.01/36.92 dB）、PCM（SNR 49.73 dB、相关系数 0.999995）、时钟
+误差 0.0 s 与尾部保留检查，均全程按 8 MiB DMA 预留准入、零 CPU 帧复制。
+1800 帧试运行 **45.219 s**（`endlist` 9.633 s、`play` 1.052 s、编码器
+空闲 `1.311 s`），正式复验 **43.325 s**（**1.385×**，`endlist`
+9.292 s、`play` 1.055 s、编码器空闲 `0.509 s`）；直调生产流式管道
+`shared-transcode.py --stream-ts` A-B-A-B 均值为 **36.984 s**
+（**1.622×** / 48.7 fps，编码器空闲 `0.103 s`）。普通 MKV/TS 硬解各
+12/12、HEVC 短片 10/10 平面与相对 PTS 精确一致，H.264 硬转码 12/12
+通过（最低 Y/U/V PSNR 44.73/43.62/42.71 dB）。
+
+实际回退 v0.6.51、两轮基线及两轮最终健康通过。包/模块 `build-id`/`cookie`、
+原启动文件/固件/state、其他服务/容器、HTTP、帧池/消费者归零、根目录 RW 与
+ext4 错误 0 核对通过。部署身份已持久记录，恢复计时器停止，保留
+`/opt/meson8b-vcodec/rollback-v0.6.51-from-v0.6.52`。本次未改 `/boot`、
+内核、DT overlay 或 CMA；长稳与独立启动失败恢复仍开放。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.52) ·
+[本次验收](validation-records.md#v0652-vdec1-255-mhz-与-venc-批处理续跑)
+
+**此前在役 v0.6.51**（源 `f1a5b4f9a47f7ac0fc3083425291a039c9438525`）。
 12-30 05:24:11 UTC 接受热部署，运行包 SHA-256 为
 `b612d70a5ed5dcfbbf4c6e43fb3eff5707550b0be9bd1713bd0663793d411236`，
 源码包 SHA-256 为

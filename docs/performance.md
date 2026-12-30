@@ -4,7 +4,21 @@
 转换/拷贝的累计耗时，不能相加后当作总耗时；硬件、CPU 与工作队列会重叠。
 本机历史数据不能代替候选模块的测量。
 
-v0.6.51 已正式部署（配套 OpenList 镜像保持 `0bf799d3`）。本次拆短
+v0.6.52 已正式部署（配套 OpenList 镜像保持 `0bf799d3`）。本次将 Meson8b
+`VDEC_1` 从 `182.14 MHz`（`fclk_div7 / 2`）切至固定父钟 `255.00 MHz`
+（`fclk_div5 / 2`，零 DT overlay 改动，不触碰 `mpll2` / `rgmii_tx_en` /
+`clk81` / `vpu` / `vdec_hcodec`），并在 `venc_work()` 加入单上下文有界
+批处理续跑（≤16 帧）以消除 `system_wq` + `system_unbound_wq` 双重跳转。
+直调 `shared-transcode.py --stream-ts`（1800 帧）A-B-C-A-B-C / A-B-A-B
+实测从 **42.846 s**（1.40×）降至 **36.984 s**（**1.622×** / 48.7 fps，
+编码器空闲从 `7.762 s` 降至 `0.103 s`，`queue_ms` 从 `191.0 ms` 降至
+`17.2 ms`）。完整 OpenList API + HLS 分片试运行 1800 帧为 **45.219 s**
+（`idle_s` `1.311 s`），正式复验 **43.325 s**（**1.385×**，`idle_s`
+`0.509 s`，`wait_s` `34.875 s`），均超过 1.3×（≤46.15 s）并保持零 CPU
+帧复制与 8 MiB DMA 预留。
+见[本次验收](validation-records.md#v0652-vdec1-255-mhz-与-venc-批处理续跑)。
+
+上一在役版本 v0.6.51 已正式部署（配套 OpenList 镜像保持 `0bf799d3`）。本次拆短
 `esparser_queue_all()` 的 `sess->lock` 与 H.264 输入 `input->lock`
 临界区（独立 `input_lock` + `esparser_wait_idle()` 同步停机/重启，
 Annex-B 解析移出 `input->lock`，去除同步发布时的冗余唤醒，并在调用

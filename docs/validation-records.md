@@ -8080,3 +8080,55 @@ compose 候选文件的激活失败已恢复原应用，后续将 compose 与工
     消费者归零、根目录 RW 与 ext4 错误 0），恢复计时器已停止，保留
     `/opt/meson8b-vcodec/rollback-v0.6.50-from-v0.6.51`。
   - 持续 1.3×（≤46.15 s）、长稳、#34 与独立启动失败恢复仍开放。
+
+## v0.6.52 VDEC1 255 MHz 与 venc 批处理续跑
+
+- **发行身份**：标签 [v0.6.52](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.52)，
+  源 `eda0609bd43e0a7335d8172ebe7527981b017b53`，main CI `52702145393` 与
+  tag Release `52704429775` 全部通过；运行包与源码包与 main CI 产物逐字节
+  一致（运行包 SHA-256
+  `fe470644d99f6147379dc6a9dae3a6ee328f2ce4d833e78357077b4bb0a040b6`，
+  源码包 SHA-256
+  `bec8fb2fde9f817bfe7822b3f665f721039a9e522b52e8169b2ef914461dcb02`）。
+- **变更范围**：[vdec_platform.c](../vdec/vdec_platform.c) 与
+  [vdec_1.c](../vdec/vdec_1.c) 将 Meson8b `VDEC_1` 切至固定父时钟
+  `fclk_div5 / 2 = 255.00 MHz`（复用已有 `hevc_parent`，切换后经
+  `clk_is_match()` 与分频回读校验，拒绝传播至共享 MPLL）；
+  [venc.h](../venc/venc.h) 与 [venc.c](../venc/venc.c) 在单上下文下于
+  `venc_work()` 有界批处理续跑（≤16 帧，遇 `job_abort`、错误、排空末帧、
+  多实例或 `need_resched()` 立即回退原路径），同步更新
+  `patches/0001-meson8b-runtime-codecs.patch`。本机 `make test` 通过
+  **467/467** 与全部 C/NEON/文档检查。
+- **实机验收与部署**（12-30 08:25:44 UTC 接受热部署，未改 `/boot`、内核、
+  DT overlay、CMA 或 OpenList 镜像；原件按仓库规则在设备外校验归档）：
+  - `clk_summary` 核对：`vdec_1=255000000`、`vdec_hevc=255000000`、
+    `vdec_hcodec=318750000`、`vpu=182142857`、`clk81=159375000`、
+    `mpll2=499996410`、`rgmii_tx_en=124999102`（非目标时钟全程零变化）。
+  - `trial` 试运行与正式在役的 60/1800 帧（30 段、8 MiB DMA 预留准入、零
+    CPU 帧复制）均通过容器内官方 FFmpeg 8.1.3 独立核验（`joined.ts` 单线程
+    `-an` `psnr` 与 `verify-audio-sync.py`）：
+    - 试运行 60 帧：最低 Y/U/V PSNR `35.73/43.01/36.96 dB`，PCM SNR
+      `38.93 dB`、相关系数 `0.999937`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 `6.497 s`（`endlist` `6.447 s`、`play` `1.112 s`）。
+    - 试运行 1800 帧：最低 Y/U/V PSNR `35.11/43.01/36.92 dB`，PCM SNR
+      `49.73 dB`、相关系数 `0.999995`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 **`45.219 s`**（`endlist` `9.633 s`、`play` `1.052 s`、
+      `idle_s` `1.311 s`）。
+    - 正式 60 帧：最低 Y/U/V PSNR `35.73/43.01/36.96 dB`，PCM SNR
+      `38.93 dB`、相关系数 `0.999937`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 `6.842 s`（`endlist` `6.773 s`、`play` `0.720 s`）。
+    - 正式 1800 帧：最低 Y/U/V PSNR `35.11/43.01/36.92 dB`，PCM SNR
+      `49.73 dB`、相关系数 `0.999995`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 **`43.325 s`**（**1.385×**，`endlist` `9.292 s`、`play`
+      `1.055 s`、`idle_s` `0.509 s`、`wait_s` `34.875 s`、`conv_s`
+      `19.357 s`）。
+  - 普通 FFmpeg 路径（官方 8.1.3）：MKV/TS 硬解各 `12/12`、HEVC 短片
+    `10/10` 平面与相对 PTS 全部精确一致（且 `ge2d_frames` 未增长）；H.264
+    硬转码 `12/12` 最低 Y/U/V PSNR `44.73/43.62/42.71 dB`。
+  - 已完成 `trial` 自动回退 `v0.6.51` 演练与两轮最终健康检查（包/模块
+    `build-id`/`cookie`、`boot_id`、受保护文件、服务/容器、HTTP、帧池/
+    消费者归零、根目录 RW 与 ext4 错误 0），恢复计时器已停止，保留
+    `/opt/meson8b-vcodec/rollback-v0.6.51-from-v0.6.52`。
+  - 独立 120 帧纯解码 `framehash` 在 `182` 与 `255 MHz` 间逐字节一致；
+    直调 `shared-transcode.py --stream-ts`（1800 帧）A-B-A-B 从
+    `42.846 s` 降至 `36.984 s`（**1.622×**）。长稳与独立启动失败恢复仍开放。
