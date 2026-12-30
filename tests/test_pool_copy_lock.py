@@ -25,6 +25,8 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
 #include "POOL_HEADER"
 #define container_of(p,t,m) ((t*)((char*)(p)-offsetof(t,m)))
 #define max(a,b) ((a)>(b)?(a):(b))
+#define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
+#define V4L2_PIX_FMT_H264 1
 #define VB2_BUF_STATE_DONE 1
 #define VB2_BUF_STATE_ERROR 2
 #define dev_warn(...) ((void)0)
@@ -36,12 +38,12 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
 struct vb2_buffer {u64 timestamp;};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 sequence,flags,field,timecode;};
 struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;int list;bool eos;int raw_slot;u32 raw_gen;};
-struct amvdec_geometry {u32 width,height,crop_left,crop_top;};
+struct amvdec_geometry {u32 width,height,reference_width,crop_left,crop_top;};
 struct amvdec_picture {struct amvdec_picture *next;struct amvdec_geometry geo;u64 timestamp;u32 flags,field,timecode;bool restart,eos;};
 struct amvdec_pool_backing {uintptr_t paddr;u32 luma;};
 struct amvdec_shadow {int unused;};
 struct amvdec_frame_pool {int lock,delivery_lock,work;struct meson8b_pool state;struct amvdec_picture picture[24];struct amvdec_shadow slot[24];struct amvdec_pool_backing *backing[24];u32 slot_holds[24],gen;};
-struct amvdec_codec_ops {void *recycle;};struct format {struct amvdec_codec_ops *codec_ops;};
+struct amvdec_codec_ops {void *recycle;};struct format {struct amvdec_codec_ops *codec_ops;u32 pixfmt;};
 struct core {void *dev;u32 pool_waiting_peak;};
 struct amvdec_session {struct meson_capture_geometry capture;struct format *fmt_out;struct core *core;struct amvdec_frame_pool pool;u32 sequence_cap;void *m2m_ctx;bool raw_be64;};
 #define IS_ALIGNED(n,a) (!((n)&((a)-1)))
@@ -82,7 +84,7 @@ static int amvdec_meson8b_copy_capture(struct amvdec_session *s,const struct amv
             release + s[a:b]
             + s[c:d]
             + r"""
-int main(void){struct core core={0};struct amvdec_codec_ops ops={0};struct format f={&ops};session.core=&core;session.fmt_out=&f;meson_capture_configure(&session.capture,16,16,8,8,true);assert(!meson8b_pool_reset(&session.pool.state,3));assert(meson8b_pool_take(&session.pool.state)==0);assert(!meson8b_pool_push(&session.pool.state,0));session.pool.picture[0]=(struct amvdec_picture){.geo={16,16},.timestamp=42};
+int main(void){struct core core={0};struct amvdec_codec_ops ops={0};struct format f={&ops,0};session.core=&core;session.fmt_out=&f;meson_capture_configure(&session.capture,16,16,8,8,true);assert(!meson8b_pool_reset(&session.pool.state,3));assert(meson8b_pool_take(&session.pool.state)==0);assert(!meson8b_pool_push(&session.pool.state,0));session.pool.picture[0]=(struct amvdec_picture){.geo={16,16},.timestamp=42};
 struct amvdec_picture *repeat=calloc(1,sizeof(*repeat));assert(repeat);*repeat=(struct amvdec_picture){.geo={16,16},.timestamp=43};session.pool.picture[0].next=repeat;mutex_lock(&session.pool.delivery_lock);mutex_lock(&session.pool.lock);amvdec_pool_deliver_locked(&session);mutex_unlock(&session.pool.lock);mutex_unlock(&session.pool.delivery_lock);assert(copies==3 && done==3 && scheduled==1 && !session.pool.state.len);assert(buffers[0].vb.vb2_buf.timestamp==42 && buffers[1].vb.vb2_buf.timestamp==43 && buffers[2].vb.vb2_buf.timestamp==84 && buffers[2].eos);return 0;}
 """
         )

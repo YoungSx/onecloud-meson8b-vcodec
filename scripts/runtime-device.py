@@ -67,8 +67,16 @@ def checked_package(package):
         if sha(path) != digest:
             raise ValueError('package checksum mismatch: ' + name)
         files[name] = digest
-    actual = {str(p.relative_to(package)) for p in package.rglob('*')
-              if p.is_file() and p.name != 'SHA256SUMS'}
+    actual = set()
+    for p in package.rglob('*'):
+        if not p.is_file() or p.name == 'SHA256SUMS':
+            continue
+        rel = p.relative_to(package)
+        # Importing runtime scripts leaves Python bytecode outside SHA256SUMS.
+        if (len(rel.parts) == 3 and rel.parts[:2] == ('scripts', '__pycache__') and
+                rel.suffix == '.pyc' and not p.is_symlink()):
+            continue
+        actual.add(str(rel))
     modules = {n for n in files if n.startswith('modules/')}
     required_modules = {'modules/' + name for name in MODULE_FILES}
     if actual != files.keys() or modules not in (

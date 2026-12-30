@@ -1042,7 +1042,7 @@ static int venc_alloc_buffer(struct venc_ctx *ctx, enum venc_buffer_id id, u32 s
 		 * the CPU; a cached buddy allocation avoids uncached reads and
 		 * saves CMA, falling back to coherent DMA if unavailable.
 		 */
-		if (id == VENC_STREAM) {
+		if (id == VENC_STREAM && ctx->dst_fmt != V4L2_PIX_FMT_JPEG) {
 			buffer = dma_alloc_noncoherent(dev, size, &address,
 						       DMA_FROM_DEVICE, __GFP_NOWARN);
 			if (buffer && (!IS_ALIGNED(address, PAGE_SIZE) ||
@@ -2286,6 +2286,8 @@ static void venc_buf_queue(struct vb2_buffer *vb)
 static const struct vb2_ops venc_vb2_ops = {
 	.queue_setup = venc_queue_setup,
 	.buf_prepare = venc_buf_prepare,
+	.wait_prepare = vb2_ops_wait_prepare,
+	.wait_finish = vb2_ops_wait_finish,
 	.start_streaming = venc_start_streaming,
 	.stop_streaming = venc_stop_streaming,
 	.buf_queue = venc_buf_queue,

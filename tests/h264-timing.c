@@ -52,6 +52,7 @@ typedef int irqreturn_t;
 #define NBUFFERS 10
 
 struct list_head { struct list_head *next, *prev; };
+#define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define list_for_each_entry(p, h, m) \
 	for (p = container_of((h)->next, __typeof__(*p), m); \
 	     &p->m != (h); p = container_of(p->m.next, __typeof__(*p), m))
@@ -119,7 +120,7 @@ struct amvdec_codec_ops {
 	irqreturn_t (*isr)(struct amvdec_session *);
 	irqreturn_t (*threaded_isr)(struct amvdec_session *);
 };
-struct amvdec_format { struct amvdec_codec_ops *codec_ops; };
+struct amvdec_format { struct amvdec_codec_ops *codec_ops; u32 pixfmt; };
 struct platform { int revision; };
 struct video_device { int minor; };
 struct amvdec_core {
@@ -347,7 +348,7 @@ static void init(void)
 		.isr = firmware_isr, .threaded_isr = firmware_thread,
 		.recycle = recycle_available, .resume = resume,
 	};
-	static struct amvdec_format format = { &ops };
+	static struct amvdec_format format = { &ops, 0 };
 	static struct video_device video = { .minor = 7 };
 	static struct amvdec_core core;
 	memset(&session, 0, sizeof(session));

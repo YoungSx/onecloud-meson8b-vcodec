@@ -453,7 +453,8 @@ class SharedTranscodeTests(unittest.TestCase):
                                   h264_extra_buffers=2, raw_be64=False):
                 calls.append((capture, h264_extra_buffers, raw_be64))
                 item = {'source': (1920, 1080), 'coded': (1920, 1088),
-                        'dpb_slots': 5 + h264_extra_buffers, 'h264_mv_refs': 5}
+                        'dpb_slots': 5 + h264_extra_buffers,
+                        'h264_mv_refs': 5 if codec == 'h264' else 0}
                 plan = shared.CMA['budget'](
                     codec, item['source'], capture or item['source'],
                     coded=item['coded'], dpb_slots=item['dpb_slots'],
@@ -528,6 +529,25 @@ class SharedTranscodeTests(unittest.TestCase):
                 self.assertIn(f'extra-controls=controls,meson8b_shared_capture=1,'
                               f'meson8b_capture_size={1280 << 16 | 720}', argv)
             self.assertEqual(calls, [((1280, 720), 3, False)])
+
+            # HEVC unscaled keeps raw_be64 disabled even when both module params are Y.
+            calls.clear()
+            hevc_data = {**data, 'streams': [{**data['streams'][0], 'codec_name': 'hevc'}]}
+            with patch.object(sys, 'argv', ['shared-transcode.py', str(source), '--stream-ts']), \
+                    patch.object(shared.shutil, 'which', return_value='/launcher'), \
+                    patch.object(shared, 'validate_stream_launcher'), \
+                    patch.object(shared, '_mp4_video_codec_hint', return_value='hevc'), \
+                    patch.object(shared.Path, 'read_text', autospec=True, side_effect=parameter), \
+                    patch.object(shared, 'probe', return_value=hevc_data), \
+                    patch.dict(shared.CMA, {'input_budget': fake_input_budget}), \
+                    patch.object(shared, 'video_device', return_value='/dev/video0'), \
+                    patch.object(shared, 'require_direct_input'), \
+                    patch.object(shared.signal, 'signal'), \
+                    patch.object(shared.os, 'execvp') as execute, \
+                    patch.object(sys, 'stderr', new_callable=io.StringIO):
+                shared.main()
+                execute.assert_called_once()
+            self.assertEqual(calls, [(None, 2, False)])
 
     def test_explicit_gop_overrides_the_existing_two_second_default(self):
         args = SimpleNamespace(gst_launch='gst-launch-1.0', input=Path('/input.mp4'),

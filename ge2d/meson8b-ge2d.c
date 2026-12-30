@@ -149,9 +149,26 @@ static int ge2d_wait_command(struct meson8b_ge2d *core)
 	if (core->irq_enabled) {
 		ktime_t start = ktime_get();
 
-		if (!wait_for_completion_timeout(&core->command_irq, usecs_to_jiffies(remaining))) {
+		if (!wait_for_completion_timeout(&core->command_irq,
+						 usecs_to_jiffies(remaining))) {
+			int ret;
+
 			core->irq_enabled = false;
-			dev_warn(core->dev, "command interrupt timed out, switching to polling\n");
+			remaining -= ktime_us_delta(ktime_get(), start);
+			if (remaining > 0)
+				ret = readl_poll_timeout(core->regs + STATUS0, status,
+							 !(status & BUSY_MASK), 50,
+							 remaining);
+			else
+				ret = readl(core->regs + STATUS0) & BUSY_MASK ?
+					-ETIMEDOUT : 0;
+			if (!ret) {
+				dev_warn(core->dev,
+					 "command interrupt missed, switching to polling\n");
+				return 0;
+			}
+			dev_warn(core->dev, "command interrupt timed out\n");
+			return ret;
 		}
 		remaining -= ktime_us_delta(ktime_get(), start);
 		if (remaining <= 0)
@@ -1162,6 +1179,15 @@ ge2d_buffer_image(struct vb2_buffer *vb, const struct v4l2_pix_format_mplane *fo
 	return image;
 }
 
+/* Hardware-only raw BE64 slots forbid CPU access; skip vb2_dc cache ops. */
+static bool ge2d_dmabuf_is_raw_be64(const struct dma_buf *dbuf)
+{
+	return dbuf && dbuf->owner && dbuf->owner->name &&
+	       !strcmp(dbuf->owner->name, "meson_vdec") &&
+	       dbuf->exp_name &&
+	       !strcmp(dbuf->exp_name, "meson8b-raw-be64");
+}
+
 /* Read inputs after their writer; overwrite outputs only after all users. */
 static int ge2d_wait_buffer(struct vb2_buffer *buffer)
 {
@@ -1179,7 +1205,8 @@ static int ge2d_wait_buffer(struct vb2_buffer *buffer)
 	}
 	/* vb2 leaves imported-buffer cache maintenance to the driver. */
 	for (i = 0; i < buffer->num_planes; i++)
-		vb2_dma_contig_memops.prepare(buffer->planes[i].mem_priv);
+		if (!ge2d_dmabuf_is_raw_be64(buffer->planes[i].dbuf))
+			vb2_dma_contig_memops.prepare(buffer->planes[i].mem_priv);
 	return 0;
 }
 
@@ -1190,7 +1217,8 @@ static void ge2d_finish_buffer(struct vb2_buffer *buffer)
 	if (buffer->memory != V4L2_MEMORY_DMABUF)
 		return;
 	for (i = 0; i < buffer->num_planes; i++)
-		vb2_dma_contig_memops.finish(buffer->planes[i].mem_priv);
+		if (!ge2d_dmabuf_is_raw_be64(buffer->planes[i].dbuf))
+			vb2_dma_contig_memops.finish(buffer->planes[i].mem_priv);
 }
 
 static void ge2d_work(struct work_struct *work)

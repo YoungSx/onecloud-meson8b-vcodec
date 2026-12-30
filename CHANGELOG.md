@@ -5,6 +5,39 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.56 — 2026-12-30
+
+- Fix JPEG `VENC_STREAM` cache coherency regression (`venc/venc.c`): keep
+  `VENC_STREAM` coherent for `V4L2_PIX_FMT_JPEG` so ARM32 `DMA_FROM_DEVICE`
+  invalidation cannot discard the CPU-written 608-byte JPEG header before
+  readback (reproduced on `v0.6.55` with 506–513 corrupted header bytes and
+  FFmpeg decode failure; non-blocking and blocking JPEG encodes now decode
+  cleanly). Keep cached `DMA_FROM_DEVICE` for H.264.
+- Enforce the H.264-only `raw_be64` gate across `vdec/vdec.c`,
+  `vdec/meson8b-capture.c`, and `scripts/shared-transcode.py`: require
+  `V4L2_PIX_FMT_H264` and `codec_ops->recycle`, re-evaluate
+  `vdec_raw_be64_supported()` on `S_FMT(OUTPUT)` regardless of `S_CTRL`
+  call order (keeping HEVC on `ge2d_capture` and unscaled H.264 on
+  `raw_be64`), and verify `ALIGN(reference_width, 32) == ALIGN(capture.width, 32)`.
+- Add `.wait_prepare = vb2_ops_wait_prepare` and `.wait_finish =
+  vb2_ops_wait_finish` to `venc_vb2_ops` so blocking `VIDIOC_DQBUF` drops
+  `core->lock` while sleeping.
+- Split oversized power-of-two `HIGHMEM` blocks in `amvdec_shadow_alloc()`
+  via `split_page()` and return unused tail pages immediately (reclaiming
+  1 MiB per 3 MiB 1080p slot), sharing `amvdec_free_shadow_pages()` across
+  all release paths.
+- Remove the dead/misplaced `codec_ops->drain` call from
+  `vdec_stop_streaming_locked()`'s `CAPTURE` teardown branch, and document
+  that `vdec_dqbuf()` already runs under `sess->lock` via
+  `v4l2_ioctl_get_lock()` (`INFO_FL_QUEUE`).
+- Skip redundant `vb2_dc_prepare`/`finish` cache maintenance in
+  `ge2d/meson8b-ge2d.c` for hardware-only `meson8b-raw-be64` imports owned
+  by `meson_vdec`, and fix `ge2d_wait_command()` IRQ timeout handling to
+  poll remaining budget and log missed-IRQ polling fallback accurately.
+- Ignore regular non-symlink `scripts/__pycache__/*.pyc` bytecode files in
+  `scripts/runtime-device.py`'s `checked_package()` manifest check so
+  importing packaged scripts cannot trip strict autoload refusal on reboot.
+
 ## v0.6.55 — 2026-12-30
 
 - Normalize identity `--size WxH` arguments matching the probed source

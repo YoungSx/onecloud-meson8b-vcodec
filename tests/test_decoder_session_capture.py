@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class DecoderSessionCaptureTests(unittest.TestCase):
     def test_queue_lifetime_isolation_direction_and_busy_transaction(self):
         source = (ROOT / 'vdec/vdec.c').read_text()
-        start = source.index('static void vdec_apply_shared_capture(')
+        start = source.index('static bool vdec_raw_be64_supported(const struct amvdec_session *sess)\n{')
         helper_end = source.index('static int vdec_s_ctrl(', start)
         case_start = source.index('\tcase V4L2_CID_MESON8B_SHARED_CAPTURE: {')
         body = source[case_start:source.index('\tdefault:', case_start)]
@@ -21,6 +21,8 @@ class DecoderSessionCaptureTests(unittest.TestCase):
 #include <errno.h>
 #define V4L2_CID_MESON8B_SHARED_CAPTURE 1
 #define VDEC_REVISION_MESON8B 0
+#define V4L2_PIX_FMT_H264 1
+#define V4L2_PIX_FMT_HEVC 2
 #define VB2_MMAP 1
 #define VB2_DMABUF 2
 #define DMA_FROM_DEVICE 1
@@ -32,11 +34,14 @@ struct vb2_queue {bool busy,bidirectional;unsigned io_modes,dma_dir;void *mem_op
 struct context {struct vb2_queue src,dst;};
 struct platform {int revision;};
 struct core {void *ge2d_dev;struct platform *platform;};
+struct codec_ops {void (*recycle)(void);};
+struct format {unsigned pixfmt;const struct codec_ops *codec_ops;};
 struct ctrl_size {struct {int val;} cur;};
-struct amvdec_session {struct core *core;struct context *m2m_ctx;int lock,rotation;
+struct amvdec_session {struct core *core;struct context *m2m_ctx;const struct format *fmt_out;int lock,rotation;
  struct ctrl_size *ctrl_capture_size;
  bool ge2d_capture,raw_be64,capture_contiguous;unsigned capture_buffers;};
 struct control {int id,val;};
+static void dummy_recycle(void){}
 static bool capture_shared=true,capture_raw_be64=false;
 static struct vb2_queue *v4l2_m2m_get_src_vq(struct context *c){return &c->src;}
 static struct vb2_queue *v4l2_m2m_get_dst_vq(struct context *c){return &c->dst;}
@@ -49,7 +54,9 @@ static int change(struct amvdec_session *sess,struct control *ctrl){switch(ctrl-
  default:return -EINVAL;}}
 int main(void){
  struct platform plat={0};struct core core={.ge2d_dev=&core,.platform=&plat};struct context a={0},b={0};
- struct amvdec_session first={.core=&core,.m2m_ctx=&a},second={.core=&core,.m2m_ctx=&b};
+ struct codec_ops h264_ops={dummy_recycle},hevc_ops={0};
+ struct format h264={V4L2_PIX_FMT_H264,&h264_ops},hevc={V4L2_PIX_FMT_HEVC,&hevc_ops},h264_no_recycle={V4L2_PIX_FMT_H264,&hevc_ops};
+ struct amvdec_session first={.core=&core,.m2m_ctx=&a,.fmt_out=&h264},second={.core=&core,.m2m_ctx=&b,.fmt_out=&h264};
  struct control control={.id=1,.val=1};
  assert(!change(&first,&control));
  assert(first.ge2d_capture&&first.capture_contiguous&&first.capture_buffers==5&&!first.lock);
@@ -68,6 +75,12 @@ int main(void){
  capture_shared=true;core.ge2d_dev=0;assert(change(&first,&control)==-EOPNOTSUPP&&!first.ge2d_capture);
  core.ge2d_dev=&core;capture_raw_be64=true;control.val=1;
  assert(!change(&first,&control)&&first.raw_be64&&!first.ge2d_capture&&a.dst.mem_ops==&amvdec_raw_be64_memops&&a.dst.dma_dir==DMA_TO_DEVICE);
+ first.fmt_out=&hevc;
+ assert(!change(&first,&control)&&!first.raw_be64&&first.ge2d_capture&&a.dst.mem_ops==&vb2_dma_contig_memops&&a.dst.dma_dir==DMA_BIDIRECTIONAL);
+ first.fmt_out=&h264_no_recycle;
+ assert(!change(&first,&control)&&!first.raw_be64&&first.ge2d_capture);
+ first.fmt_out=0;
+ assert(!change(&first,&control)&&!first.raw_be64&&first.ge2d_capture);
  return 0;
 }
 '''
@@ -78,3 +91,26 @@ int main(void){
                             '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
                             str(path / 'test.c'), '-o', str(path / 'test')], check=True)
             subprocess.run([str(path / 'test')], check=True)
+
+    def test_dqbuf_resume_lock_and_capture_streamoff_drain_and_raw_guard(self):
+        vdec_src = (ROOT / 'vdec/vdec.c').read_text()
+        dqbuf_start = vdec_src.index('static int vdec_dqbuf(')
+        dqbuf_body = vdec_src[dqbuf_start:vdec_src.index('static const struct v4l2_ioctl_ops', dqbuf_start)]
+        # INFO_FL_QUEUE ioctls already hold sess->lock; relocking here self-deadlocks.
+        self.assertNotIn('mutex_lock(&sess->lock);', dqbuf_body)
+        self.assertNotIn('mutex_unlock(&sess->lock);', dqbuf_body)
+        stop_start = vdec_src.index('static void vdec_stop_streaming_locked(')
+        stop_body = vdec_src[stop_start:vdec_src.index('static void vdec_stop_streaming(', stop_start)]
+        self.assertNotIn('codec_ops->drain', stop_body)
+        sfmt_start = vdec_src.index('static int vdec_s_fmt(')
+        sfmt_body = vdec_src[sfmt_start:vdec_src.index('static int vdec_enum_fmt(', sfmt_start)]
+        self.assertIn('vdec_apply_shared_capture(', sfmt_body)
+        self.assertIn('vdec_raw_be64_supported(sess)', sfmt_body)
+        self.assertIn('if (sess->ge2d_capture || sess->raw_be64)', sfmt_body)
+
+        cap_src = (ROOT / 'vdec/meson8b-capture.c').read_text()
+        deliv_start = cap_src.index('static void amvdec_pool_deliver_locked(')
+        deliv_body = cap_src[deliv_start:cap_src.index('static void amvdec_pool_work(', deliv_start)]
+        self.assertIn('!codec_ops->recycle', deliv_body)
+        self.assertIn('V4L2_PIX_FMT_H264', deliv_body)
+        self.assertIn('ALIGN(pic->geo.reference_width, 32) != ALIGN(capture.width, 32)', deliv_body)

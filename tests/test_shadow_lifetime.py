@@ -11,7 +11,7 @@ class ShadowLifetimeTests(unittest.TestCase):
     def test_mixed_growth_source_change_and_stop_before_unmap(self):
         capture = (ROOT / 'vdec/meson8b-capture.c').read_text()
         decoder = (ROOT / 'vdec/vdec.c').read_text()
-        allocator = capture[capture.index('static void amvdec_shadow_free('):
+        allocator = capture[capture.index('static void amvdec_free_shadow_pages('):
                             capture.index('typedef void (*amvdec_swap64_t)')]
         slots = capture[capture.index('static void amvdec_pool_free_slots('):
                         capture.index('static void amvdec_pool_work(')]
@@ -23,6 +23,7 @@ class ShadowLifetimeTests(unittest.TestCase):
         code = r'''
 #include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,12 +57,13 @@ enum {STATUS_STOPPED,STATUS_INIT,STATUS_RUNNING,STATUS_NEEDS_RESUME};
 enum {AMVDEC_POOL_RUNNING,AMVDEC_POOL_RESTART};
 struct device {int unused;};
 struct platform {int revision;};
-struct page {void *data;u32 order,size;dma_addr_t address;bool mapped,published;};
+struct page {struct page *head;void *data;u32 order,size,total,freed;dma_addr_t address;bool mapped,published,split;};
 struct amvdec_session;
 struct amvdec_codec_ops {void (*quiesce)(struct amvdec_session *);void (*drain)(struct amvdec_session *);};
 struct format {u32 pixfmt;struct amvdec_codec_ops *codec_ops;};
 struct amvdec_core {struct device *dev;struct platform *platform;void *ge2d_dev,*cur_sess;u32 pool_slots;u64 pool_bytes;int vdec_irq;};
-struct amvdec_pool_backing {struct {int ref;} ref;struct device *dev;struct page *pages;void *vaddr,*cached;dma_addr_t paddr;u32 size,luma;};
+struct kref {int ref;};
+struct amvdec_pool_backing {struct kref ref;struct device *dev;struct page *pages;void *vaddr,*cached;dma_addr_t paddr;u32 size,luma;};
 struct amvdec_shadow {void *vaddr,*cached;struct page *pages;dma_addr_t paddr;u32 size,luma,width,height;};
 struct amvdec_frame_pool {struct amvdec_shadow slot[MESON8B_POOL_MAX],capture_stage;struct amvdec_pool_backing *backing[MESON8B_POOL_MAX];u32 slot_holds[MESON8B_POOL_MAX],gen;struct meson8b_pool state;int lock,delivery_lock,work,end;};
 struct amvdec_session {unsigned ge2d_capture,raw_be64,capture_contiguous,capture_buffers;struct amvdec_core *core;struct format *fmt_out;struct amvdec_frame_pool pool;
@@ -69,7 +71,8 @@ struct amvdec_session {unsigned ge2d_capture,raw_be64,capture_contiguous,capture
  bool streamon_out,streamon_cap;int status,capture;};
 #define kref_init(r) ((r)->ref=1)
 #define kzalloc(n,g) calloc(1,n)
-static void amvdec_pool_backing_put(struct amvdec_pool_backing *b){(void)b;assert(0);}
+#define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
+static inline void kref_put(struct kref *r,void (*rel)(struct kref *)){if(--r->ref==0)rel(r);}
 struct vb2_queue {unsigned type;struct amvdec_session *session;};
 struct vb2_v4l2_buffer {int unused;};
 struct coherent {void *data;u32 size;dma_addr_t address;bool published;};
@@ -101,10 +104,29 @@ static struct page *alloc_pages(unsigned flags,unsigned order){
  assert(flags==(__GFP_HIGHMEM|__GFP_DIRECT_RECLAIM|__GFP_IO|__GFP_NORETRY|__GFP_NOWARN|__GFP_ZERO));
  page_calls++;
  if(page_calls==page_fail_at||(!all_pages&&(page_calls==1||page_calls==3)))return NULL;
- struct page *page=calloc(1,sizeof(*page));assert(page);page->data=calloc(1,PAGE_SIZE<<order);assert(page->data);
- page->order=order;page->address=next_address;next_address+=0x800000;page_live++;
+ u32 total=1U<<order;
+ struct page *page=calloc(total,sizeof(*page));assert(page);
+ page->data=calloc(1,PAGE_SIZE<<order);assert(page->data);
+ page->order=order;page->total=total;page->address=next_address;next_address+=0x800000;page_live++;
+ for(u32 i=0;i<total;i++)page[i].head=page;
  for(unsigned i=0;i<ARRAY_SIZE(live_pages);i++)if(!live_pages[i]){live_pages[i]=page;return page;}
  assert(false);return NULL;
+}
+static void split_page(struct page *page,unsigned order){
+ assert(page&&page->head==page&&page->order==order&&!page->split);
+ page->split=true;
+}
+static void __free_page(struct page *p){
+ assert(p&&p->head&&p->head->split&&!p->head->mapped);
+ struct page *head=p->head;
+ assert(!head->published||!hardware_active||source_wait);
+ head->freed++;
+ if(head->freed==head->total){
+  for(unsigned i=0;i<ARRAY_SIZE(live_pages);i++)if(live_pages[i]==head){
+   live_pages[i]=NULL;page_live--;page_frees++;free(head->data);free(head);return;
+  }
+  assert(false);
+ }
 }
 static dma_addr_t dma_map_page(struct device *dev,struct page *page,unsigned offset,u32 size,unsigned direction){
  (void)dev;assert(page&&!page->mapped&&!offset&&size<=PAGE_SIZE<<page->order&&direction==DMA_BIDIRECTIONAL);

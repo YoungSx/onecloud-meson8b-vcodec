@@ -24,6 +24,20 @@
 #include "trace-vdec.h"
 #include "../ge2d/ge2d-api.h"
 
+static void amvdec_free_shadow_pages(struct page *pages, u32 size)
+{
+	unsigned int npages = PAGE_ALIGN(size) >> PAGE_SHIFT;
+	unsigned int order = get_order(size);
+	unsigned int i;
+
+	if ((1U << order) > npages) {
+		for (i = 0; i < npages; i++)
+			__free_page(pages + i);
+	} else {
+		__free_pages(pages, order);
+	}
+}
+
 static void amvdec_pool_backing_release(struct kref *ref)
 {
 	struct amvdec_pool_backing *b =
@@ -33,7 +47,7 @@ static void amvdec_pool_backing_release(struct kref *ref)
 		vunmap(b->cached);
 	if (b->pages) {
 		dma_unmap_page(b->dev, b->paddr, b->size, DMA_BIDIRECTIONAL);
-		__free_pages(b->pages, get_order(b->size));
+		amvdec_free_shadow_pages(b->pages, b->size);
 	} else if (b->vaddr) {
 		dma_free_coherent(b->dev, b->size, b->vaddr, b->paddr);
 	}
@@ -54,7 +68,7 @@ static void amvdec_shadow_free(struct amvdec_session *sess,
 	if (shadow->pages) {
 		dma_unmap_page(sess->core->dev, shadow->paddr, shadow->size,
 			       DMA_BIDIRECTIONAL);
-		__free_pages(shadow->pages, get_order(shadow->size));
+		amvdec_free_shadow_pages(shadow->pages, shadow->size);
 	} else if (shadow->vaddr) {
 		dma_free_coherent(sess->core->dev, shadow->size,
 				  shadow->vaddr, shadow->paddr);
@@ -90,20 +104,30 @@ static int amvdec_shadow_alloc(struct amvdec_session *sess,
 	npages = PAGE_ALIGN(luma + luma / 2) >> PAGE_SHIFT;
 	shadow->size = luma + luma / 2;
 	if (hardware_only) {
+		unsigned int order = get_order(shadow->size);
+		unsigned int total = 1U << order;
+
 		/*
 		 * HIGHMEM needs no persistent CPU alias. IO permits bounded
 		 * compaction on 5.15; reclaim may use swap, but not filesystem
 		 * reclaim or kswapd. ZERO completes before DMA takes ownership.
+		 * Split oversized power-of-two blocks so unused tail pages
+		 * (e.g. 1 MiB of each 4 MiB order-10 1080p slot) return early.
 		 */
 		shadow->pages = alloc_pages(__GFP_HIGHMEM | __GFP_DIRECT_RECLAIM |
 					    __GFP_IO | __GFP_NORETRY |
 					    __GFP_NOWARN | __GFP_ZERO,
-					    get_order(shadow->size));
+					    order);
 		if (shadow->pages) {
+			if (total > npages) {
+				split_page(shadow->pages, order);
+				for (i = npages; i < total; i++)
+					__free_page(shadow->pages + i);
+			}
 			shadow->paddr = dma_map_page(dev, shadow->pages, 0,
 						    shadow->size, DMA_BIDIRECTIONAL);
 			if (dma_mapping_error(dev, shadow->paddr)) {
-				__free_pages(shadow->pages, get_order(shadow->size));
+				amvdec_free_shadow_pages(shadow->pages, shadow->size);
 				shadow->pages = NULL;
 			}
 		}
@@ -823,9 +847,13 @@ static void amvdec_pool_deliver_locked(struct amvdec_session *sess)
 				container_of(vbuf, struct amvdec_vb2_buffer, vb);
 			struct amvdec_pool_backing *b = pool->backing[slot];
 
-			if (!b || pic->geo.crop_left || pic->geo.crop_top ||
+			if (!b || !codec_ops->recycle ||
+			    sess->fmt_out->pixfmt != V4L2_PIX_FMT_H264 ||
+			    pic->geo.crop_left || pic->geo.crop_top ||
 			    capture.width != pic->geo.width ||
 			    capture.height != pic->geo.height ||
+			    (pic->geo.reference_width &&
+			     ALIGN(pic->geo.reference_width, 32) != ALIGN(capture.width, 32)) ||
 			    !IS_ALIGNED(b->paddr, PAGE_SIZE) ||
 			    !IS_ALIGNED(b->luma, PAGE_SIZE)) {
 				ret = -EINVAL;

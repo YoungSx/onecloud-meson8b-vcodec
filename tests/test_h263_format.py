@@ -68,11 +68,14 @@ typedef uint32_t u32;typedef uint16_t u16;typedef uint8_t u8;typedef uint64_t u6
 struct v4l2_fract {u32 numerator,denominator;};
 #include "codec-par.h"
 struct codec_mpeg4 {u8 *translated_input;u32 translated_capacity;u8 *divx3_coded;u32 divx3_coded_capacity;struct vb2_buffer *prepared_vb;u32 prepared_payload;struct h263_context h263;struct divx3_input divx3;};
-struct amvdec_format {u32 pixfmt,max_width,max_height,pixfmts_cap[3];};
+struct amvdec_codec_ops {void *recycle;};
+struct amvdec_format {u32 pixfmt,max_width,max_height,pixfmts_cap[3];const struct amvdec_codec_ops *codec_ops;};
 struct platform {const struct amvdec_format *formats;u32 num_formats;};
 struct core {struct platform *platform;void *ge2d_dev;};
 struct vb2_queue {bool busy;};struct m2m {struct vb2_queue src,dst;};
-struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;int fh,lock,ctrl_capture_size;struct meson_capture_geometry capture;u32 dpb_size;struct core *core;const struct amvdec_format *fmt_out;u32 width,height,rotation,src_buffer_size,vififo_size,pixfmt_cap,colorspace,ycbcr_enc,quantization,xfer_func;struct v4l2_fract pixelaspect;void *priv;struct m2m *m2m_ctx;};
+struct amvdec_session {unsigned ge2d_capture,raw_be64,capture_contiguous,capture_buffers;int fh,lock,ctrl_capture_size;struct meson_capture_geometry capture;u32 dpb_size;struct core *core;const struct amvdec_format *fmt_out;u32 width,height,rotation,src_buffer_size,vififo_size,pixfmt_cap,colorspace,ycbcr_enc,quantization,xfer_func;struct v4l2_fract pixelaspect;void *priv;struct m2m *m2m_ctx;};
+static bool vdec_raw_be64_supported(const struct amvdec_session *s){(void)s;return false;}
+static void vdec_apply_shared_capture(struct amvdec_session *s,struct vb2_queue *src,struct vb2_queue *dst,bool en,bool raw){(void)s;(void)src;(void)dst;(void)en;(void)raw;assert(0);}
 static inline struct vb2_queue *v4l2_m2m_get_src_vq(struct m2m *m){return &m->src;}
 static inline struct vb2_queue *v4l2_m2m_get_dst_vq(struct m2m *m){return &m->dst;}
 static int v4l2_ctrl_g_ctrl(int ctrl){return ctrl;}
@@ -116,7 +119,7 @@ static void vb2_set_plane_payload(struct vb2_buffer *b,int plane,u32 n){assert(!
 ''' + ratio + part2 + negotiate + getter + setter + enum + prepare + inspect + r'''
 int main(int argc,char **argv){
  assert(argc==3);
- struct amvdec_format formats[]={{1,1920,1080,{3,0}},{2,1920,1080,{3,0}},{5,1920,1080,{3,0}},{6,1920,1088,{3,0}},{9,1920,1080,{3,0}}};struct platform p={formats,5};
+ struct amvdec_format formats[]={{1,1920,1080,{3,0},0},{2,1920,1080,{3,0},0},{5,1920,1080,{3,0},0},{6,1920,1088,{3,0},0},{9,1920,1080,{3,0},0}};struct platform p={formats,5};
  struct m2m m={0};struct core c={.platform=&p};struct amvdec_session s={.core=&c,.fmt_out=&formats[0],.width=128,.height=96,.m2m_ctx=&m};
  s.src_buffer_size=SZ_1M;
  struct v4l2_format format={.type=1};
@@ -155,7 +158,7 @@ int main(int argc,char **argv){
  assert(format.fmt.pix_mp.width==128&&format.fmt.pix_mp.height==96&&format.fmt.pix_mp.num_planes==2);
  assert(format.fmt.pix_mp.plane_fmt[0].bytesperline==128);
  assert(format.fmt.pix_mp.plane_fmt[1].sizeimage==128*96/2);
- const struct amvdec_format jpeg={V4L2_PIX_FMT_JPEG,4096,4096,{V4L2_PIX_FMT_YUV420M,0}};
+ const struct amvdec_format jpeg={V4L2_PIX_FMT_JPEG,4096,4096,{V4L2_PIX_FMT_YUV420M,0},0};
  struct amvdec_session jpeg_session=s;
  jpeg_session.fmt_out=&jpeg;
  jpeg_session.pixfmt_cap=V4L2_PIX_FMT_YUV420M;
@@ -249,9 +252,9 @@ int main(int argc,char **argv){
  c.ge2d_dev=NULL;s.ge2d_capture=false;s=saved;s.width=128;s.height=96;
  /* Switching OUTPUT formats re-negotiates incompatible CAPTURE pixel formats. */
  struct amvdec_format mixed[]={
-  {V4L2_PIX_FMT_MPEG2,1920,1080,{V4L2_PIX_FMT_NV12M,V4L2_PIX_FMT_YUV420M,0}},
-  {V4L2_PIX_FMT_H264,1920,1080,{V4L2_PIX_FMT_NV12M,0}},
-  {V4L2_PIX_FMT_JPEG,4096,4096,{V4L2_PIX_FMT_YUV420M,0}},
+  {V4L2_PIX_FMT_MPEG2,1920,1080,{V4L2_PIX_FMT_NV12M,V4L2_PIX_FMT_YUV420M,0},0},
+  {V4L2_PIX_FMT_H264,1920,1080,{V4L2_PIX_FMT_NV12M,0},0},
+  {V4L2_PIX_FMT_JPEG,4096,4096,{V4L2_PIX_FMT_YUV420M,0},0},
  };
  p.formats=mixed;p.num_formats=3;
  s.fmt_out=&mixed[1];s.pixfmt_cap=V4L2_PIX_FMT_NV12M;

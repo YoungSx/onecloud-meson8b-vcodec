@@ -696,7 +696,7 @@ def main():
                 try:
                     spec_extra = {'h264_extra_buffers': extra_slots} if (
                         codec_hint == 'h264' and extra_slots not in (None, 2)) else {}
-                    if args.raw_be64:
+                    if args.raw_be64 and codec_hint == 'h264':
                         spec_extra['raw_be64'] = True
                     return (CMA['input_budget'](args.ffmpeg, codec_hint, args.input, args.size,
                                                 identity='', verify_end=False, encoder_staging=False,
@@ -743,7 +743,9 @@ def main():
     spec_raw_be64 = args.raw_be64
     if args.session_capture and output_size is None and args.raw_be64_vdec != args.raw_be64_venc:
         raise ValueError('mismatched raw BE64 decoder/encoder configuration')
-    args.raw_be64 = args.session_capture and output_size is None and args.raw_be64_vdec and args.raw_be64_venc
+    args.raw_be64 = (args.session_capture and output_size is None and
+                     args.raw_be64_vdec and args.raw_be64_venc and
+                     video['codec_name'] == 'h264')
     expected_video = output_video(video, output_size)
     if output_size:
         if any(dst > src or dst * 4 < src for src, dst in zip(source_size, output_size)):

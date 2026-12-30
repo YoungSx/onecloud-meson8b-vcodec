@@ -221,6 +221,27 @@ class RuntimeDeviceTests(unittest.TestCase):
                 manifest.write(runtime.sha(root / ge2d) + '  ' + ge2d + '\n')
             names.append(ge2d)
             self.assertEqual(len(runtime.checked_package(root)), len(names))
+            # Python bytecode generated under scripts/__pycache__ does not break boot.
+            pycache = root / 'scripts' / '__pycache__'
+            pycache.mkdir(parents=True)
+            pyc = pycache / 'shared-transcode.cpython-38.pyc'
+            pyc.write_bytes(b'bytecode')
+            self.assertEqual(len(runtime.checked_package(root)), len(names))
+            for bad_rel in ('scripts/__pycache__/extra.txt',
+                            'scripts/__pycache__/sub/nested.pyc',
+                            'scripts/extra.py',
+                            'modules/__pycache__/foo.pyc'):
+                bad = root / bad_rel
+                bad.parent.mkdir(parents=True, exist_ok=True)
+                bad.write_bytes(b'unexpected')
+                with self.assertRaisesRegex(ValueError, 'package manifest'):
+                    runtime.checked_package(root)
+                bad.unlink()
+            link = pycache / 'linked.pyc'
+            link.symlink_to(pyc)
+            with self.assertRaisesRegex(ValueError, 'package manifest'):
+                runtime.checked_package(root)
+            link.unlink()
             for extra_fw in ('firmware/meson/vdec/meson8b_h263.bin',
                              'firmware/meson/vdec/meson8b_jpeg.bin',
                              'firmware/meson/vdec/meson8b_mpeg4_3.bin'):

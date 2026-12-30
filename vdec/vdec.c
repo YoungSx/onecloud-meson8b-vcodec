@@ -748,10 +748,6 @@ static void vdec_stop_streaming_locked(struct vb2_queue *q)
 
 		sess->streamon_out = 0;
 	} else {
-		/* Drain remaining refs if was still running */
-		if (sess->status >= STATUS_RUNNING && codec_ops->drain)
-			codec_ops->drain(sess);
-
 		if (amvdec_has_pool(sess))
 			amvdec_pool_capture_stop(sess);
 		else
@@ -1171,6 +1167,12 @@ static int vdec_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 		0 : -EINVAL;
 }
 
+static bool vdec_raw_be64_supported(const struct amvdec_session *sess);
+static void vdec_apply_shared_capture(struct amvdec_session *sess,
+				      struct vb2_queue *src,
+				      struct vb2_queue *dst,
+				      bool enable, bool raw_be64);
+
 static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 {
 	struct amvdec_session *sess =
@@ -1219,6 +1221,12 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 		pixfmt_out = pixmp->pixelformat;
 		pixfmt_cap = sess->pixfmt_cap;
 		sess->fmt_out = fmt_out;
+		/* Re-evaluate raw_be64 regardless of S_CTRL vs S_FMT(OUTPUT) order. */
+		if (sess->ge2d_capture || sess->raw_be64)
+			vdec_apply_shared_capture(sess,
+						  v4l2_m2m_get_src_vq(sess->m2m_ctx),
+						  v4l2_m2m_get_dst_vq(sess->m2m_ctx),
+						  true, vdec_raw_be64_supported(sess));
 	}
 
 	memset(&format, 0, sizeof(format));
@@ -1634,6 +1642,7 @@ static int vdec_dqbuf(struct file *file, void *fh, struct v4l2_buffer *buffer)
 		container_of(file->private_data, struct amvdec_session, fh);
 	int ret = v4l2_m2m_ioctl_dqbuf(file, fh, buffer);
 
+	/* v4l2_ioctl_get_lock() already holds sess->lock for INFO_FL_QUEUE ioctls. */
 	if (!ret && V4L2_TYPE_IS_CAPTURE(buffer->type) &&
 	    (buffer->flags & V4L2_BUF_FLAG_LAST) &&
 	    sess->status == STATUS_NEEDS_RESUME && sess->resume_requested) {
@@ -1672,6 +1681,17 @@ static const struct v4l2_ioctl_ops vdec_ioctl_ops = {
 	.vidioc_g_selection = vdec_g_selection,
 	.vidioc_s_selection = vdec_s_selection,
 };
+
+static bool vdec_raw_be64_supported(const struct amvdec_session *sess)
+{
+	return capture_raw_be64 &&
+		sess->core->platform->revision == VDEC_REVISION_MESON8B &&
+		sess->fmt_out &&
+		sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 &&
+		sess->fmt_out->codec_ops->recycle &&
+		!sess->rotation &&
+		!(sess->ctrl_capture_size && sess->ctrl_capture_size->cur.val);
+}
 
 static void vdec_apply_shared_capture(struct amvdec_session *sess,
 				      struct vb2_queue *src,
@@ -1750,10 +1770,7 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MESON8B_SHARED_CAPTURE: {
 		struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
 		struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
-		bool want_raw = !!ctrl->val && capture_raw_be64 &&
-			sess->core->platform->revision == VDEC_REVISION_MESON8B &&
-			!sess->rotation &&
-			!(sess->ctrl_capture_size && sess->ctrl_capture_size->cur.val);
+		bool want_raw;
 
 		if (!capture_shared || !sess->core->ge2d_dev)
 			return -EOPNOTSUPP;
@@ -1764,6 +1781,7 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 			mutex_unlock(&sess->lock);
 			return -EBUSY;
 		}
+		want_raw = !!ctrl->val && vdec_raw_be64_supported(sess);
 		vdec_apply_shared_capture(sess, src, dst, !!ctrl->val, want_raw);
 		mutex_unlock(&sess->lock);
 		return 0;

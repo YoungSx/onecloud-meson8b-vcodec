@@ -89,12 +89,14 @@ typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;typedef uint64_t u6
 #define READ_ONCE(value) (value)
 #include "ge2d-layout.h"
 #include "ge2d-scale.h"
+struct module {const char *name;};
 struct work_struct {int unused;};
 struct ge2d_ctx;struct meson8b_ge2d {struct work_struct work;struct ge2d_ctx *active;void *m2m;int hardware_lock;bool ready,offline;};
 struct vb2_v4l2_buffer;
 struct vb2_queue {u32 type;struct ge2d_ctx *ctx;struct vb2_v4l2_buffer *buffer;};
 struct v4l2_fh {struct m2m *m2m_ctx;};
-struct dma_resv {long writer,readers;unsigned waits;};struct dma_buf {struct dma_resv *resv;};
+struct dma_resv {long writer,readers;unsigned waits;};
+struct dma_buf {struct dma_resv *resv;struct module *owner;const char *exp_name;};
 struct imported_memory {struct dma_resv *resv;unsigned syncs,finishes,producer_value,device_value;};
 struct vb2_buffer {u32 num_planes,type,memory;struct vb2_queue *vb2_queue;u32 payload[2];dma_addr_t address[2];u64 timestamp;
  struct {struct dma_buf *dbuf;void *mem_priv;} planes[2];};
@@ -260,7 +262,7 @@ int main(void){
  m.dst.buffer=&d;ge2d_stop(&m.dst);assert(d.state==2&&flushed==2&&!m.dst.buffer);
  /* Imported source waits for writers; destination also waits for readers. */
  struct dma_resv resv[4]={{1,1,0},{1,1,0},{1,1,0},{1,1,0}};
- struct dma_buf dbuf[4]={{&resv[0]},{&resv[1]},{&resv[2]},{&resv[3]}};
+ struct dma_buf dbuf[4]={{.resv=&resv[0]},{.resv=&resv[1]},{.resv=&resv[2]},{.resv=&resv[3]}};
  s.vb2_buf.type=m.src.type;d.vb2_buf.type=m.dst.type;
  s.vb2_buf.memory=d.vb2_buf.memory=V4L2_MEMORY_DMABUF;
  for(unsigned i=0;i<4;i++)imports[i].resv=&resv[i];
@@ -319,6 +321,24 @@ int main(void){
    assert(imports[i].syncs==old_syncs[i]+(i<2?src_dma:dst_dma));
   }
  }
+ /* Hardware-only meson8b-raw-be64 imports skip vb2_dc cache ops only for meson_vdec. */
+ {
+  struct module vdec_mod={"meson_vdec"},other_mod={"other_mod"};
+  struct dma_resv r={.writer=1,.readers=1};
+  struct dma_buf raw_dbuf={.resv=&r,.owner=&vdec_mod,.exp_name="meson8b-raw-be64"};
+  struct dma_buf spoof_dbuf={.resv=&r,.owner=&other_mod,.exp_name="meson8b-raw-be64"};
+  struct imported_memory raw_imp={.resv=&r};
+  struct vb2_buffer raw_vb={.num_planes=1,.type=V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+   .memory=V4L2_MEMORY_DMABUF,.planes={{.dbuf=&raw_dbuf,.mem_priv=&raw_imp}}};
+  assert(!ge2d_wait_buffer(&raw_vb));
+  assert(r.waits==1&&!raw_imp.syncs&&!raw_imp.finishes);
+  ge2d_finish_buffer(&raw_vb);
+  assert(!raw_imp.syncs&&!raw_imp.finishes);
+  raw_vb.planes[0].dbuf=&spoof_dbuf;
+  assert(!ge2d_wait_buffer(&raw_vb));
+  ge2d_finish_buffer(&raw_vb);
+  assert(r.waits==2&&raw_imp.syncs==1&&raw_imp.finishes==1);
+ }
  /* GREY and contiguous NV12 have one import; preserve its exact wait error. */
  s.vb2_buf.num_planes=d.vb2_buf.num_planes=1;
  unsigned waits=resv[1].waits+resv[3].waits;
@@ -346,4 +366,67 @@ int main(void){
                             "-O1", "-fsanitize=address,undefined", "-fno-pie", "-no-pie",
                             "-I", str(ROOT / "ge2d"), str(path / "test.c"),
                             "-o", str(path / "test")], check=True)
+            subprocess.run([str(path / "test")], check=True)
+
+    def test_wait_command_timeout_polls_remaining_budget_and_reports_busy(self):
+        source = (ROOT / "ge2d/meson8b-ge2d.c").read_text()
+        body = source[source.index("static int ge2d_wait_command("):
+                      source.index("static int ge2d_reset(")]
+        code = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef uint32_t u32;typedef int64_t s64;typedef int64_t ktime_t;
+#define STATUS0 0
+#define BUSY_MASK 1u
+#define COMMAND_TIMEOUT_US 100000U
+#define READ_ONCE(x) (x)
+#define clamp(v,lo,hi) ((v)<(lo)?(lo):((v)>(hi)?(hi):(v)))
+#define dev_warn(dev,fmt,...) snprintf(last_warn,sizeof(last_warn),fmt,##__VA_ARGS__)
+static unsigned command_timeout_us=COMMAND_TIMEOUT_US;
+static char last_warn[128];
+struct meson8b_ge2d {int regs[1];int command_irq;void *dev;bool irq_enabled;};
+static unsigned poll_calls;
+static s64 last_poll_timeout;
+static u32 status_val,busy_after_poll;
+static ktime_t now_us,wait_elapsed_us;
+static bool irq_ok;
+static ktime_t ktime_get(void){return now_us;}
+static s64 ktime_us_delta(ktime_t a,ktime_t b){return a-b;}
+static unsigned usecs_to_jiffies(s64 us){return (unsigned)(us/10000);}
+static u32 readl(const int *addr){(void)addr;return status_val;}
+static unsigned long wait_for_completion_timeout(int *c,unsigned long t){
+ (void)c;(void)t;now_us+=wait_elapsed_us;return irq_ok?1:0;
+}
+#define readl_poll_timeout(addr,val,cond,sleep_us,timeout_us) ({ \
+ poll_calls++;last_poll_timeout=(timeout_us);(val)=busy_after_poll; \
+ (cond)?0:-ETIMEDOUT; \
+})
+''' + body + r'''
+int main(void){
+ /* Early IRQ timeout with remaining budget polls and recovers cleanly. */
+ struct meson8b_ge2d core={.irq_enabled=true};
+ irq_ok=false;wait_elapsed_us=90000;status_val=1;busy_after_poll=0;poll_calls=0;last_warn[0]=0;
+ assert(!ge2d_wait_command(&core)&&!core.irq_enabled&&poll_calls==1&&last_poll_timeout==10000);
+ assert(strstr(last_warn,"switching to polling"));
+ /* Full timeout with engine already idle switches to polling without error. */
+ core.irq_enabled=true;wait_elapsed_us=100000;status_val=0;poll_calls=0;last_warn[0]=0;
+ assert(!ge2d_wait_command(&core)&&!core.irq_enabled&&!poll_calls);
+ assert(strstr(last_warn,"switching to polling"));
+ /* Full timeout with engine still busy returns -ETIMEDOUT with accurate log. */
+ core.irq_enabled=true;wait_elapsed_us=100000;status_val=1;poll_calls=0;last_warn[0]=0;
+ assert(ge2d_wait_command(&core)==-ETIMEDOUT&&!core.irq_enabled&&!poll_calls);
+ assert(!strstr(last_warn,"switching to polling"));
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "test.c").write_text(code)
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-O1",
+                            "-fsanitize=address,undefined", "-fno-pie", "-no-pie",
+                            str(path / "test.c"), "-o", str(path / "test")], check=True)
             subprocess.run([str(path / "test")], check=True)

@@ -37,12 +37,12 @@ enum amvdec_pool_end {AMVDEC_POOL_RUNNING,AMVDEC_POOL_FLUSH,AMVDEC_POOL_LAST,AMV
 struct vb2_buffer {unsigned type,num_planes,index;void *vb2_queue;u32 size[2],payload[2];u64 timestamp;};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 sequence,flags,field;struct v4l2_timecode timecode;};
 struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;bool eos;int state;int raw_slot;u32 raw_gen;};
-struct amvdec_geometry {u32 width,height,crop_left,crop_top;};
+struct amvdec_geometry {u32 width,height,reference_width,crop_left,crop_top;};
 struct amvdec_picture {struct amvdec_picture *next;struct amvdec_geometry geo;u64 timestamp;u32 flags,field;struct v4l2_timecode timecode;bool restart,eos;};
 struct amvdec_pool_backing {dma_addr_t paddr;u32 luma;};
 struct amvdec_shadow {int unused;};
 struct amvdec_frame_pool {int lock;struct meson8b_pool state;struct amvdec_picture picture[4];struct amvdec_shadow slot[4];struct amvdec_pool_backing *backing[4];u32 slot_holds[4],gen;enum amvdec_pool_end end;};
-struct amvdec_codec_ops {void *recycle;};struct format {struct amvdec_codec_ops *codec_ops;};
+struct amvdec_codec_ops {void *recycle;};struct format {struct amvdec_codec_ops *codec_ops;u32 pixfmt;};
 struct video_device {int minor;};
 struct core {void *dev;struct video_device *vdev_dec;};
 struct amvdec_session {struct core *core;struct format *fmt_out;struct meson_capture_geometry capture;struct amvdec_frame_pool pool;u32 width,height,sequence_cap;int should_stop,fh;void *m2m_ctx;bool raw_be64;};
@@ -103,7 +103,7 @@ static void enqueue(u32 width,u32 height,u64 ts,bool last,bool eos,bool restart)
 static void deliver(void){mutex_lock(&session.pool.lock);amvdec_pool_deliver_locked(&session);mutex_unlock(&session.pool.lock);}
 static void trace_wait_and_resume(void){
  struct video_device device={.minor=7};struct core c={.vdev_dec=&device};
- struct amvdec_codec_ops ops={0};struct format f={&ops};
+ struct amvdec_codec_ops ops={0};struct format f={&ops,0};
  memset(&session,0,sizeof(session));session.core=&c;session.fmt_out=&f;session.m2m_ctx=&session;
  copies=events=0;fail_copy=-1;scaled_case=false;
  assert(!meson8b_pool_reset(&session.pool.state,4));
@@ -115,7 +115,7 @@ static void trace_wait_and_resume(void){
  trace_enabled=false;
 }
 static void scenario(unsigned boundary,bool failure,enum amvdec_pool_end empty_end){
- struct core c={0};struct amvdec_codec_ops ops={0};struct format f={&ops};
+ struct core c={0};struct amvdec_codec_ops ops={0};struct format f={&ops,0};
  memset(&session,0,sizeof(session));session.core=&c;session.fmt_out=&f;session.m2m_ctx=&session;session.width=1920;session.height=1080;
  session.sequence_cap=9;copies=events=0;fail_copy=failure?2:-1;
  assert(!meson8b_pool_reset(&session.pool.state,4));

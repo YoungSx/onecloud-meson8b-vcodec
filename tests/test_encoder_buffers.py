@@ -157,9 +157,11 @@ int main(void){
   venc_free_buffers(&c);assert(!live&&allocated==freed);
   for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size&&!c.buffers[i].noncoherent);
 
-  /* JPEG encodes intra-only and skips reference/analysis CMA allocations. */
+  /* JPEG encodes intra-only and skips reference/analysis CMA allocations.
+   * It keeps VENC_STREAM coherent so CPU-written headers are never discarded
+   * by a DMA_FROM_DEVICE invalidate before readback. */
   c.dst_fmt=V4L2_PIX_FMT_JPEG;attempts=allocated=freed=nc_calls=nc_syncs=0;
-  assert(!venc_alloc_buffers(&c)&&allocated==2&&c.buffers[VENC_STREAM].noncoherent&&nc_calls==1&&nc_syncs==1);
+  assert(!venc_alloc_buffers(&c)&&allocated==2&&!c.buffers[VENC_STREAM].noncoherent&&!nc_calls&&!nc_syncs);
   assert(!c.buffers[VENC_INPUT].vaddr&&!c.buffers[VENC_REF0].vaddr&&!c.buffers[VENC_REF1].vaddr);
   assert(c.buffers[VENC_WORKSPACE].vaddr&&c.buffers[VENC_STREAM].vaddr&&!c.buffers[VENC_QDCT].vaddr);
   assert(!venc_alloc_staging(&c)&&allocated==3);
@@ -194,3 +196,10 @@ int main(void){
                             '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
                             str(root / 'test.c'), '-o', str(root / 'test')], check=True)
             subprocess.run([str(root / 'test')], check=True)
+
+    def test_vb2_ops_drop_queue_lock_during_blocking_wait(self):
+        source = (ROOT / 'venc/venc.c').read_text()
+        start = source.index('static const struct vb2_ops venc_vb2_ops = {')
+        body = source[start:source.index('};', start) + 2]
+        self.assertIn('.wait_prepare = vb2_ops_wait_prepare,', body)
+        self.assertIn('.wait_finish = vb2_ops_wait_finish,', body)
