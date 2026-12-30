@@ -8132,3 +8132,88 @@ compose 候选文件的激活失败已恢复原应用，后续将 compose 与工
   - 独立 120 帧纯解码 `framehash` 在 `182` 与 `255 MHz` 间逐字节一致；
     直调 `shared-transcode.py --stream-ts`（1800 帧）A-B-A-B 从
     `42.846 s` 降至 `36.984 s`（**1.622×**）。长稳与独立启动失败恢复仍开放。
+
+## v0.6.55 零 GE2D raw BE64 直通与 identity size 归一化
+
+- **发行身份**：标签 [v0.6.55](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.55)，
+  源 `c4ce9813c82879fe1271d173949d8c100d181a5c`，main CI `52742477033` 与
+  tag Release `52745288466` 全部通过；运行包与源码包与 main CI 产物逐字节
+  一致（运行包 SHA-256
+  `63736f8b56c19c2525d7a235031d49b757e27fbb47a80e7ffce223bddb877e11`，
+  源码包 SHA-256
+  `b8727f4d0eb0512d9ddc5a6165d27873d50ff30a0a11740b4324339179efc856`）。
+  四个内核模块 `.note.gnu.build-id` SHA-256：`meson8b_runtime`
+  `d0bd47065c682c34c2a3d0b11f04e6aba5b0cd1fdda3754ea4b070994d4d53d4`、
+  `meson8b_ge2d`
+  `752019605e5a407429d0e7c2b211fe09d0d4e5e2942467d3458121a340ccd4b2`、
+  `meson_vdec`
+  `84f22380dc99092a17c15835523efbd65e3cee15e25245360ef2e0fcf53e49de`、
+  `meson_venc`
+  `0219e6885447c09d7fa5100fcc96408c99e5d7a1f9c9d7bf0ad8956cae414ca0`。
+  前序标签 `v0.6.53`（`020e875`，Release `52733490853` 取消）与 `v0.6.54`
+  （`18fab3c`，Release `52739059533` 取消）均在试运行门禁中检出共享准入回退
+  （分别为未扣减未分配 `CAPTURE` 槽的 CMA 预算，以及 OpenList 对 `source`
+  分辨率仍显式传入等同源宽高的 `--size` 参数）并安全回退 `v0.6.52`，未发布
+  Release，统一由 `v0.6.55` 替代。
+- **变更范围**：
+  - [vdec.c](../vdec/vdec.c)、[meson8b-capture.c](../vdec/meson8b-capture.c)、
+    [meson8b-capture-mem.c](../vdec/meson8b-capture-mem.c)、
+    [venc.c](../venc/venc.c) 新增默认关闭的模块参数 `capture_raw_be64` /
+    `input_raw_be64`：在未缩放、无旋转共享转码中将 `HIGHMEM` 参考池以
+    `meson8b-raw-be64` DMA-BUF 直接导出至 `HCODEC`（`ENDN 0..7`），逐缓冲
+    校验 `dma_buf->exp_name` 与 `.owner = THIS_MODULE`，阻断 CPU 映射/复制，
+    并在 `--size` 降采样、旋转、HEVC 或普通 `h264_v4l2m2m` 路径自动回退
+    `ge2d_capture` / 默认字节序。
+  - 修正原型 `cached = !sess->ge2d_capture` 导致的误分配 `dma_alloc_coherent + vmap`
+    及 `vmap` 泄漏（改为 `!sess->ge2d_capture && !sess->raw_be64` 并在释放路径
+    补齐防御性 `vunmap`）；新增 `VENC_STREAM` noncoherent 缓存分配（带
+    coherent 回退）并同步 JPEG 路径；移除冗余 `ME_STEP0_CLOSE_MV` 与
+    `HENC_SCRATCH_L` MMIO 写入；补齐 `vdec_hevc_start()` 时钟匹配与分频回读
+    守卫；在 [meson8b-gst-stream.c](../scripts/meson8b-gst-stream.c) 中将
+    FIFO `stdout` 管道扩至 `512 KiB`。
+  - 默认自动加载模式 `config/autoload-mode` 设为 `auto-be64`
+    （`capture_shared=1`、`capture_raw_be64=1`、`h264_extra_buffers=3`、
+    `input_raw_be64=1`）；[cma-budget.py](../scripts/cma-budget.py) 在
+    `raw_be64=True` 时清零未分配的 `decoder_capture` / `retained_capture`
+    并保留全量参考帧最坏预算（1080p `extra=3` 为 `42.45 MiB`，剩余
+    `21.55 MiB`）；[shared-transcode.py](../scripts/shared-transcode.py) 将
+    与源分辨率相等的 `--size WxH` 归一化为未缩放输出并重算投机预算（无额外
+    FFmpeg 扫描）。
+  - 本机 `make test` 通过 **469/469** 与全部 C/NEON/码控/SPS/文档检查。
+- **实机验收与部署**（12-30 12:30:43 UTC 接受热部署，未改 `/boot`、内核、
+  DT overlay、CMA 或 OpenList 镜像；原件按仓库规则在设备外校验归档）：
+  - `trial` 试运行与正式在役的 60/1800 帧（30 段、8 MiB DMA 预留准入、零
+    `GE2D`、零 CPU 帧复制）均通过容器内官方 FFmpeg 8.1.3 独立核验
+    （`joined.ts` 单线程 `-an` `psnr` 与 `verify-audio-sync.py`）：
+    - 试运行 60 帧：最低 Y/U/V PSNR `35.72/43.04/36.99 dB`，PCM SNR
+      `38.93 dB`、相关系数 `0.999937`、时钟误差 `0.0 s`、尾部保留，
+      `conv_s` `0.0`、`capture_ms` `4.72`、API 墙钟 `5.959 s`（`endlist`
+      `5.912 s`、`play` `0.835 s`）。
+    - 试运行 1800 帧：最低 Y/U/V PSNR `35.11/43.04/36.91 dB`，PCM SNR
+      `49.73 dB`、相关系数 `0.999995`、时钟误差 `0.0 s`、尾部保留，
+      `conv_s` `0.0`、`capture_ms` `153.56`、API 墙钟 **`40.930 s`**
+      （`endlist` `8.952 s`、`play` `0.833 s`、`wait_s` `32.820 s`、
+      `idle_s` `0.873 s`、`work_s` `33.431 s`）。
+    - 正式 60 帧：最低 Y/U/V PSNR `35.72/43.04/36.99 dB`，PCM SNR
+      `38.93 dB`、相关系数 `0.999937`、时钟误差 `0.0 s`、尾部保留，
+      `conv_s` `0.0`、`capture_ms` `4.08`、API 墙钟 `5.702 s`（`endlist`
+      `5.650 s`、`play` `0.588 s`）。
+    - 正式 1800 帧：最低 Y/U/V PSNR `35.11/43.04/36.91 dB`，PCM SNR
+      `49.73 dB`、相关系数 `0.999995`、时钟误差 `0.0 s`、尾部保留，
+      `conv_s` `0.0`、`capture_ms` `156.57`、API 墙钟 **`40.745 s`**
+      （**1.473×** / `44.18 fps`，`endlist` `6.711 s`、`play` `0.620 s`、
+      `wait_s` `33.540 s`、`idle_s` `0.785 s`、`work_s` `34.155 s`）。
+  - 直调 `shared-transcode.py --stream-ts`（1800 帧）与 `v0.6.52` 同机对照：
+    `v0.6.52` 默认路径 `36.511 s`（`49.30 fps`、`1.643×`、`ge2d=1800`）
+    降至 **`33.422–33.506 s`**（**`53.72–53.86 fps`**、**`1.791–1.795×`**、
+    `ge2d=0`、`direct=1800`）；`--size 1280x720` 下自动回退 `ge2d=1800`
+    并通过 1800 帧核验；非目标时钟保持 `fclk_div4=637.5 MHz`、
+    `fclk_div5=510 MHz`、`clk81=159.375 MHz`、`mpll2=499.996 MHz`。
+  - 普通 FFmpeg 路径（官方 8.1.3）：MKV/TS 硬解各 `12/12`、HEVC 短片
+    `10/10` 平面与相对 PTS 全部精确一致；H.264 硬转码 `12/12` 最低 Y/U/V
+    PSNR `44.73/43.62/42.71 dB`。
+  - 已完成 `trial` 自动回退 `v0.6.52` 演练与两轮最终健康检查（包/模块
+    `build-id`/`cookie`、`boot_id`、受保护文件、服务/容器、HTTP、帧池/
+    消费者归零、根目录 RW 与 ext4 错误 0），恢复计时器已停止，保留
+    `/opt/meson8b-vcodec/rollback-v0.6.52-from-v0.6.55`。长稳与独立启动失败
+    恢复仍开放。

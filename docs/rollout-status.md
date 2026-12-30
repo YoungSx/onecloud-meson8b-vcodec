@@ -8,7 +8,50 @@
 归档在设备外置盘备份。首次启动修正了 bpfilter helper 的宿主编译器依赖；
 详见[部署记录](validation-records.md#12-26-新内核正式部署与内核模块同步)。
 
-**当前在役 v0.6.52**（源 `eda0609bd43e0a7335d8172ebe7527981b017b53`）。
+**当前在役 v0.6.55**（源 `c4ce9813c82879fe1271d173949d8c100d181a5c`）。
+12-30 12:30:43 UTC 接受热部署，运行包 SHA-256 为
+`63736f8b56c19c2525d7a235031d49b757e27fbb47a80e7ffce223bddb877e11`，
+源码包 SHA-256 为
+`b8727f4d0eb0512d9ddc5a6165d27873d50ff30a0a11740b4324339179efc856`。
+main CI `52742477033`、tag Release `52745288466` 全通过，运行与源码归档
+各自逐字节一致（前序草稿标签 `v0.6.53`、`v0.6.54` 均在实机试运行阶段发现
+准入问题后取消发布，未对外上线，由 `v0.6.55` 统一替代）。配套 OpenList
+镜像保持 `local.0bf799d30bf8`，官方 FFmpeg 8.1.3 与库不变。
+
+默认启用 `auto-be64` 自动加载模式（`capture_shared=1`、`capture_raw_be64=1`、
+`h264_extra_buffers=3`、`input_raw_be64=1`），在未缩放、无旋转的共享转码路径
+中由 `HIGHMEM` 解码参考池直接向 `HCODEC` 导出硬件 `BE64` NV12M DMA-BUF
+（`ENDN 0..7`），跳过 `GE2D` 帧拷贝；按缓冲校验 `dma_buf->exp_name`
+（`meson8b-raw-be64`，`.owner = THIS_MODULE`），`--size` 降采样、旋转、
+HEVC 或普通 `h264_v4l2m2m` 自动回退 `ge2d_capture` / 默认字节序。同时引入
+`VENC_STREAM` noncoherent 缓存分配（带 coherent 回退）、移除冗余编码 MMIO
+写入、在 `vdec_hevc_start()` 补齐时钟守卫、将流式 FIFO `stdout` 扩至
+`512 KiB`，并在 `scripts/cma-budget.py` 与 `scripts/shared-transcode.py`
+中按实际未分配的 `CAPTURE` 槽记账及归一化等同源分辨率的 `--size WxH` 参数
+（兼容 OpenList 等总是传递 `--size` 的调用方）。
+
+试运行及正式安装的 60/1800 帧、30 段全程 **零 GE2D（`ge2d_frames=0`、
+`conv_s=0.0`）**、**100% 直通零拷贝（`direct_frames=1860`、`copied_frames=0`）**，
+通过独立画质（1800 帧最低 Y/U/V PSNR `35.11/43.04/36.91 dB`）、PCM
+（SNR `49.73 dB`、相关系数 `0.999995`）、时钟误差 `0.0 s` 与尾部保留检查，
+全程按 8 MiB DMA 预留准入。1800 帧试运行 **`40.930 s`**（`endlist`
+`8.952 s`、`play` `0.833 s`、`wait_s` `32.820 s`、`idle_s` `0.873 s`），
+正式复验 **`40.745 s`**（**1.473×** / `44.18 fps`，`endlist` `6.711 s`、
+`play` `0.620 s`、`wait_s` `33.540 s`、`idle_s` `0.785 s`）；直调生产流式管道
+`shared-transcode.py --stream-ts`（1800 帧）为 **`33.422–33.506 s`**
+（**1.791–1.795×** / `53.72–53.86 fps`，`idle_s` `0.142–0.146 s`）。
+普通 MKV/TS 硬解各 `12/12`、HEVC 短片 `10/10` 平面与相对 PTS 精确一致，
+H.264 硬转码 `12/12` 通过（最低 Y/U/V PSNR `44.73/43.62/42.71 dB`）。
+
+实际回退 `v0.6.52`、两轮基线及两轮最终健康通过。包/模块 `build-id`/`cookie`、
+原启动文件/固件/state、其他服务/容器、HTTP、帧池/消费者归零、根目录 RW 与
+ext4 错误 0 核对通过。部署身份已持久记录，恢复计时器停止，保留
+`/opt/meson8b-vcodec/rollback-v0.6.52-from-v0.6.55`。本次未改 `/boot`、
+内核、DT overlay 或 CMA；长稳与独立启动失败恢复仍开放。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.55) ·
+[本次验收](validation-records.md#v0655-零-ge2d-raw-be64-直通与-identity-size-归一化)
+
+**此前在役 v0.6.52**（源 `eda0609bd43e0a7335d8172ebe7527981b017b53`）。
 12-30 08:25:44 UTC 接受热部署，运行包 SHA-256 为
 `fe470644d99f6147379dc6a9dae3a6ee328f2ce4d833e78357077b4bb0a040b6`，
 源码包 SHA-256 为
