@@ -2261,6 +2261,7 @@ static void venc_device_run(void *priv)
 	struct venc_core *core = ctx->core;
 	u64 now = ktime_get_ns();
 
+	WRITE_ONCE(ctx->aborting, false);
 	if (ctx->done_ns) {
 		core->idle_ns += now - ctx->done_ns;
 		ctx->done_ns = 0;
@@ -2272,11 +2273,9 @@ static void venc_device_run(void *priv)
 
 static void venc_job_abort(void *priv)
 {
-	/*
-	 * Nothing to signal: the work handler finishes the job with
-	 * VB2_BUF_STATE_ERROR if the session is gone, and venc_release()
-	 * cancels the work before freeing the context.
-	 */
+	struct venc_ctx *ctx = priv;
+
+	WRITE_ONCE(ctx->aborting, true);
 }
 
 static const struct v4l2_m2m_ops venc_m2m_ops = {
@@ -2411,91 +2410,134 @@ static int venc_account_picture(struct venc_ctx *ctx, bool idr, u32 bytes,
 
 static void venc_work(struct work_struct *work)
 {
+	const unsigned int batch_limit = 16;
 	struct venc_ctx *ctx =
 		container_of(work, struct venc_ctx, work);
 	struct venc_core *core = ctx->core;
 	struct v4l2_m2m_ctx *m2m_ctx = ctx->m2m_ctx;
-	struct vb2_v4l2_buffer *src, *dst;
-	enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
-	bool new_session = false, idr = true;
-	bool force_reset = false, fatal = false, failed;
-	u64 start_ns = ktime_get_ns();
-	u64 activate_start;
-	int ret;
+	unsigned int batch = 0;
 
-	if (ctx->queued_ns) {
-		core->queue_ns += start_ns - ctx->queued_ns;
-		ctx->queued_ns = 0;
-	}
-	src = v4l2_m2m_next_src_buf(m2m_ctx);
-	dst = v4l2_m2m_next_dst_buf(m2m_ctx);
-	if (!src || !dst) {
-		ctx->done_ns = ktime_get_ns();
-		v4l2_m2m_job_finish(core->m2m_dev, m2m_ctx);
-		return;
-	}
-	core->work_frames++;
-	venc_trace_job(ctx, VENC_TRACE_JOB_BEGIN, 0);
-	mutex_lock(&ctx->drain_lock);
-	failed = venc_queues_failed(m2m_ctx);
-	mutex_unlock(&ctx->drain_lock);
-	if (failed) {
-		/* Return already queued frames without trying a failed session again. */
-		state = VB2_BUF_STATE_ERROR;
-		goto out;
-	}
+	for (;;) {
+		struct vb2_v4l2_buffer *src, *dst;
+		enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
+		bool new_session = false, idr = true;
+		bool force_reset = false, fatal = false, failed;
+		bool last_draining, continue_batch = false;
+		u64 start_ns = ktime_get_ns();
+		u64 activate_start;
+		int ret;
 
-	mutex_lock(&core->session_lock);
-	new_session = !ctx->initialized;
-	force_reset = core->ctx != ctx;
-	activate_start = ktime_get_ns();
-	ret = venc_activate(ctx);
-	core->activate_ns += ktime_get_ns() - activate_start;
-	if (ret) {
-		dev_err(core->dev, "session start failed (%d)\n", ret);
-		fatal = true;
-		state = VB2_BUF_STATE_ERROR;
+		if (ctx->queued_ns) {
+			core->queue_ns += start_ns - ctx->queued_ns;
+			ctx->queued_ns = 0;
+		}
+		src = v4l2_m2m_next_src_buf(m2m_ctx);
+		dst = v4l2_m2m_next_dst_buf(m2m_ctx);
+		if (!src || !dst) {
+			ctx->done_ns = ktime_get_ns();
+			v4l2_m2m_job_finish(core->m2m_dev, m2m_ctx);
+			return;
+		}
+		core->work_frames++;
+		venc_trace_job(ctx, VENC_TRACE_JOB_BEGIN, 0);
+		mutex_lock(&ctx->drain_lock);
+		failed = venc_queues_failed(m2m_ctx);
+		mutex_unlock(&ctx->drain_lock);
+		if (failed) {
+			/* Return already queued frames without trying a failed session again. */
+			state = VB2_BUF_STATE_ERROR;
+			goto out;
+		}
+
+		mutex_lock(&core->session_lock);
+		new_session = !ctx->initialized;
+		force_reset = core->ctx != ctx;
+		activate_start = ktime_get_ns();
+		ret = venc_activate(ctx);
+		core->activate_ns += ktime_get_ns() - activate_start;
+		if (ret) {
+			dev_err(core->dev, "session start failed (%d)\n", ret);
+			fatal = true;
+			state = VB2_BUF_STATE_ERROR;
+			mutex_unlock(&core->session_lock);
+			goto out;
+		}
+
+		if (ctx->dst_fmt == V4L2_PIX_FMT_JPEG) {
+			ret = venc_encode_jpeg(ctx, &src->vb2_buf, &dst->vb2_buf);
+		} else {
+			idr = venc_pick_picture(ctx, new_session);
+			if (force_reset)
+				core->need_reset = true;
+			ret = venc_encode_frame(ctx, &src->vb2_buf, &dst->vb2_buf, idr);
+			if (ctx->recovery.terminal)
+				dev_err(core->dev, "bitstream overflow recovery exhausted after %u failures\n",
+					ctx->recovery.failures);
+			fatal = ctx->recovery.terminal || ctx->limit.terminal;
+		}
+		if (ret)
+			state = VB2_BUF_STATE_ERROR;
 		mutex_unlock(&core->session_lock);
-		goto out;
-	}
-
-	if (ctx->dst_fmt == V4L2_PIX_FMT_JPEG) {
-		ret = venc_encode_jpeg(ctx, &src->vb2_buf, &dst->vb2_buf);
-	} else {
-		idr = venc_pick_picture(ctx, new_session);
-		if (force_reset)
-			core->need_reset = true;
-		ret = venc_encode_frame(ctx, &src->vb2_buf, &dst->vb2_buf, idr);
-		if (ctx->recovery.terminal)
-			dev_err(core->dev, "bitstream overflow recovery exhausted after %u failures\n",
-				ctx->recovery.failures);
-		fatal = ctx->recovery.terminal || ctx->limit.terminal;
-	}
-	if (ret)
-		state = VB2_BUF_STATE_ERROR;
-	mutex_unlock(&core->session_lock);
 
 out:
-	mutex_lock(&ctx->drain_lock);
-	if (fatal) {
-		v4l2_m2m_clear_state(m2m_ctx);
-		vb2_queue_error(v4l2_m2m_get_src_vq(m2m_ctx));
-		vb2_queue_error(v4l2_m2m_get_dst_vq(m2m_ctx));
+		mutex_lock(&ctx->drain_lock);
+		if (fatal) {
+			v4l2_m2m_clear_state(m2m_ctx);
+			vb2_queue_error(v4l2_m2m_get_src_vq(m2m_ctx));
+			vb2_queue_error(v4l2_m2m_get_dst_vq(m2m_ctx));
+		}
+		if (state == VB2_BUF_STATE_ERROR)
+			vb2_set_plane_payload(&dst->vb2_buf, 0, 0);
+		v4l2_m2m_buf_copy_metadata(src, dst, false);
+		if (state == VB2_BUF_STATE_DONE && idr)
+			dst->flags |= V4L2_BUF_FLAG_KEYFRAME;
+		last_draining = !venc_queues_failed(m2m_ctx) &&
+			v4l2_m2m_is_last_draining_src_buf(m2m_ctx, src);
+		if (last_draining)
+			venc_signal_eos(ctx, dst);
+		/* M2M can dispatch the next job before its finish helper returns. */
+		core->work_ns += ktime_get_ns() - start_ns;
+		ctx->done_ns = ktime_get_ns();
+		venc_trace_job(ctx, VENC_TRACE_JOB_HANDOFF, 0);
+		batch++;
+		/*
+		 * Avoid bouncing back through system_wq + system_unbound_wq when
+		 * a single context already has the next input/output pair ready.
+		 */
+		if (state == VB2_BUF_STATE_DONE && !fatal && !last_draining &&
+		    !venc_queues_failed(m2m_ctx) &&
+		    !READ_ONCE(ctx->aborting) &&
+		    READ_ONCE(core->instances) <= 1 &&
+		    batch < batch_limit &&
+		    !need_resched()) {
+			struct vb2_v4l2_buffer *done_src, *done_dst;
+
+			done_src = v4l2_m2m_src_buf_remove(m2m_ctx);
+			done_dst = v4l2_m2m_dst_buf_remove(m2m_ctx);
+			if (!WARN_ON(!done_src || !done_dst)) {
+				v4l2_m2m_buf_done(done_dst, state);
+				v4l2_m2m_buf_done(done_src, state);
+			}
+			if (v4l2_m2m_next_src_buf(m2m_ctx) &&
+			    v4l2_m2m_next_dst_buf(m2m_ctx) &&
+			    !READ_ONCE(ctx->aborting)) {
+				u64 now = ktime_get_ns();
+
+				core->idle_ns += now - ctx->done_ns;
+				ctx->done_ns = 0;
+				ctx->queued_ns = now;
+				venc_trace_job(ctx, VENC_TRACE_JOB_QUEUED, 0);
+				continue_batch = true;
+			} else {
+				v4l2_m2m_job_finish(core->m2m_dev, m2m_ctx);
+			}
+		} else {
+			v4l2_m2m_buf_done_and_job_finish(core->m2m_dev, m2m_ctx, state);
+		}
+		mutex_unlock(&ctx->drain_lock);
+		if (!continue_batch)
+			return;
 	}
-	if (state == VB2_BUF_STATE_ERROR)
-		vb2_set_plane_payload(&dst->vb2_buf, 0, 0);
-	v4l2_m2m_buf_copy_metadata(src, dst, false);
-	if (state == VB2_BUF_STATE_DONE && idr)
-		dst->flags |= V4L2_BUF_FLAG_KEYFRAME;
-	if (!venc_queues_failed(m2m_ctx) &&
-	    v4l2_m2m_is_last_draining_src_buf(m2m_ctx, src))
-		venc_signal_eos(ctx, dst);
-	/* M2M can dispatch the next job before its finish helper returns. */
-	core->work_ns += ktime_get_ns() - start_ns;
-	ctx->done_ns = ktime_get_ns();
-	venc_trace_job(ctx, VENC_TRACE_JOB_HANDOFF, 0);
-	v4l2_m2m_buf_done_and_job_finish(core->m2m_dev, m2m_ctx, state);
-	mutex_unlock(&ctx->drain_lock);
 }
 
 /* ---------------------------------------------------------------------

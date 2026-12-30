@@ -32,6 +32,8 @@ typedef uint64_t u64;
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define dev_err(...) ((void)0)
 #define venc_trace_job(...) ((void)0)
+#define READ_ONCE(x) (x)
+#define WARN_ON(x) (x)
 enum vb2_buffer_state { VB2_BUF_STATE_DONE, VB2_BUF_STATE_ERROR };
 struct work_struct { int unused; };
 struct vb2_queue;
@@ -49,7 +51,8 @@ struct venc_core {
     void *dev, *m2m_dev;
     int session_lock;
     bool need_reset;
-    u64 work_frames, queue_ns, work_ns, activate_ns;
+    u32 instances;
+    u64 work_frames, queue_ns, work_ns, activate_ns, idle_ns;
 };
 struct venc_ctx {
     struct work_struct work;
@@ -58,6 +61,7 @@ struct venc_ctx {
     u32 dst_fmt;
     u64 queued_ns, done_ns;
     int fh, drain_lock;
+    bool aborting;
     bool initialized;
     struct { bool terminal; } recovery, limit;
 };
@@ -70,6 +74,7 @@ static int session_error, encode_error;
 static bool over_budget;
 
 static u64 ktime_get_ns(void) { return 0; }
+static bool need_resched(void) { return false; }
 static void mutex_lock(int *lock) { assert(!(*lock)++); }
 static void mutex_unlock(int *lock) { assert((*lock)-- == 1); }
 static void v4l2_event_queue_fh(int *fh, const struct v4l2_event *event)
@@ -86,8 +91,14 @@ static struct vb2_v4l2_buffer *v4l2_m2m_next_src_buf(struct v4l2_m2m_ctx *ctx)
 { return ctx->empty ? NULL : &src; }
 static struct vb2_v4l2_buffer *v4l2_m2m_next_dst_buf(struct v4l2_m2m_ctx *ctx)
 { (void)ctx; return &dst; }
+static struct vb2_v4l2_buffer *v4l2_m2m_src_buf_remove(struct v4l2_m2m_ctx *ctx)
+{ if (ctx->empty) return NULL; ctx->empty = true; return &src; }
+static struct vb2_v4l2_buffer *v4l2_m2m_dst_buf_remove(struct v4l2_m2m_ctx *ctx)
+{ (void)ctx; return &dst; }
+static void v4l2_m2m_buf_done(struct vb2_v4l2_buffer *buf, enum vb2_buffer_state state)
+{ if (buf == &dst) { completed++; completed_state = state; } }
 static void v4l2_m2m_job_finish(void *dev, struct v4l2_m2m_ctx *ctx)
-{ (void)dev; (void)ctx; assert(false); }
+{ (void)dev; assert(ctx->empty); }
 static struct vb2_queue *v4l2_m2m_get_src_vq(struct v4l2_m2m_ctx *ctx) { return &ctx->src_q; }
 static struct vb2_queue *v4l2_m2m_get_dst_vq(struct v4l2_m2m_ctx *ctx) { return &ctx->dst_q; }
 static void vb2_queue_error(struct vb2_queue *queue) { queue->error = true; }

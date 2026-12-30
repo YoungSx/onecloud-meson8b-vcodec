@@ -205,6 +205,8 @@ static int vdec_1_set_rate(struct amvdec_core *core, unsigned long rate)
 {
 	struct clk *divider = core->vdec_1_div_clk;
 	struct clk *selector;
+	struct clk *fixed_parent;
+	struct clk *active_parent;
 	unsigned long parent_rate;
 	int ret;
 
@@ -212,18 +214,32 @@ static int vdec_1_set_rate(struct amvdec_core *core, unsigned long rate)
 		return clk_set_rate(core->vdec_1_clk, rate);
 
 	selector = divider ? clk_get_parent(divider) : NULL;
-	parent_rate = core->vdec_1_parent_clk ?
-		clk_get_rate(core->vdec_1_parent_clk) : 0;
-	if (!selector || parent_rate != 2 * rate) {
+	fixed_parent = core->hevc_parent_clk &&
+		clk_get_rate(core->hevc_parent_clk) == 2 * rate ?
+		core->hevc_parent_clk : core->vdec_1_parent_clk;
+	parent_rate = fixed_parent ? clk_get_rate(fixed_parent) : 0;
+	if (!selector || !rate || parent_rate != 2 * rate) {
 		dev_err(core->dev,
 			"VDEC1 parent at %lu Hz cannot provide %lu Hz without retuning; refusing\n",
 			parent_rate, rate);
 		return -EINVAL;
 	}
-	ret = clk_set_parent(selector, core->vdec_1_parent_clk);
+	ret = clk_set_parent(selector, fixed_parent);
 	if (ret)
 		return ret;
-	return clk_set_rate(divider, rate);
+	ret = clk_set_rate(divider, rate);
+	if (ret)
+		return ret;
+	active_parent = clk_get_parent(selector);
+	if (!clk_is_match(active_parent, fixed_parent) ||
+	    clk_get_rate(divider) != rate) {
+		dev_err(core->dev,
+			"VDEC1 clock verification failed: parent=%lu div=%lu expected=%lu\n",
+			active_parent ? clk_get_rate(active_parent) : 0,
+			clk_get_rate(divider), rate);
+		return -EIO;
+	}
+	return 0;
 }
 
 static int vdec_1_start(struct amvdec_session *sess)

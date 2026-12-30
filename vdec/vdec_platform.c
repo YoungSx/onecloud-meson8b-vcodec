@@ -170,8 +170,8 @@ const struct vdec_platform vdec_platform_meson8b = {
 	.num_formats = ARRAY_SIZE(vdec_formats_meson8b),
 	.revision = VDEC_REVISION_MESON8B,
 	.ao_sysctrl_offset = 0xe0,
-	/* Vendor m8b vdec_clock_enable(): (2550 MHz / 7) / 2. */
-	.vdec_1_rate = 182142857,
+	/* Fixed fclk_div5 (510 MHz) / 2; avoids starving VENC at 182.14 MHz. */
+	.vdec_1_rate = 255000000,
 };
 
 MODULE_FIRMWARE("meson/vdec/meson8b_h264.bin");

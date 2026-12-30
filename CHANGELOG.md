@@ -5,6 +5,18 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.52 — 2026-12-30
+
+- Raise Meson8b `VDEC_1` clock from `182.14 MHz` (`fclk_div7 / 2`) to
+  `255.00 MHz` (`fclk_div5 / 2`, reusing the fixed `hevc_parent` clock
+  without device-tree overlay changes) to eliminate decoder-side starvation
+  of `GE2D` and `VENC`, and verify the active parent with `clk_is_match()`
+  and divider readback so rate changes can never propagate to shared MPLLs.
+- Batch ready single-context jobs in `venc_work()` (up to 16 consecutive
+  pictures, yielding immediately on `job_abort`, errors, drain/EOS,
+  multiple open instances, or `need_resched()`) to avoid bouncing through
+  `system_wq` and `system_unbound_wq` between consecutive frames.
+
 ## v0.6.51 — 2026-12-30
 
 - Shorten `esparser_queue_all()` lock scope by serializing feeding callers

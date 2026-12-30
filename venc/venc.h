@@ -108,6 +108,7 @@ struct venc_ctx {
 	u64 queued_ns;			/* device_run timestamp of the pending work */
 	u64 done_ns;			/* worker completion timestamp */
 	struct mutex drain_lock;	/* serialize commands with job completion */
+	bool aborting;			/* set by job_abort to stop batching */
 
 	u32 width, height;
 	u32 coded_width;		/* macroblock-aligned width of the session */
