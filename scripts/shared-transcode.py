@@ -737,7 +737,13 @@ def main():
     if video['codec_name'] == 'h264' and extra_buffers not in allowed_extras:
         raise ValueError('shared budgeting requires the default two H.264 extra reference slots')
     source_size = video['width'], video['height']
-    output_size = args.size
+    # Callers such as OpenList pass an explicit identity --size even for source
+    # resolution. Treat it as unscaled so raw BE64 stays active without GE2D.
+    output_size = None if args.size == source_size else args.size
+    spec_raw_be64 = args.raw_be64
+    if args.session_capture and output_size is None and args.raw_be64_vdec != args.raw_be64_venc:
+        raise ValueError('mismatched raw BE64 decoder/encoder configuration')
+    args.raw_be64 = args.session_capture and output_size is None and args.raw_be64_vdec and args.raw_be64_venc
     expected_video = output_video(video, output_size)
     if output_size:
         if any(dst > src or dst * 4 < src for src, dst in zip(source_size, output_size)):
@@ -762,6 +768,27 @@ def main():
         if budget_error is not None:
             raise budget_error
         plan['input_sha256'] = input_identity
+        if spec_raw_be64 != args.raw_be64 or output_size != args.size:
+            parameters = plan['parameter_sets']
+            plans = []
+            for item in parameters:
+                output = output_size or item['source']
+                retained = ()
+                if len(parameters) > 1:
+                    largest = output_size or max((p['source'] for p in parameters), key=CMA['surface_bytes'])
+                    retained = ((5, largest),)
+                plans.append(CMA['budget'](
+                    video['codec_name'], item['source'], output,
+                    coded=item['coded'], dpb_slots=max(p['dpb_slots'] for p in parameters),
+                    h264_mv_refs=max(p['h264_mv_refs'] for p in parameters),
+                    staged_output_bytes=plan['staged_output_bytes'],
+                    encoder_staging=not args.stream_ts,
+                    retained=retained, cma_mib=64, raw_be64=args.raw_be64))
+            total = max(p['total_bytes'] for p in plans) + 2 * CMA['PAGE']
+            capacity = plan['cma_bytes']
+            plan = {**plan, 'capture': output_size, 'plans': plans, 'total_bytes': total,
+                    'headroom_bytes': capacity - total,
+                    'admissible': total + plan['reserve_bytes'] <= capacity}
     else:
         plan = CMA['input_budget'](args.ffmpeg, video['codec_name'], args.input, output_size,
                                   **plan_options, **budget_options)

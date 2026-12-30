@@ -5,6 +5,15 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.55 — 2026-12-30
+
+- Normalize identity `--size WxH` arguments matching the probed source
+  resolution to unscaled output in `scripts/shared-transcode.py` (callers
+  such as OpenList always pass `--size` even for `source` resolution),
+  keeping zero-GE2D `raw_be64` direct handoff active without omitting the
+  decoder/encoder mismatch guard or triggering a duplicate FFmpeg budget
+  scan.
+
 ## v0.6.54 — 2026-12-30
 
 - Account for unallocated `CAPTURE` surfaces in `scripts/cma-budget.py`

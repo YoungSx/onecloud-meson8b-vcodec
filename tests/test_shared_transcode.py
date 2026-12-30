@@ -426,6 +426,109 @@ class SharedTranscodeTests(unittest.TestCase):
                         device.assert_not_called()
                         execute.assert_not_called()
 
+    def test_identity_size_normalizes_to_raw_be64_and_recomputes_speculative_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.mp4'
+            source.write_bytes(b'input')
+            data = {'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'h264',
+                                 'width': 1920, 'height': 1080, 'avg_frame_rate': '30/1',
+                                 'time_base': '1/90000', 'nb_read_packets': '3'}],
+                    'format': {'format_name': 'mov,mp4', 'duration': '0.1'},
+                    'packets': [{'stream_index': 0, 'pts': pts} for pts in (0, 3000, 6000)]}
+
+            def parameter(path, *args, **kwargs):
+                return {'capture_shared': 'Y', 'capture_raw_be64': 'Y',
+                        'input_raw_be64': 'Y', 'h264_extra_buffers': '3',
+                        'direct_input_buffers': '2', 'sw_mix': 'N'}.get(path.name, 'Y')
+
+            def mismatched(path, *args, **kwargs):
+                return {'capture_shared': 'Y', 'capture_raw_be64': 'Y',
+                        'input_raw_be64': 'N', 'h264_extra_buffers': '2',
+                        'direct_input_buffers': '2', 'sw_mix': 'N'}.get(path.name, 'Y')
+
+            calls = []
+
+            def fake_input_budget(ffmpeg, codec, path, capture, *, identity=None,
+                                  verify_end=True, encoder_staging=True,
+                                  h264_extra_buffers=2, raw_be64=False):
+                calls.append((capture, h264_extra_buffers, raw_be64))
+                item = {'source': (1920, 1080), 'coded': (1920, 1088),
+                        'dpb_slots': 5 + h264_extra_buffers, 'h264_mv_refs': 5}
+                plan = shared.CMA['budget'](
+                    codec, item['source'], capture or item['source'],
+                    coded=item['coded'], dpb_slots=item['dpb_slots'],
+                    h264_mv_refs=item['h264_mv_refs'], staged_output_bytes=65536,
+                    encoder_staging=encoder_staging, cma_mib=64, raw_be64=raw_be64)
+                total = plan['total_bytes'] + 2 * shared.CMA['PAGE']
+                reserve = 8 * shared.CMA['MIB']
+                capacity = 64 * shared.CMA['MIB']
+                return {'input_sha256': identity, 'decoder': codec,
+                        'parameter_sets': [item], 'capture': capture,
+                        'video_packets': 3, 'staged_output_bytes': 65536,
+                        'plans': [plan], 'total_bytes': total, 'cma_bytes': capacity,
+                        'reserve_bytes': reserve, 'headroom_bytes': capacity - total,
+                        'admissible': total + reserve <= capacity}
+
+            # Identity --size 1920x1080 normalizes to unscaled raw_be64 and recomputes budget.
+            with patch.object(sys, 'argv', ['shared-transcode.py', str(source),
+                                            '--stream-ts', '--size', '1920x1080']), \
+                    patch.object(shared.shutil, 'which', return_value='/launcher'), \
+                    patch.object(shared, 'validate_stream_launcher'), \
+                    patch.object(shared, '_mp4_video_codec_hint', return_value='h264'), \
+                    patch.object(shared.Path, 'read_text', autospec=True, side_effect=parameter), \
+                    patch.object(shared, 'probe', return_value=data), \
+                    patch.dict(shared.CMA, {'input_budget': fake_input_budget}), \
+                    patch.object(shared, 'video_device', return_value='/dev/video0'), \
+                    patch.object(shared, 'require_direct_input'), \
+                    patch.object(shared.signal, 'signal'), \
+                    patch.object(shared.os, 'execvp') as execute, \
+                    patch.object(sys, 'stderr', new_callable=io.StringIO) as stderr:
+                shared.main()
+                execute.assert_called_once()
+                argv = execute.call_args[0][1]
+                self.assertIn('extra-controls=controls,meson8b_shared_capture=1', argv)
+                self.assertFalse(any('meson8b_capture_size=' in arg for arg in argv))
+                self.assertEqual(stderr.getvalue(), 'MESON8B_SHARED_READY frames=3\n')
+            # Only the speculative scan ran; no duplicate FFmpeg scan occurred.
+            self.assertEqual(calls, [((1920, 1080), 3, False)])
+
+            # Mismatched decoder/encoder raw_be64 flags are rejected on identity --size.
+            calls.clear()
+            with patch.object(sys, 'argv', ['shared-transcode.py', str(source),
+                                            '--stream-ts', '--size', '1920x1080']), \
+                    patch.object(shared.shutil, 'which', return_value='/launcher'), \
+                    patch.object(shared, 'validate_stream_launcher'), \
+                    patch.object(shared, '_mp4_video_codec_hint', return_value='h264'), \
+                    patch.object(shared.Path, 'read_text', autospec=True, side_effect=mismatched), \
+                    patch.object(shared, 'probe', return_value=data), \
+                    patch.dict(shared.CMA, {'input_budget': fake_input_budget}), \
+                    patch.object(shared.os, 'execvp') as execute:
+                with self.assertRaisesRegex(ValueError, 'mismatched raw BE64'):
+                    shared.main()
+                execute.assert_not_called()
+
+            # Downscaled --size 1280x720 stays on GE2D with raw_be64 disabled.
+            calls.clear()
+            with patch.object(sys, 'argv', ['shared-transcode.py', str(source),
+                                            '--stream-ts', '--size', '1280x720']), \
+                    patch.object(shared.shutil, 'which', return_value='/launcher'), \
+                    patch.object(shared, 'validate_stream_launcher'), \
+                    patch.object(shared, '_mp4_video_codec_hint', return_value='h264'), \
+                    patch.object(shared.Path, 'read_text', autospec=True, side_effect=parameter), \
+                    patch.object(shared, 'probe', return_value=data), \
+                    patch.dict(shared.CMA, {'input_budget': fake_input_budget}), \
+                    patch.object(shared, 'video_device', return_value='/dev/video0'), \
+                    patch.object(shared, 'require_direct_input'), \
+                    patch.object(shared.signal, 'signal'), \
+                    patch.object(shared.os, 'execvp') as execute, \
+                    patch.object(sys, 'stderr', new_callable=io.StringIO):
+                shared.main()
+                execute.assert_called_once()
+                argv = execute.call_args[0][1]
+                self.assertIn(f'extra-controls=controls,meson8b_shared_capture=1,'
+                              f'meson8b_capture_size={1280 << 16 | 720}', argv)
+            self.assertEqual(calls, [((1280, 720), 3, False)])
+
     def test_explicit_gop_overrides_the_existing_two_second_default(self):
         args = SimpleNamespace(gst_launch='gst-launch-1.0', input=Path('/input.mp4'),
                                bitrate=4000000, gop=None)
