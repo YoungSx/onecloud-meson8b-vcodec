@@ -8,7 +8,40 @@
 归档在设备外置盘备份。首次启动修正了 bpfilter helper 的宿主编译器依赖；
 详见[部署记录](validation-records.md#12-26-新内核正式部署与内核模块同步)。
 
-**当前在役 v0.6.50**（源 `d86e3ce40d97f53e5bc4f5a64c9e21c9410e395f`）。
+**当前在役 v0.6.51**（源 `f1a5b4f9a47f7ac0fc3083425291a039c9438525`）。
+12-30 05:24:11 UTC 接受热部署，运行包 SHA-256 为
+`b612d70a5ed5dcfbbf4c6e43fb3eff5707550b0be9bd1713bd0663793d411236`，
+源码包 SHA-256 为
+`673c50fbc400b0375980a306e40c2073c50a729d250f4174428866ce840988d2`。
+main CI `52674858795`、tag Release `52678434946` 全通过，运行与源码归档
+各自逐字节一致。配套 OpenList 镜像保持 `local.0bf799d30bf8`，官方 FFmpeg
+8.1.3 与库不变。
+
+拆短 `esparser_queue_all()` 的 `sess->lock` 与 H.264 输入 `input->lock`
+临界区（独立 `input_lock` + `esparser_wait_idle()` 同步停机/重启，将
+Annex-B 解析移出 `input->lock`），消除同步输入发布时的冗余
+`esparser_queue_work` 调度（非喂流方在锁外合并唤醒），并在调用
+`prepare_input_size()` 前预检 VIFIFO 空间。保留固定五槽 CAPTURE、两槽
+严格编码输入、原 64 MiB CMA 与安全父钟。
+
+试运行及正式安装的 60/1800 帧、30 段通过独立画质（1800 帧最低 Y/U/V PSNR
+35.11/43.01/36.92 dB）、PCM（SNR 49.73 dB、相关系数 0.999995）、时钟
+误差 0.0 s 与尾部保留检查，均全程按 8 MiB DMA 预留准入、零 CPU 帧复制。
+1800 帧试运行 **44.539 s**（`endlist` 6.606 s、`play` 0.590 s），正式
+复验 **47.760 s**（`endlist` 6.616 s、`play` 0.581 s）；暂不认定稳定
+达到 1.3×（≤46.15 s）。普通 MKV/TS 硬解各 12/12、HEVC 短片 10/10 平面
+与相对 PTS 精确一致，H.264 硬转码 12/12 通过（最低 Y/U/V PSNR
+44.73/43.62/42.71 dB）。
+
+实际回退 v0.6.50、两轮基线及两轮最终健康通过。包/模块 `build-id`/`cookie`、
+原启动文件/固件/state、其他服务/容器、HTTP、帧池/消费者归零、根目录 RW 与
+ext4 错误 0 核对通过。部署身份已持久记录，恢复计时器停止，保留
+`/opt/meson8b-vcodec/rollback-v0.6.50-from-v0.6.51`。本次未改 `/boot`、
+内核、时钟或 CMA；持续 1.3×、长稳与独立启动失败恢复仍开放。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.51) ·
+[本次验收](validation-records.md#v0651-esparser-与-h264-输入锁范围拆短)
+
+**此前在役 v0.6.50**（源 `d86e3ce40d97f53e5bc4f5a64c9e21c9410e395f`）。
 12-29 19:27:17 UTC 接受热部署，运行包 SHA-256 为
 `c32a5731399702f4003d48c7578345b3118ba4acaf0cfb74f1b754c4a53ad68c`，
 源码包 SHA-256 为

@@ -8039,3 +8039,44 @@ compose 候选文件的激活失败已恢复原应用，后续将 compose 与工
     `/opt/meson8b-vcodec/rollback-v0.6.49-from-v0.6.50`。
   - 单次试运行低于 `46.15 s` 不代表稳定达标；持续 1.3×、长稳、#34 与独立
     启动失败恢复仍开放。
+
+## v0.6.51 ESPARSER 与 H.264 输入锁范围拆短
+
+- **发行身份**：标签 [v0.6.51](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.51)，
+  源 `f1a5b4f9a47f7ac0fc3083425291a039c9438525`，main CI `52674858795` 与
+  tag Release `52678434946` 全部通过；运行包与源码包与 main CI 产物逐字节
+  一致（运行包 SHA-256
+  `b612d70a5ed5dcfbbf4c6e43fb3eff5707550b0be9bd1713bd0663793d411236`，
+  源码包 SHA-256
+  `673c50fbc400b0375980a306e40c2073c50a729d250f4174428866ce840988d2`）。
+- **变更范围**：[vdec.h](../vdec/vdec.h)、[vdec.c](../vdec/vdec.c)、
+  [esparser.h](../vdec/esparser.h)、[esparser.c](../vdec/esparser.c)、
+  [h264-input.h](../vdec/h264-input.h) 与 [h264-output.h](../vdec/h264-output.h)
+  拆短 `sess->lock` 与 `input->lock` 临界区、消除同步发布冗余唤醒、并在
+  `prepare_input_size()` 前预检 VIFIFO 空间，同步更新导出内核补丁
+  `patches/0001-meson8b-runtime-codecs.patch`。本机 `make test` 通过
+  **467/467** 与全部 C/NEON/文档检查。
+- **实机验收与部署**（12-30 05:24:11 UTC 接受热部署，未改 `/boot`、内核、
+  时钟、CMA 或 OpenList 镜像；原件按仓库规则在设备外校验归档）：
+  - `trial` 试运行与正式在役的 60/1800 帧（30 段、8 MiB DMA 预留准入、零
+    CPU 帧复制）均通过容器内官方 FFmpeg 8.1.3 独立核验（对已校验分片顺序
+    拼接为 `joined.ts` 后执行单线程 `-an` `psnr` 与 `verify-audio-sync.py`，
+    避免 FFmpeg 8.1.3 HLS 解复用器在 `filter_complex` 下触发 OOM；`psnr` 前两路
+    仍加不改像素的 `setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709`）：
+    - 试运行 1800 帧：最低 Y/U/V PSNR `35.11/43.01/36.92 dB`，PCM SNR
+      `49.73 dB`、相关系数 `0.999995`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 **`44.539 s`**（`endlist` `6.606 s`、`play` `0.590 s`）。
+    - 正式 60 帧：最低 Y/U/V PSNR `35.73/43.01/36.96 dB`，PCM SNR
+      `38.93 dB`、相关系数 `0.999937`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 `7.093 s`（`endlist` `7.019 s`、`play` `1.203 s`）。
+    - 正式 1800 帧：最低 Y/U/V PSNR `35.11/43.01/36.92 dB`，PCM SNR
+      `49.73 dB`、相关系数 `0.999995`、时钟误差 `0.0 s`、尾部保留，
+      API 墙钟 **`47.760 s`**（`endlist` `6.616 s`、`play` `0.581 s`）。
+  - 普通 FFmpeg 路径（官方 8.1.3）：MKV/TS 硬解各 `12/12`、HEVC 短片
+    `10/10` 平面与相对 PTS 全部精确一致（且 `ge2d_frames` 未增长）；H.264
+    硬转码 `12/12` 最低 Y/U/V PSNR `44.73/43.62/42.71 dB`。
+  - 已完成 `trial` 自动回退 `v0.6.50` 演练与两轮最终健康检查（包/模块
+    `build-id`/`cookie`、`boot_id`、受保护文件、服务/容器、HTTP、帧池/
+    消费者归零、根目录 RW 与 ext4 错误 0），恢复计时器已停止，保留
+    `/opt/meson8b-vcodec/rollback-v0.6.50-from-v0.6.51`。
+  - 持续 1.3×（≤46.15 s）、长稳、#34 与独立启动失败恢复仍开放。

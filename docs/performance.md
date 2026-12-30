@@ -4,7 +4,18 @@
 转换/拷贝的累计耗时，不能相加后当作总耗时；硬件、CPU 与工作队列会重叠。
 本机历史数据不能代替候选模块的测量。
 
-v0.6.50 已正式部署（配套 OpenList 镜像保持 `0bf799d3`）。本次消除
+v0.6.51 已正式部署（配套 OpenList 镜像保持 `0bf799d3`）。本次拆短
+`esparser_queue_all()` 的 `sess->lock` 与 H.264 输入 `input->lock`
+临界区（独立 `input_lock` + `esparser_wait_idle()` 同步停机/重启，
+Annex-B 解析移出 `input->lock`，去除同步发布时的冗余唤醒，并在调用
+`prepare_input_size()` 前预检 VIFIFO 空间），保留固定五槽 CAPTURE、
+两槽严格编码输入及画质/时钟/CMA 不变。试运行 1800 帧 API 墙钟
+**44.539 s**（`endlist` 6.606 s、`play` 0.590 s，单次超过 1.3×），
+正式复验 **47.760 s**（`endlist` 6.616 s、`play` 0.581 s）；因跨次
+波动，持续 1.3×（≤46.15 s）仍保持开放。
+见[本次验收](validation-records.md#v0651-esparser-与-h264-输入锁范围拆短)。
+
+上一在役版本 v0.6.50 已正式部署（配套 OpenList 镜像保持 `0bf799d3`）。本次消除
 `vdec/` H.264 输入元数据层每帧整表拷贝与 2048 槽全表线性扫描，改用稀疏
 SPS/PPS 脏位同步、活跃条目打包快照、O(1) `last_idx` 缓存、稀疏提交
 undo-log 与按 `count` 早停扫描，保留固定五槽 CAPTURE、两槽严格编码输入
