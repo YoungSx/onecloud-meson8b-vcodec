@@ -91,6 +91,21 @@ class CmaBudgetTests(unittest.TestCase):
         self.assertEqual(fallback['reserve_bytes'], direct['reserve_bytes'])
         self.assertEqual(fallback['input_sha256'], direct['input_sha256'])
 
+    def test_raw_be64_omits_only_unallocated_capture_surfaces(self):
+        source = ROOT / 'samples/h264-320x240-smoke.mp4'
+        ge2d = CMA.input_budget('ffmpeg', 'h264', source, encoder_staging=False,
+                                h264_extra_buffers=3)
+        raw = CMA.input_budget('ffmpeg', 'h264', source, encoder_staging=False,
+                               h264_extra_buffers=3, raw_be64=True)
+        before = ge2d['plans'][0]['allocations_bytes']
+        after = raw['plans'][0]['allocations_bytes']
+        self.assertGreater(before['decoder_capture'], 0)
+        self.assertEqual(after['decoder_capture'], 0)
+        self.assertEqual(after['retained_capture'], 0)
+        self.assertEqual(after['decoder_reference_surfaces'], before['decoder_reference_surfaces'])
+        self.assertEqual(ge2d['total_bytes'] - raw['total_bytes'], before['decoder_capture'])
+        self.assertTrue(raw['admissible'])
+
     def test_real_hevc_scan_uses_sps_geometry_and_driver_extra_slot(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'test.mp4'

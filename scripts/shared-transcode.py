@@ -696,6 +696,8 @@ def main():
                 try:
                     spec_extra = {'h264_extra_buffers': extra_slots} if (
                         codec_hint == 'h264' and extra_slots not in (None, 2)) else {}
+                    if args.raw_be64:
+                        spec_extra['raw_be64'] = True
                     return (CMA['input_budget'](args.ffmpeg, codec_hint, args.input, args.size,
                                                 identity='', verify_end=False, encoder_staging=False,
                                                 **spec_extra),
@@ -750,6 +752,8 @@ def main():
         args.encoder_device = video_device('meson-video-encoder')
         require_direct_input(args.encoder_device)
     budget_options = {'encoder_staging': False} if args.stream_ts else {}
+    if args.raw_be64:
+        budget_options['raw_be64'] = True
     if video['codec_name'] == 'h264' and extra_slots not in (None, 2):
         budget_options['h264_extra_buffers'] = extra_slots
     plan_options = {'identity': input_identity, 'verify_end': False} if input_identity is not None else {}

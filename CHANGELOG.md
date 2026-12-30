@@ -5,6 +5,15 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.54 — 2026-12-30
+
+- Account for unallocated `CAPTURE` surfaces in `scripts/cma-budget.py`
+  (`raw_be64=True` zeros `decoder_capture` and `retained_capture` while
+  retaining the worst-case `decoder_reference_surfaces` charge for all pool
+  slots) and pass `raw_be64=True` from `scripts/shared-transcode.py` when
+  direct BE64 handoff is active, fixing false CMA admission rejections on
+  1080p streams under `auto-be64` (`h264_extra_buffers=3`).
+
 ## v0.6.53 — 2026-12-30
 
 - Add opt-in zero-GE2D `HIGHMEM` pool direct handoff (`capture_raw_be64` on

@@ -40,7 +40,7 @@ def check_size(size):
 def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
            capture_buffers=5, decoder_input_buffers=2, decoder_input_kib=1024,
            encoder_mmap_buffers=0, encoder_staging=False, retained=(), cma_mib=64,
-           staged_output_bytes=None):
+           staged_output_bytes=None, raw_be64=False):
     coded = source if coded is None else coded
     for size in (source, capture, coded):
         check_size(size)
@@ -89,8 +89,8 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
         'decoder_workspace': decoder_workspace,
         'decoder_motion_vectors': decoder_motion,
         'decoder_reference_surfaces': decoder_frames,
-        'decoder_capture': capture_buffers * surface_bytes(capture),
-        'retained_capture': retained_bytes,
+        'decoder_capture': 0 if raw_be64 else capture_buffers * surface_bytes(capture),
+        'retained_capture': 0 if raw_be64 else retained_bytes,
         'encoder_mmap_output': encoder_mmap_buffers * (align(luma, PAGE) + align(luma // 2, PAGE)),
         'encoder_input_staging': align(luma * 3 // 2, PAGE) if encoder_staging else 0,
         'encoder_reference_surfaces': 2 * align(luma * 3 // 2, PAGE),
@@ -200,7 +200,7 @@ def parameter_sets(trace, decoder, *, h264_extra_buffers=2):
 
 def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib=8,
                  encoder_staging=True, identity=None, verify_end=True,
-                 h264_extra_buffers=2):
+                 h264_extra_buffers=2, raw_be64=False):
     if cma_mib <= 0 or not 0 <= reserve_mib < cma_mib:
         raise ValueError('invalid CMA capacity or reserve')
     if decoder not in ('h264', 'hevc'):
@@ -247,7 +247,7 @@ def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib
                             coded=item['coded'], dpb_slots=max(p['dpb_slots'] for p in parameters),
                             h264_mv_refs=max(p['h264_mv_refs'] for p in parameters),
                             staged_output_bytes=fetch, encoder_staging=encoder_staging,
-                            retained=retained, cma_mib=cma_mib))
+                            retained=retained, cma_mib=cma_mib, raw_be64=raw_be64))
     total = max(p['total_bytes'] for p in plans) + 2 * PAGE  # transient drain buffer
     capacity = cma_mib * MIB
     return {'input_sha256': before, 'decoder': decoder, 'parameter_sets': parameters,
