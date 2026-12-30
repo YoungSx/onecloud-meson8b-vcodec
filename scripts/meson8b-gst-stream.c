@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <errno.h>
+#include <fcntl.h>
 #include <gst/gst.h>
 #include <linux/videodev2.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define DIRECT_INPUT_ID (V4L2_CID_USER_BASE + 0x2001)
 #define STATE_TIMEOUT (5 * GST_SECOND)
 #define EOS_TIMEOUT_US (5 * G_USEC_PER_SEC)
+#define STDOUT_PIPE_BYTES (512 * 1024)
 
 static volatile sig_atomic_t interrupted;
 
@@ -144,6 +151,13 @@ int main(int argc, char **argv)
 	}
 	/* Let a closed consumer reach the bus error and pipeline cleanup. */
 	signal(SIGPIPE, SIG_IGN);
+	{
+		struct stat st;
+
+		/* Avoid mid-IDR pipe stalls against the downstream mux/remux reader. */
+		if (!fstat(STDOUT_FILENO, &st) && S_ISFIFO(st.st_mode))
+			(void)fcntl(STDOUT_FILENO, F_SETPIPE_SZ, STDOUT_PIPE_BYTES);
+	}
 	gst_init(NULL, NULL);
 	parsed = gst_parse_launchv((const gchar **)(argv + first), &error);
 	if (!parsed || error) {

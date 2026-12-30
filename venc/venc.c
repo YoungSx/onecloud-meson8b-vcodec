@@ -10,6 +10,7 @@
  */
 #include <linux/debugfs.h>
 #include <linux/delay.h>
+#include <linux/dma-buf.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -88,6 +89,10 @@ MODULE_PARM_DESC(input_buffers, "Fixed raw input queue size (0 permits growth)")
 static unsigned int direct_input_buffers = 2;
 module_param(direct_input_buffers, uint, 0444);
 MODULE_PARM_DESC(direct_input_buffers, "Fixed strict direct-input pool capacity (2)");
+
+static bool input_raw_be64;
+module_param(input_raw_be64, bool, 0444);
+MODULE_PARM_DESC(input_raw_be64, "Read direct-input NV12/NV12M in 64-bit big-endian word order (ENDN 0..7)");
 
 static char *autoload_cookie = "";
 module_param(autoload_cookie, charp, 0400);
@@ -304,16 +309,16 @@ static void venc_amrisc_stop(struct venc_core *core)
 
 static void venc_buffer_for_cpu(struct venc_ctx *ctx, enum venc_buffer_id id, u32 bytes)
 {
-	if (ctx->sw_mix)
+	if (ctx->buffers[id].noncoherent)
 		dma_sync_single_range_for_cpu(ctx->core->dev, ctx->buffers[id].paddr,
-					      0, bytes, DMA_BIDIRECTIONAL);
+					      0, bytes, ctx->buffers[id].dir);
 }
 
 static void venc_buffer_for_device(struct venc_ctx *ctx, enum venc_buffer_id id, u32 bytes)
 {
-	if (ctx->sw_mix)
+	if (ctx->buffers[id].noncoherent)
 		dma_sync_single_range_for_device(ctx->core->dev, ctx->buffers[id].paddr,
-						 0, bytes, DMA_BIDIRECTIONAL);
+						 0, bytes, ctx->buffers[id].dir);
 }
 
 /* Copy the microcode into the assit region and DMA it into HCODEC IMEM */
@@ -503,7 +508,6 @@ static void venc_prot_init(struct venc_ctx *ctx)
 
 		venc_write(core, ME_SAD_ENOUGH_01, 0);
 		venc_write(core, ME_SAD_ENOUGH_23, 0);
-		venc_write(core, ME_STEP0_CLOSE_MV, (0x100 << 10) | (2 << 5) | 2);
 		/* me pixel mode 0 */
 		venc_write(core, ME_SKIP_LINE, (4 << 24) | (4 << 18) | (2 << 12));
 		venc_write(core, ME_F_SKIP_SAD,
@@ -606,7 +610,10 @@ static void venc_mfdin_basic(struct venc_ctx *ctx, u32 input)
 	venc_write(core, HCODEC_MFDIN_REG5_LNR1, linear ? ctx->input[0] : 0);
 	venc_write(core, HCODEC_MFDIN_REG8_DMBL,
 		   (ctx->coded_width << 12) | ALIGN(ctx->height, 16));
-	venc_write(core, HCODEC_MFDIN_REG9_ENDN, fmt->endn ?: ENDN_DEFAULT);
+	venc_write(core, HCODEC_MFDIN_REG9_ENDN,
+		   (ctx->input_raw_be64 && iformat == 3) ?
+		   ENDN(0, 1, 2, 3, 4, 5, 6, 7) :
+		   (fmt->endn ?: ENDN_DEFAULT));
 }
 
 /*
@@ -822,7 +829,8 @@ static int venc_start_cmd(struct venc_ctx *ctx, u32 cmd)
 	core->done_pending = true;
 	venc_trace_command(core, VENC_TRACE_COMMAND_BEGIN, cmd, 0);
 	venc_write(core, HENC_SCRATCH_0, cmd);	/* ENCODER_STATUS */
-	venc_write(core, HENC_SCRATCH_L, ctx->slice_cfg);	/* FIXED_SLICE_CFG */
+	if (core->sw_active)
+		venc_write(core, HENC_SCRATCH_L, ctx->slice_cfg);	/* FIXED_SLICE_CFG */
 	if (core->ucode_start_pending) {
 		venc_amrisc_start(core);
 		core->ucode_start_pending = false;
@@ -1002,7 +1010,6 @@ static int venc_hw_init(struct venc_ctx *ctx)
 	venc_write(core, HENC_SCRATCH_D, 0);	/* IE_ME_MB_TYPE */
 	venc_init_ie_me_parameter(ctx);
 	venc_write(core, HENC_SCRATCH_0, ENCODER_IDLE);
-	venc_write(core, HENC_SCRATCH_L, ctx->slice_cfg);	/* FIXED_SLICE_CFG */
 	venc_amrisc_start(core);
 
 	return 0;
@@ -1012,8 +1019,10 @@ static int venc_alloc_buffer(struct venc_ctx *ctx, enum venc_buffer_id id, u32 s
 {
 	struct device *dev = ctx->core->dev;
 	unsigned long attrs = id == VENC_INPUT ? DMA_ATTR_WRITE_COMBINE : 0;
+	enum dma_data_direction dir = DMA_BIDIRECTIONAL;
+	bool noncoherent = false;
 	dma_addr_t address;
-	void *buffer;
+	void *buffer = NULL;
 
 	if (ctx->sw_mix) {
 		/* Use available buddy blocks, with neither reclaim flag set. */
@@ -1026,16 +1035,42 @@ static int venc_alloc_buffer(struct venc_ctx *ctx, enum venc_buffer_id id, u32 s
 			return -EINVAL;
 		}
 		dma_sync_single_for_device(dev, address, size, DMA_BIDIRECTIONAL);
+		noncoherent = true;
 	} else {
-		buffer = dma_alloc_attrs(dev, size, &address, GFP_KERNEL, attrs);
-		if (!buffer)
-			return -ENOMEM;
-		if (id == VENC_INPUT)
-			memset(buffer, 0, size);
+		/*
+		 * VLC bitstream output is written only by hardware and read by
+		 * the CPU; a cached buddy allocation avoids uncached reads and
+		 * saves CMA, falling back to coherent DMA if unavailable.
+		 */
+		if (id == VENC_STREAM) {
+			buffer = dma_alloc_noncoherent(dev, size, &address,
+						       DMA_FROM_DEVICE, __GFP_NOWARN);
+			if (buffer && (!IS_ALIGNED(address, PAGE_SIZE) ||
+				       (u64)address > (u64)U32_MAX + 1 - size)) {
+				dma_free_noncoherent(dev, size, buffer, address,
+						     DMA_FROM_DEVICE);
+				buffer = NULL;
+			}
+			if (buffer) {
+				dma_sync_single_for_device(dev, address, size,
+							   DMA_FROM_DEVICE);
+				dir = DMA_FROM_DEVICE;
+				noncoherent = true;
+			}
+		}
+		if (!buffer) {
+			buffer = dma_alloc_attrs(dev, size, &address, GFP_KERNEL, attrs);
+			if (!buffer)
+				return -ENOMEM;
+			if (id == VENC_INPUT)
+				memset(buffer, 0, size);
+		}
 	}
 	ctx->buffers[id].vaddr = buffer;
 	ctx->buffers[id].paddr = address;
 	ctx->buffers[id].size = size;
+	ctx->buffers[id].dir = dir;
+	ctx->buffers[id].noncoherent = noncoherent;
 	return 0;
 }
 
@@ -1045,10 +1080,10 @@ static void venc_free_buffers(struct venc_ctx *ctx)
 
 	for (i = 0; i < ARRAY_SIZE(ctx->buffers); i++) {
 		if (ctx->buffers[i].vaddr) {
-			if (ctx->sw_mix)
+			if (ctx->buffers[i].noncoherent)
 				dma_free_noncoherent(ctx->core->dev, ctx->buffers[i].size,
 						     ctx->buffers[i].vaddr, ctx->buffers[i].paddr,
-						     DMA_BIDIRECTIONAL);
+						     ctx->buffers[i].dir);
 			else
 				dma_free_attrs(ctx->core->dev, ctx->buffers[i].size,
 					       ctx->buffers[i].vaddr, ctx->buffers[i].paddr,
@@ -1057,6 +1092,8 @@ static void venc_free_buffers(struct venc_ctx *ctx)
 		ctx->buffers[i].vaddr = NULL;
 		ctx->buffers[i].paddr = 0;
 		ctx->buffers[i].size = 0;
+		ctx->buffers[i].dir = DMA_BIDIRECTIONAL;
+		ctx->buffers[i].noncoherent = false;
 	}
 	vfree(ctx->sw_prev_y);
 	ctx->sw_prev_y = NULL;
@@ -1747,6 +1784,14 @@ static void venc_copy_rows(u8 *dst, u32 dst_stride, u8 *src, u32 src_stride,
  * the visible size stay as zeroed at allocation, so edge macroblocks encode
  * deterministic data. Source strides are the negotiated ones.
  */
+static bool venc_plane_is_raw_be64(struct vb2_buffer *b, unsigned int plane)
+{
+	struct dma_buf *dbuf = b->planes[plane].dbuf;
+
+	return dbuf && dbuf->exp_name &&
+	       !strcmp(dbuf->exp_name, "meson8b-raw-be64");
+}
+
 static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 {
 	const struct venc_format *fmt = ctx->src;
@@ -1757,11 +1802,13 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 	u8 *dst, *src;
 	u32 rows = ALIGN(ctx->height, 16), width;
 	bool direct = fmt->planes == 2;
+	bool be0, be1;
 	unsigned int i;
 	ktime_t start;
 	u64 wait_start;
 	int ret;
 
+	ctx->input_raw_be64 = false;
 	wait_start = ktime_get_ns();
 	ret = venc_input_wait(b);
 	ctx->core->input_wait_ns += ktime_get_ns() - wait_start;
@@ -1779,6 +1826,8 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 		u32 bytes = vb2_get_plane_payload(b, 0);
 		dma_addr_t address;
 
+		if (venc_plane_is_raw_be64(b, 0))
+			return -EINVAL;
 		if (bytes < offset + stride * ctx->height / 2)
 			return -EINVAL;
 		width = venc_canvas_bytes(fmt, ctx->coded_width, 0);
@@ -1829,6 +1878,13 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 			  (u64)ctx->input[i] + plane_bytes <= (u64)U32_MAX + 1;
 	}
 	if (direct) {
+		be0 = venc_plane_is_raw_be64(b, 0);
+		be1 = fmt->planes > 1 ? venc_plane_is_raw_be64(b, 1) : be0;
+		if (be0 != be1)
+			return -EINVAL;
+		if (be0 && (!input_raw_be64 || !ctx->require_direct_input || fmt->iformat != 3))
+			return -EINVAL;
+		ctx->input_raw_be64 = be0;
 		if (b->memory == V4L2_MEMORY_MMAP &&
 		    venc_input_contiguous) {
 			for (i = 0; i < fmt->planes; i++) {
@@ -1855,6 +1911,9 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 	}
 	if (ctx->require_direct_input)
 		return -EINVAL;
+	for (i = 0; i < fmt->planes; i++)
+		if (venc_plane_is_raw_be64(b, i))
+			return -EINVAL;
 	ret = venc_alloc_staging(ctx);
 	if (ret)
 		return ret;
@@ -2054,14 +2113,23 @@ static int venc_encode_jpeg(struct venc_ctx *ctx, struct vb2_buffer *src,
 	ptr = venc_read(core, VLC_VB_WR_PTR);
 	if (size <= VENC_JPEG_HEADER_SIZE || size > VENC_BITSTREAM_SIZE ||
 	    size > vb2_plane_size(dst, 0) ||
-	    ptr < ctx->mem.bitstream_start + VENC_JPEG_HEADER_SIZE ||
-	    stream[size - 2] != 0xff || stream[size - 1] != 0xd9) {
+	    ptr < ctx->mem.bitstream_start + VENC_JPEG_HEADER_SIZE) {
 		dev_err(core->dev, "invalid JPEG output: size %u, write pointer %#x\n",
 			size, ptr);
 		venc_hw_stop(ctx);
 		return -EIO;
 	}
-	return venc_capture_write(dst, NULL, 0, stream, size);
+	venc_buffer_for_cpu(ctx, VENC_STREAM, size);
+	if (stream[size - 2] != 0xff || stream[size - 1] != 0xd9) {
+		venc_buffer_for_device(ctx, VENC_STREAM, size);
+		dev_err(core->dev, "invalid JPEG output: size %u, write pointer %#x\n",
+			size, ptr);
+		venc_hw_stop(ctx);
+		return -EIO;
+	}
+	ret = venc_capture_write(dst, NULL, 0, stream, size);
+	venc_buffer_for_device(ctx, VENC_STREAM, size);
+	return ret;
 }
 
 /* ---------------------------------------------------------------------

@@ -193,14 +193,25 @@ static int vdec_hevc_start(struct amvdec_session *sess)
 		struct clk *gate = clk_get_parent(core->vdec_hevc_clk);
 		struct clk *divider = gate ? clk_get_parent(gate) : NULL;
 		struct clk *selector = divider ? clk_get_parent(divider) : NULL;
+		struct clk *active_parent;
 
-		if (!selector)
-			return -EINVAL;
+		if (!selector || !core->hevc_parent_clk ||
+		    clk_get_rate(core->hevc_parent_clk) != 510000000) {
+			ret = -EINVAL;
+			goto disable_hevcf;
+		}
 		/* Select a fixed PLL output; never let rate rounding change MPLLs. */
 		ret = clk_set_parent(selector, core->hevc_parent_clk);
 		if (ret)
-			return ret;
-		ret = clk_set_rate(core->vdec_hevc_clk, 255000000);
+			goto disable_hevcf;
+		ret = clk_set_rate(divider, 255000000);
+		if (!ret) {
+			active_parent = clk_get_parent(selector);
+			if (!active_parent ||
+			    !clk_is_match(active_parent, core->hevc_parent_clk) ||
+			    clk_get_rate(divider) != 255000000)
+				ret = -EIO;
+		}
 	} else {
 		ret = clk_set_rate(core->vdec_hevc_clk, 666666666);
 	}

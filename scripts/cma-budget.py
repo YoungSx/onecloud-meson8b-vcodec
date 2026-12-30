@@ -123,7 +123,7 @@ def sps_sample_aspect_ratio(fields):
     return f'{ratio.numerator}:{ratio.denominator}'
 
 
-def parameter_sets(trace, decoder):
+def parameter_sets(trace, decoder, *, h264_extra_buffers=2):
     """Use upstream trace_headers fields without implementing another SPS parser."""
     sets, current = [], None
     for line in trace.splitlines():
@@ -164,7 +164,7 @@ def parameter_sets(trace, decoder):
                 source = (coded[0] - 2 * (left + right),
                           coded[1] - 2 * (2 - progressive) * (top + bottom))
                 references = fields['max_num_ref_frames'] + 1
-                slots = references + 2
+                slots = references + h264_extra_buffers
                 origin = (0, 0)
             elif decoder == 'hevc':
                 if (fields['chroma_format_idc'] != 1 or fields['bit_depth_luma_minus8'] or
@@ -199,11 +199,14 @@ def parameter_sets(trace, decoder):
 
 
 def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib=8,
-                 encoder_staging=True, identity=None, verify_end=True):
+                 encoder_staging=True, identity=None, verify_end=True,
+                 h264_extra_buffers=2):
     if cma_mib <= 0 or not 0 <= reserve_mib < cma_mib:
         raise ValueError('invalid CMA capacity or reserve')
     if decoder not in ('h264', 'hevc'):
         raise ValueError('shared budget requires H.264 or HEVC')
+    if not 0 <= h264_extra_buffers <= 16:
+        raise ValueError('invalid H.264 extra reference slot count')
     # Callers that already hashed these bytes pass their digest, so the same
     # file is not read twice more for its identity.
     before = input_sha256(path) if identity is None else identity
@@ -218,7 +221,7 @@ def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib
     scan = subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
     if re.search(r'\b(error|invalid|failed)\b', scan.stderr, re.IGNORECASE):
         raise ValueError('upstream SPS scan reported errors')
-    parameters = parameter_sets(scan.stderr, decoder)
+    parameters = parameter_sets(scan.stderr, decoder, h264_extra_buffers=h264_extra_buffers)
     sizes = []
     for line in scan.stdout.splitlines():
         if not line or line.startswith('#'):

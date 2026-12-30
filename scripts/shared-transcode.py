@@ -656,11 +656,22 @@ def main():
         args.session_capture = Path('/sys/module/meson_vdec/parameters/capture_shared').read_text().strip() == 'Y'
     except FileNotFoundError:
         args.session_capture = False
+    try:
+        args.raw_be64_vdec = Path('/sys/module/meson_vdec/parameters/capture_raw_be64').read_text().strip() == 'Y'
+    except FileNotFoundError:
+        args.raw_be64_vdec = False
+    try:
+        args.raw_be64_venc = Path('/sys/module/meson_venc/parameters/input_raw_be64').read_text().strip() == 'Y'
+    except FileNotFoundError:
+        args.raw_be64_venc = False
     if args.session_capture:
         if not args.stream_ts:
             raise ValueError('per-session shared capture requires the streaming entry')
         if Path('/sys/module/meson_venc/parameters/direct_input_buffers').read_text().strip() != '2':
             raise ValueError('per-session shared capture requires the fixed direct-input pool')
+        if args.size is None and args.raw_be64_vdec != args.raw_be64_venc:
+            raise ValueError('mismatched raw BE64 decoder/encoder configuration')
+    args.raw_be64 = args.session_capture and args.size is None and args.raw_be64_vdec and args.raw_be64_venc
     for module, parameter in ([] if args.session_capture else [
             ('meson_vdec', 'capture_ge2d'), ('meson_vdec', 'capture_contiguous')]):
         if Path('/sys/module', module, 'parameters', parameter).read_text().strip() != 'Y':
@@ -671,14 +682,23 @@ def main():
         raise ValueError('shared transcoding requires the fixed two-buffer encoder input queue')
     codec_hint = None
     budget_result = None
+    try:
+        extra_buffers = Path('/sys/module/meson_vdec/parameters/h264_extra_buffers').read_text().strip()
+    except FileNotFoundError:
+        extra_buffers = None
+    allowed_extras = ('2', '3', '4') if (args.session_capture and args.raw_be64_vdec and args.raw_be64_venc) else ('2',)
+    extra_slots = int(extra_buffers) if extra_buffers in allowed_extras else None
     if args.stream_ts:
         input_stat = _stat_identity(args.input)
         codec_hint = _mp4_video_codec_hint(args.input)
         if codec_hint is not None:
             def run_speculative_budget():
                 try:
+                    spec_extra = {'h264_extra_buffers': extra_slots} if (
+                        codec_hint == 'h264' and extra_slots not in (None, 2)) else {}
                     return (CMA['input_budget'](args.ffmpeg, codec_hint, args.input, args.size,
-                                                identity='', verify_end=False, encoder_staging=False),
+                                                identity='', verify_end=False, encoder_staging=False,
+                                                **spec_extra),
                             None)
                 except Exception as error:
                     return None, error
@@ -712,8 +732,7 @@ def main():
         if manifest is not None:
             manifest['source_sha256'] = input_identity
             args.direct_audio = True
-    if (video['codec_name'] == 'h264' and
-            Path('/sys/module/meson_vdec/parameters/h264_extra_buffers').read_text().strip() != '2'):
+    if video['codec_name'] == 'h264' and extra_buffers not in allowed_extras:
         raise ValueError('shared budgeting requires the default two H.264 extra reference slots')
     source_size = video['width'], video['height']
     output_size = args.size
@@ -731,6 +750,8 @@ def main():
         args.encoder_device = video_device('meson-video-encoder')
         require_direct_input(args.encoder_device)
     budget_options = {'encoder_staging': False} if args.stream_ts else {}
+    if video['codec_name'] == 'h264' and extra_slots not in (None, 2):
+        budget_options['h264_extra_buffers'] = extra_slots
     plan_options = {'identity': input_identity, 'verify_end': False} if input_identity is not None else {}
     if args.stream_ts and codec_hint == video['codec_name'] and budget_result is not None:
         plan, budget_error = budget_result

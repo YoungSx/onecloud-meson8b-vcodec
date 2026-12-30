@@ -79,7 +79,7 @@ struct vb2_v4l2_buffer {
 	struct vb2_buffer vb2_buf;
 	u32 sequence, flags, timecode, field;
 };
-struct amvdec_vb2_buffer { struct vb2_v4l2_buffer vb; bool eos; int state; };
+struct amvdec_vb2_buffer { struct vb2_v4l2_buffer vb; bool eos; int state; int raw_slot; u32 raw_gen; };
 struct amvdec_geometry {
 	u32 width, height, reference_width, reference_height, crop_left, crop_top;
 };
@@ -90,6 +90,7 @@ struct amvdec_picture {
 	u32 flags, timecode, field;
 	bool restart, eos;
 };
+struct amvdec_pool_backing { uintptr_t paddr; u32 luma; };
 struct amvdec_shadow { int identity; u32 width, height; };
 enum amvdec_pool_end { AMVDEC_POOL_RUNNING, AMVDEC_POOL_FLUSH, AMVDEC_POOL_LAST, AMVDEC_POOL_RESTART };
 struct amvdec_frame_pool {
@@ -98,6 +99,8 @@ struct amvdec_frame_pool {
 	struct meson8b_pool state;
 	struct amvdec_picture picture[MESON8B_POOL_MAX];
 	struct amvdec_shadow slot[MESON8B_POOL_MAX];
+	struct amvdec_pool_backing *backing[MESON8B_POOL_MAX];
+	u32 slot_holds[MESON8B_POOL_MAX], gen;
 	enum amvdec_pool_end end;
 };
 struct amvdec_timestamp {
@@ -140,9 +143,18 @@ struct amvdec_session {
 	bool irq_active;
 	u32 width, height, reference_width, reference_height, crop_left, crop_top;
 	u32 sequence_cap, dpb_size, num_dst_bufs, fw_idx_to_vb2_idx[32];
+	bool raw_be64;
 	void *m2m_ctx;
 	struct work_struct esparser_queue_work;
 };
+#define IS_ALIGNED(n, a) (!((n) & ((a) - 1)))
+#define PAGE_SIZE 4096u
+#define dma_wmb() ((void)0)
+static int amvdec_raw_plane_bind(struct vb2_buffer *vb, unsigned int p,
+				 struct amvdec_pool_backing *b)
+{ (void)vb; (void)p; (void)b; assert(0); return -EINVAL; }
+static void amvdec_raw_plane_unbind(struct vb2_buffer *vb, unsigned int p)
+{ (void)vb; (void)p; assert(0); }
 
 static struct amvdec_session session;
 static struct amvdec_vb2_buffer buffers[NBUFFERS];

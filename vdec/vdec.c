@@ -41,6 +41,10 @@ static bool capture_shared;
 module_param(capture_shared, bool, 0444);
 MODULE_PARM_DESC(capture_shared, "Allow per-session GE2D shared CAPTURE; ordinary sessions keep NEON");
 
+static bool capture_raw_be64;
+module_param(capture_raw_be64, bool, 0444);
+MODULE_PARM_DESC(capture_raw_be64, "Export raw BE64 VDEC pool slots directly for shared transcoding without GE2D");
+
 static bool capture_contiguous;
 module_param(capture_contiguous, bool, 0444);
 MODULE_PARM_DESC(capture_contiguous, "Use contiguous MMAP CAPTURE (requires capture_ge2d)");
@@ -397,6 +401,8 @@ static void vdec_vb2_buf_queue(struct vb2_buffer *vb)
 	struct v4l2_m2m_ctx *m2m_ctx = sess->m2m_ctx;
 
 	if (V4L2_TYPE_IS_CAPTURE(vb->type) && amvdec_has_pool(sess)) {
+		if (sess->raw_be64)
+			amvdec_pool_return_buf(sess, vbuf);
 		v4l2_m2m_buf_queue(m2m_ctx, vbuf);
 		amvdec_pool_capture_queued(sess);
 		return;
@@ -823,7 +829,19 @@ static void vdec_vb2_buf_finish(struct vb2_buffer *vb)
 	}
 }
 
+static int vdec_vb2_buf_init(struct vb2_buffer *vb)
+{
+	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+	struct amvdec_vb2_buffer *avb =
+		container_of(vbuf, struct amvdec_vb2_buffer, vb);
+
+	avb->raw_slot = -1;
+	avb->raw_gen = 0;
+	return 0;
+}
+
 static const struct vb2_ops vdec_vb2_ops = {
+	.buf_init = vdec_vb2_buf_init,
 	.queue_setup = vdec_queue_setup,
 	.start_streaming = vdec_start_streaming,
 	.stop_streaming = vdec_stop_streaming,
@@ -1655,6 +1673,34 @@ static const struct v4l2_ioctl_ops vdec_ioctl_ops = {
 	.vidioc_s_selection = vdec_s_selection,
 };
 
+static void vdec_apply_shared_capture(struct amvdec_session *sess,
+				      struct vb2_queue *src,
+				      struct vb2_queue *dst,
+				      bool enable, bool raw_be64)
+{
+	if (enable && raw_be64) {
+		sess->raw_be64 = true;
+		sess->ge2d_capture = false;
+		sess->capture_contiguous = false;
+		sess->capture_buffers = 5;
+		src->mem_ops = &amvdec_vmalloc_memops;
+		dst->mem_ops = &amvdec_raw_be64_memops;
+		dst->io_modes = VB2_MMAP;
+		dst->bidirectional = false;
+		dst->dma_dir = DMA_TO_DEVICE;
+	} else {
+		sess->raw_be64 = false;
+		sess->ge2d_capture = enable;
+		sess->capture_contiguous = enable;
+		sess->capture_buffers = enable ? 5 : 0;
+		src->mem_ops = enable ? &amvdec_vmalloc_memops : &vb2_dma_contig_memops;
+		dst->mem_ops = enable ? &vb2_dma_contig_memops : &vb2_vmalloc_memops;
+		dst->io_modes = enable ? VB2_MMAP | VB2_DMABUF : VB2_MMAP;
+		dst->bidirectional = enable;
+		dst->dma_dir = enable ? DMA_BIDIRECTIONAL : DMA_FROM_DEVICE;
+	}
+}
+
 static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct amvdec_session *sess =
@@ -1664,6 +1710,19 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_ROTATE:
 		if (READ_ONCE(sess->streamon_cap))
 			return -EBUSY;
+		if (ctrl->val && sess->raw_be64) {
+			struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
+			struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
+
+			if (!mutex_trylock(&sess->lock))
+				return -EBUSY;
+			if (vb2_is_busy(src) || vb2_is_busy(dst)) {
+				mutex_unlock(&sess->lock);
+				return -EBUSY;
+			}
+			vdec_apply_shared_capture(sess, src, dst, true, false);
+			mutex_unlock(&sess->lock);
+		}
 		sess->rotation = ctrl->val;
 		return 0;
 	case V4L2_CID_MESON8B_CAPTURE_SIZE: {
@@ -1673,11 +1732,28 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 		if (ctrl->val && (width < 32 || width > 1920 || height < 16 ||
 				  height > 1088 || ((width | height) & 1)))
 			return -EINVAL;
+		if (ctrl->val && sess->raw_be64) {
+			struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
+			struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
+
+			if (!mutex_trylock(&sess->lock))
+				return -EBUSY;
+			if (vb2_is_busy(src) || vb2_is_busy(dst)) {
+				mutex_unlock(&sess->lock);
+				return -EBUSY;
+			}
+			vdec_apply_shared_capture(sess, src, dst, true, false);
+			mutex_unlock(&sess->lock);
+		}
 		return 0;
 	}
 	case V4L2_CID_MESON8B_SHARED_CAPTURE: {
 		struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
 		struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
+		bool want_raw = !!ctrl->val && capture_raw_be64 &&
+			sess->core->platform->revision == VDEC_REVISION_MESON8B &&
+			!sess->rotation &&
+			!(sess->ctrl_capture_size && sess->ctrl_capture_size->cur.val);
 
 		if (!capture_shared || !sess->core->ge2d_dev)
 			return -EOPNOTSUPP;
@@ -1688,14 +1764,7 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 			mutex_unlock(&sess->lock);
 			return -EBUSY;
 		}
-		sess->ge2d_capture = !!ctrl->val;
-		sess->capture_contiguous = !!ctrl->val;
-		sess->capture_buffers = ctrl->val ? 5 : 0;
-		src->mem_ops = ctrl->val ? &amvdec_vmalloc_memops : &vb2_dma_contig_memops;
-		dst->mem_ops = ctrl->val ? &vb2_dma_contig_memops : &vb2_vmalloc_memops;
-		dst->io_modes = ctrl->val ? VB2_MMAP | VB2_DMABUF : VB2_MMAP;
-		dst->bidirectional = !!ctrl->val;
-		dst->dma_dir = ctrl->val ? DMA_BIDIRECTIONAL : DMA_FROM_DEVICE;
+		vdec_apply_shared_capture(sess, src, dst, !!ctrl->val, want_raw);
 		mutex_unlock(&sess->lock);
 		return 0;
 	}

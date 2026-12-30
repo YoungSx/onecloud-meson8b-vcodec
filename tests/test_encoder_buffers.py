@@ -71,22 +71,25 @@ typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t dma_addr_t;
 #define GFP_KERNEL 0
 #define __GFP_NOWARN 1
 #define DMA_ATTR_WRITE_COMBINE 1
-#define DMA_BIDIRECTIONAL 0
+enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_FROM_DEVICE = 2 };
 #define V4L2_PIX_FMT_JPEG 1
 #define dev_err(...) ((void)0)
 #define vfree free
 ''' + ids + r'''
-struct buffer {void *vaddr;dma_addr_t paddr;u32 size;};
+struct buffer {void *vaddr;dma_addr_t paddr;u32 size;enum dma_data_direction dir;bool noncoherent;};
 struct core {struct device *dev;};
 #define VENC_SW_RING_ALIGN 256
 static int venc_sw_dma_range(uint64_t addr,u32 alloc,u32 used,u32 *end,u32 *write){
  (void)addr;(void)alloc;(void)used;(void)end;(void)write;assert(0);return -EINVAL;
 }
 struct venc_ctx {unsigned sw_mix,sw_prev_y_ready;struct {u32 ring_bytes;} sw_layout;struct core *core;void *src,*sw_prev_y;u32 coded_width,height,dst_fmt;struct buffer buffers[VENC_BUFFER_COUNT];};
-static unsigned allocated,freed,live,attempts,fail_at;
+static unsigned allocated,freed,live,attempts,fail_at,nc_calls,nc_syncs;
+static int nc_mode; /* 0: ok, 1: fail, 2: unaligned, 3: >32-bit (all fallback) */
 static u32 sizes[VENC_BUFFER_COUNT];
 static void *addresses[VENC_BUFFER_COUNT];
 static unsigned flags[VENC_BUFFER_COUNT];
+static int dirs[VENC_BUFFER_COUNT];
+static bool nc_flags[VENC_BUFFER_COUNT];
 static u32 venc_staging_bytes(void *fmt,u32 width,u32 height){(void)fmt;return ALIGN(width,32)*ALIGN(height,16)*3/2;}
 static void *dma_alloc_attrs(void *dev,u32 n,dma_addr_t *dma,int g,unsigned attrs){
  (void)dev;
@@ -94,20 +97,35 @@ static void *dma_alloc_attrs(void *dev,u32 n,dma_addr_t *dma,int g,unsigned attr
  while(slot<VENC_BUFFER_COUNT&&addresses[slot])slot++;
  unsigned call=attempts++;if(fail_at==call+1)return NULL;
  assert(slot<VENC_BUFFER_COUNT&&!g);
- sizes[slot]=n;void *p=malloc(n);assert(p);addresses[slot]=p;flags[slot]=attrs;*dma=(uintptr_t)p;allocated++;live++;return p;
+ sizes[slot]=n;void *p=malloc(n);assert(p);addresses[slot]=p;flags[slot]=attrs;nc_flags[slot]=false;dirs[slot]=DMA_BIDIRECTIONAL;*dma=(uintptr_t)p;allocated++;live++;return p;
 }
 static void *dma_alloc_noncoherent(void *dev,u32 n,dma_addr_t *dma,int d,int g){
- (void)dev;(void)n;(void)dma;(void)d;(void)g;assert(0);return NULL;
+ (void)dev;assert(d==DMA_FROM_DEVICE&&g==__GFP_NOWARN);
+ nc_calls++;
+ if(nc_mode==1)return NULL;
+ unsigned slot=0;
+ while(slot<VENC_BUFFER_COUNT&&addresses[slot])slot++;
+ assert(slot<VENC_BUFFER_COUNT);
+ void *p=NULL;assert(!posix_memalign(&p,4096,n));
+ sizes[slot]=n;addresses[slot]=p;flags[slot]=0;nc_flags[slot]=true;dirs[slot]=d;
+ *dma=nc_mode==3?(dma_addr_t)0x100000000ULL:
+      (dma_addr_t)0x10000000ULL+(dma_addr_t)slot*0x01000000ULL+(nc_mode==2?16:0);
+ allocated++;live++;return p;
 }
 static void dma_free_noncoherent(void *dev,u32 n,void *p,dma_addr_t dma,int d){
- (void)dev;(void)n;(void)p;(void)dma;(void)d;assert(0);
+ (void)dev;unsigned i;for(i=0;i<VENC_BUFFER_COUNT;i++)if(addresses[i]==p)break;
+ assert(i<VENC_BUFFER_COUNT&&nc_flags[i]&&n==sizes[i]&&d==dirs[i]);
+ dma_addr_t expected=nc_mode==3?(dma_addr_t)0x100000000ULL:
+                     (dma_addr_t)0x10000000ULL+(dma_addr_t)i*0x01000000ULL+(nc_mode==2?16:0);
+ assert(dma==expected);
+ addresses[i]=NULL;freed++;live--;free(p);
 }
 static void dma_sync_single_for_device(void *dev,dma_addr_t dma,u32 n,int d){
- (void)dev;(void)dma;(void)n;(void)d;assert(0);
+ (void)dev;(void)dma;(void)n;assert(d==DMA_FROM_DEVICE);nc_syncs++;
 }
 static void dma_free_attrs(void *dev,u32 n,void *p,dma_addr_t dma,unsigned attrs){
  (void)dev;unsigned i;for(i=0;i<VENC_BUFFER_COUNT;i++)if(addresses[i]==p)break;
- assert(i<VENC_BUFFER_COUNT&&n==sizes[i]&&dma==(uintptr_t)p&&attrs==flags[i]);
+ assert(i<VENC_BUFFER_COUNT&&!nc_flags[i]&&n==sizes[i]&&dma==(uintptr_t)p&&attrs==flags[i]);
  addresses[i]=NULL;freed++;live--;free(p);
 }
 ''' + body + r'''
@@ -115,7 +133,7 @@ int main(void){
  struct core core={0};u32 geometry[][3]={GEOMETRY};
  for(unsigned k=0;k<ARRAY_SIZE(geometry);k++){
   struct venc_ctx c={.core=&core,.coded_width=ALIGN(geometry[k][0],16),.height=geometry[k][1]};
-  attempts=allocated=freed=0;assert(!venc_alloc_buffers(&c));
+  attempts=allocated=freed=nc_calls=nc_syncs=0;nc_mode=0;assert(!venc_alloc_buffers(&c));
   u32 stride=ALIGN(c.coded_width,32),rows=ALIGN(c.height,16),bytes=stride*rows*3/2;
   assert(c.buffers[VENC_REF0].size==PAGE_ALIGN(bytes));
   assert(c.buffers[VENC_REF1].size==PAGE_ALIGN(bytes));
@@ -124,7 +142,7 @@ int main(void){
    unsigned char *p=c.buffers[i].vaddr;p[stride*rows-1]=0x11;p[bytes-1]=0x22;
   }
   assert(c.buffers[VENC_WORKSPACE].size==0xc0000);
-  assert(c.buffers[VENC_STREAM].size==VENC_BITSTREAM_SIZE);
+  assert(c.buffers[VENC_STREAM].size==VENC_BITSTREAM_SIZE&&c.buffers[VENC_STREAM].noncoherent&&c.buffers[VENC_STREAM].dir==DMA_FROM_DEVICE&&nc_calls==1&&nc_syncs==1);
   /* Replay the firmware's complete bits-info DMA extent under ASan. */
   memset(c.buffers[VENC_BITS_INFO].vaddr,0x5a,geometry[k][2]);
   assert(c.buffers[VENC_BITS_INFO].size>=geometry[k][2]);
@@ -137,17 +155,25 @@ int main(void){
   assert(!venc_alloc_staging(&c)&&c.buffers[VENC_INPUT].size==PAGE_ALIGN(bytes));
   assert(!venc_alloc_staging(&c)&&allocated==8);
   venc_free_buffers(&c);assert(!live&&allocated==freed);
-  for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
+  for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size&&!c.buffers[i].noncoherent);
 
   /* JPEG encodes intra-only and skips reference/analysis CMA allocations. */
-  c.dst_fmt=V4L2_PIX_FMT_JPEG;attempts=allocated=freed=0;
-  assert(!venc_alloc_buffers(&c)&&allocated==2);
+  c.dst_fmt=V4L2_PIX_FMT_JPEG;attempts=allocated=freed=nc_calls=nc_syncs=0;
+  assert(!venc_alloc_buffers(&c)&&allocated==2&&c.buffers[VENC_STREAM].noncoherent&&nc_calls==1&&nc_syncs==1);
   assert(!c.buffers[VENC_INPUT].vaddr&&!c.buffers[VENC_REF0].vaddr&&!c.buffers[VENC_REF1].vaddr);
   assert(c.buffers[VENC_WORKSPACE].vaddr&&c.buffers[VENC_STREAM].vaddr&&!c.buffers[VENC_QDCT].vaddr);
   assert(!venc_alloc_staging(&c)&&allocated==3);
   venc_free_buffers(&c);assert(!live&&allocated==freed);
-  for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size);
+  for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size&&!c.buffers[i].noncoherent);
  }
+ /* VENC_STREAM falls back cleanly to coherent DMA on failure, bad alignment, or >32-bit DMA. */
+ for(int mode=1;mode<=3;mode++){
+  struct venc_ctx c={.core=&core,.coded_width=1280,.height=720};
+  nc_mode=mode;attempts=allocated=freed=nc_calls=nc_syncs=0;
+  assert(!venc_alloc_buffers(&c)&&!c.buffers[VENC_STREAM].noncoherent&&nc_calls==1&&!nc_syncs&&attempts==7);
+  venc_free_buffers(&c);assert(!live&&allocated==freed);
+ }
+ nc_mode=1;
  for(fail_at=1;fail_at<=7;fail_at++){
   struct venc_ctx c={.core=&core,.coded_width=1280,.height=720};attempts=allocated=freed=0;
   assert(venc_alloc_buffers(&c)==-ENOMEM&&!live&&allocated==freed);

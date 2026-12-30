@@ -35,14 +35,20 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
 #define trace_pool_capture_done(...) ((void)0)
 struct vb2_buffer {u64 timestamp;};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 sequence,flags,field,timecode;};
-struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;int list;bool eos;};
-struct amvdec_geometry {u32 width,height;};
+struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;int list;bool eos;int raw_slot;u32 raw_gen;};
+struct amvdec_geometry {u32 width,height,crop_left,crop_top;};
 struct amvdec_picture {struct amvdec_picture *next;struct amvdec_geometry geo;u64 timestamp;u32 flags,field,timecode;bool restart,eos;};
+struct amvdec_pool_backing {uintptr_t paddr;u32 luma;};
 struct amvdec_shadow {int unused;};
-struct amvdec_frame_pool {int lock,delivery_lock,work;struct meson8b_pool state;struct amvdec_picture picture[24];struct amvdec_shadow slot[24];};
+struct amvdec_frame_pool {int lock,delivery_lock,work;struct meson8b_pool state;struct amvdec_picture picture[24];struct amvdec_shadow slot[24];struct amvdec_pool_backing *backing[24];u32 slot_holds[24],gen;};
 struct amvdec_codec_ops {void *recycle;};struct format {struct amvdec_codec_ops *codec_ops;};
 struct core {void *dev;u32 pool_waiting_peak;};
-struct amvdec_session {struct meson_capture_geometry capture;struct format *fmt_out;struct core *core;struct amvdec_frame_pool pool;u32 sequence_cap;void *m2m_ctx;};
+struct amvdec_session {struct meson_capture_geometry capture;struct format *fmt_out;struct core *core;struct amvdec_frame_pool pool;u32 sequence_cap;void *m2m_ctx;bool raw_be64;};
+#define IS_ALIGNED(n,a) (!((n)&((a)-1)))
+#define PAGE_SIZE 4096u
+#define dma_wmb() ((void)0)
+static int amvdec_raw_plane_bind(struct vb2_buffer *vb,unsigned p,struct amvdec_pool_backing *b){(void)vb;(void)p;(void)b;assert(0);return -EINVAL;}
+static void amvdec_raw_plane_unbind(struct vb2_buffer *vb,unsigned p){(void)vb;(void)p;assert(0);}
 static struct amvdec_session session;static struct amvdec_vb2_buffer buffers[3];
 static int pool_locked,delivery_locked,copies,cursor,done,scheduled,unbound_wq;
 #define system_unbound_wq (&unbound_wq)

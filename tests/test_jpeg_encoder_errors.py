@@ -21,6 +21,7 @@ class JpegEncoderErrorTests(unittest.TestCase):
 typedef uint8_t u8;typedef uint32_t u32;
 #define VENC_BITSTREAM_SIZE 1024
 #define VENC_JPEG_HEADER_SIZE 32
+#define VENC_STREAM 4
 #define HCODEC_ASSIST_MBOX2_CLR_REG 1
 #define HCODEC_ASSIST_MBOX2_MASK 2
 #define HENC_SCRATCH_0 3
@@ -35,8 +36,10 @@ struct venc_ctx {struct venc_core *core;u32 jpeg_quality;struct {u32 bitstream_s
 struct vb2_buffer {u32 size;};
 static u8 stream[VENC_BITSTREAM_SIZE];
 static u32 size,ptr;static int wait_error,staging_error,write_error;
-static unsigned stops,writes,starts;
+static unsigned stops,writes,starts,cpu_syncs,dev_syncs;
 static u8 *venc_stream_vaddr(struct venc_ctx *c){(void)c;return stream;}
+static void venc_buffer_for_cpu(struct venc_ctx *c,int id,u32 len){(void)c;(void)id;(void)len;cpu_syncs++;}
+static void venc_buffer_for_device(struct venc_ctx *c,int id,u32 len){(void)c;(void)id;(void)len;dev_syncs++;}
 static int venc_stage_input(struct venc_ctx *c,struct vb2_buffer *b){(void)c;(void)b;return staging_error;}
 static void venc_amrisc_stop(struct venc_core *c){(void)c;}
 static void venc_set_input_format(struct venc_ctx *c){(void)c;}
@@ -76,6 +79,7 @@ int main(void){
  staging_error=0;dst.size=1024;size=128;ptr=0x100080;stream[127]=0xd9;
  stops=writes=0;assert(!venc_encode_jpeg(&ctx,&src,&dst)&&!stops&&writes==1);
  write_error=-EIO;assert(venc_encode_jpeg(&ctx,&src,&dst)==-EIO&&writes==2&&!stops);
+ assert(cpu_syncs==dev_syncs&&cpu_syncs>=3);
  return 0;
 }
 '''

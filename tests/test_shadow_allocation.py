@@ -47,9 +47,11 @@ struct platform {int revision;};
 struct format {u32 pixfmt;};
 struct amvdec_core {struct device *dev;struct platform *platform;void *ge2d_dev;u32 pool_slots,pool_bytes;};
 
+struct amvdec_pool_backing {int unused;};
 struct amvdec_shadow {void *vaddr,*cached;struct page *pages;dma_addr_t paddr;u32 size,luma,width,height;};
-struct amvdec_frame_pool {struct amvdec_shadow slot[2],capture_stage;int state;};
-struct amvdec_session {struct amvdec_core *core;bool ge2d_capture;struct format *fmt_out;struct amvdec_frame_pool pool;};
+struct amvdec_frame_pool {struct amvdec_shadow slot[2],capture_stage;struct amvdec_pool_backing *backing[2];u32 slot_holds[2],gen;int state;};
+struct amvdec_session {struct amvdec_core *core;bool ge2d_capture,raw_be64;struct format *fmt_out;struct amvdec_frame_pool pool;};
+static void amvdec_pool_backing_put(struct amvdec_pool_backing *b){(void)b;assert(0);}
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 static void amvdec_pool_forget_pictures(struct amvdec_frame_pool *p){(void)p;}
 static void meson8b_pool_reset(int *state,int n){*state=n;}

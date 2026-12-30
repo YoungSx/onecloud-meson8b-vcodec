@@ -26,7 +26,7 @@ MODULE_FILES = ['meson8b-runtime.ko', 'meson-vdec.ko', 'meson-venc.ko']
 SHARED_MODULE = 'meson8b_ge2d'
 SHARED_MODULE_FILE = 'meson8b-ge2d.ko'
 AUTOLOAD_MODE_FILE = Path('config/autoload-mode')
-AUTOLOAD_MODES = ('neon', 'ge2d', 'shared', 'auto')
+AUTOLOAD_MODES = ('neon', 'ge2d', 'shared', 'auto', 'auto-be64')
 UNLOAD_ORDER = ('meson_venc', 'meson_vdec', 'meson8b_ge2d', 'meson8b_runtime')
 AUTOLOAD_UNIT = 'meson8b-vcodec.service'
 PROVIDERS = ['clkc', 'canvas', 'pmu', 'reset']
@@ -271,14 +271,18 @@ def restore_autoload(package=Path('/opt/meson8b-vcodec/current'),
                 pool_bytes != '0'):
             raise ValueError('installed codec shared state was not restored')
         expected_parameters = {
-            ('meson_vdec', 'capture_ge2d'): 'N' if mode == 'auto' else 'Y',
+            ('meson_vdec', 'capture_ge2d'): 'N' if mode in ('auto', 'auto-be64') else 'Y',
             ('meson_vdec', 'capture_contiguous'): 'Y' if mode == 'shared' else 'N',
             ('meson_vdec', 'capture_buffers'): '5' if mode == 'shared' else '0',
             ('meson_venc', 'input_buffers'): '2' if mode == 'shared' else '0',
         }
-        if mode == 'auto':
+        if mode in ('auto', 'auto-be64'):
             expected_parameters[('meson_vdec', 'capture_shared')] = 'Y'
             expected_parameters[('meson_venc', 'direct_input_buffers')] = '2'
+        if mode == 'auto-be64':
+            expected_parameters[('meson_vdec', 'capture_raw_be64')] = 'Y'
+            expected_parameters[('meson_vdec', 'h264_extra_buffers')] = '3'
+            expected_parameters[('meson_venc', 'input_raw_be64')] = 'Y'
         for (module, parameter), value in expected_parameters.items():
             path = sysfs / 'module' / module / 'parameters' / parameter
             try:
@@ -361,6 +365,10 @@ def load_modules(package, overlay_file, temporary_overlay=False, mode='neon',
                 arguments = ['input_buffers=0']
             if mode == 'auto' and module == 'meson_vdec':
                 arguments = ['capture_shared=1']
+            if mode == 'auto-be64' and module == 'meson_vdec':
+                arguments = ['capture_shared=1', 'capture_raw_be64=1', 'h264_extra_buffers=3']
+            if mode == 'auto-be64' and module == 'meson_venc':
+                arguments = ['input_raw_be64=1']
             if cookie is not None:
                 arguments = [*arguments, 'autoload_cookie=' + cookie]
             subprocess.run(['insmod', str(package / 'modules' / name), *arguments], check=True)

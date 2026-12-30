@@ -5,6 +5,27 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.53 — 2026-12-30
+
+- Add opt-in zero-GE2D `HIGHMEM` pool direct handoff (`capture_raw_be64` on
+  `meson_vdec`, `input_raw_be64` on `meson_venc`, both defaulting to `N`)
+  that exports hardware-only `BE64` NV12M `DMA-BUF` planes directly to
+  `HCODEC` with `ENDN(0..7)`. Per-buffer `dma_buf->exp_name` verification
+  (`meson8b-raw-be64`, `.owner = THIS_MODULE`) enforces both planes match,
+  blocks CPU access/copies, and automatically falls back to `ge2d_capture`
+  for `--size` scaling, rotation, HEVC, or ordinary `h264_v4l2m2m`.
+- Add the `auto-be64` autoload mode (enabled by default in
+  `config/autoload-mode`) to load `capture_shared=1`, `capture_raw_be64=1`,
+  `h264_extra_buffers=3`, and `input_raw_be64=1`, and pass
+  `h264_extra_buffers` explicitly into `scripts/cma-budget.py`.
+- Allocate `VENC_STREAM` via `dma_alloc_noncoherent(..., DMA_FROM_DEVICE)`
+  with coherent fallback to eliminate uncached CPU reads of encoded
+  bitstreams (and sync `VENC_STREAM` on the JPEG path), and remove
+  redundant `ME_STEP0_CLOSE_MV` and `HENC_SCRATCH_L` MMIO writes.
+- Match `vdec_1_set_rate()`'s `clk_is_match()` and divider readback guard
+  in `vdec_hevc_start()`, and raise FIFO `stdout` pipes in
+  `scripts/meson8b-gst-stream.c` to `512 KiB` via `F_SETPIPE_SZ`.
+
 ## v0.6.52 — 2026-12-30
 
 - Raise Meson8b `VDEC_1` clock from `182.14 MHz` (`fclk_div7 / 2`) to

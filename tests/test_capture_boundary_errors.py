@@ -14,7 +14,7 @@ class CaptureBoundaryErrorTests(unittest.TestCase):
                            capture.index('/* The picture in @slot is finished;')]
         vdec = (ROOT / 'vdec/vdec.c').read_text()
         finish = vdec[vdec.index('static void vdec_vb2_buf_finish('):
-                      vdec.index('static const struct vb2_ops vdec_vb2_ops')]
+                      vdec.index('static int vdec_vb2_buf_init(')]
         code = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -25,7 +25,7 @@ class CaptureBoundaryErrorTests(unittest.TestCase):
 #define kfree free
 #include <string.h>
 #include <linux/videodev2.h>
-typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
+typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t dma_addr_t;
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define VB2_BUF_STATE_DONE 1
@@ -36,15 +36,21 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
 enum amvdec_pool_end {AMVDEC_POOL_RUNNING,AMVDEC_POOL_FLUSH,AMVDEC_POOL_LAST,AMVDEC_POOL_RESTART};
 struct vb2_buffer {unsigned type,num_planes,index;void *vb2_queue;u32 size[2],payload[2];u64 timestamp;};
 struct vb2_v4l2_buffer {struct vb2_buffer vb2_buf;u32 sequence,flags,field;struct v4l2_timecode timecode;};
-struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;bool eos;int state;};
-struct amvdec_geometry {u32 width,height;};
+struct amvdec_vb2_buffer {struct vb2_v4l2_buffer vb;bool eos;int state;int raw_slot;u32 raw_gen;};
+struct amvdec_geometry {u32 width,height,crop_left,crop_top;};
 struct amvdec_picture {struct amvdec_picture *next;struct amvdec_geometry geo;u64 timestamp;u32 flags,field;struct v4l2_timecode timecode;bool restart,eos;};
+struct amvdec_pool_backing {dma_addr_t paddr;u32 luma;};
 struct amvdec_shadow {int unused;};
-struct amvdec_frame_pool {int lock;struct meson8b_pool state;struct amvdec_picture picture[4];struct amvdec_shadow slot[4];enum amvdec_pool_end end;};
+struct amvdec_frame_pool {int lock;struct meson8b_pool state;struct amvdec_picture picture[4];struct amvdec_shadow slot[4];struct amvdec_pool_backing *backing[4];u32 slot_holds[4],gen;enum amvdec_pool_end end;};
 struct amvdec_codec_ops {void *recycle;};struct format {struct amvdec_codec_ops *codec_ops;};
 struct video_device {int minor;};
 struct core {void *dev;struct video_device *vdev_dec;};
-struct amvdec_session {struct core *core;struct format *fmt_out;struct meson_capture_geometry capture;struct amvdec_frame_pool pool;u32 width,height,sequence_cap;int should_stop,fh;void *m2m_ctx;};
+struct amvdec_session {struct core *core;struct format *fmt_out;struct meson_capture_geometry capture;struct amvdec_frame_pool pool;u32 width,height,sequence_cap;int should_stop,fh;void *m2m_ctx;bool raw_be64;};
+#define IS_ALIGNED(n,a) (!((n)&((a)-1)))
+#define PAGE_SIZE 4096u
+#define dma_wmb() ((void)0)
+static int amvdec_raw_plane_bind(struct vb2_buffer *vb,unsigned p,struct amvdec_pool_backing *b){(void)vb;(void)p;(void)b;assert(0);return -EINVAL;}
+static void amvdec_raw_plane_unbind(struct vb2_buffer *vb,unsigned p){(void)vb;(void)p;assert(0);}
 static struct amvdec_session session;static struct amvdec_vb2_buffer buffers[4];
 static unsigned cursor,available,done,copies,events;static int fail_copy;static bool scaled_case;
 static bool trace_enabled;

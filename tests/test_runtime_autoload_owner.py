@@ -89,9 +89,13 @@ class AutoloadOwnershipTests(unittest.TestCase):
                     expected.append('overlay_file=' + RUNTIME.SHARED_OVERLAY_FILE)
                 elif module == 'meson_vdec' and self.mode == 'auto':
                     expected.append('capture_shared=1')
+                elif module == 'meson_vdec' and self.mode == 'auto-be64':
+                    expected.extend(['capture_shared=1', 'capture_raw_be64=1', 'h264_extra_buffers=3'])
                 elif module == 'meson_vdec':
                     expected.extend(['capture_ge2d=1', 'capture_contiguous=' + ('1' if self.mode == 'shared' else '0'),
                                      'capture_buffers=' + ('5' if self.mode == 'shared' else '0')])
+                elif module == 'meson_venc' and self.mode == 'auto-be64':
+                    expected.append('input_raw_be64=1')
                 elif module == 'meson_venc' and self.mode != 'auto':
                     expected.append('input_buffers=' + ('2' if self.mode == 'shared' else '0'))
             expected.append('autoload_cookie=' + self.invocation)

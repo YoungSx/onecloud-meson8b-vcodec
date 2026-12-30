@@ -8,6 +8,7 @@
 #define __MESON_VDEC_CORE_H_
 
 #include <linux/irqreturn.h>
+#include <linux/kref.h>
 #include <linux/regmap.h>
 #include <linux/list.h>
 #include <media/videobuf2-v4l2.h>
@@ -61,6 +62,17 @@ struct amvdec_timestamp {
 
 struct amvdec_session;
 
+struct amvdec_pool_backing {
+	struct kref ref;
+	struct device *dev;
+	struct page *pages;
+	void *vaddr;
+	void *cached;
+	dma_addr_t paddr;
+	u32 size;
+	u32 luma;
+};
+
 struct amvdec_shadow {
 	void *vaddr;
 	void *cached;
@@ -101,6 +113,8 @@ struct amvdec_vb2_buffer {
 	struct list_head list;
 	bool eos;
 	enum amvdec_timestamp_kind timestamp_kind;
+	int raw_slot;
+	u32 raw_gen;
 };
 
 enum amvdec_pool_end {
@@ -134,6 +148,9 @@ struct amvdec_frame_pool {
 	struct mutex delivery_lock;
 	struct meson8b_pool state;
 	struct amvdec_shadow slot[MESON8B_POOL_MAX];
+	struct amvdec_pool_backing *backing[MESON8B_POOL_MAX];
+	u32 slot_holds[MESON8B_POOL_MAX];
+	u32 gen;
 	struct amvdec_shadow capture_stage;
 	struct amvdec_picture picture[MESON8B_POOL_MAX];
 	enum amvdec_pool_end end;
@@ -381,6 +398,7 @@ struct amvdec_session {
 	struct v4l2_ctrl *ctrl_rotate;
 	struct v4l2_ctrl *ctrl_capture_size;
 	bool ge2d_capture;
+	bool raw_be64;
 	bool capture_contiguous;
 	u32 capture_buffers;
 	struct mutex lock; /* cap & out queues lock */

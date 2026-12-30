@@ -63,7 +63,7 @@ class RuntimeRestoreTests(unittest.TestCase):
                             modules.add(RUNTIME.SHARED_MODULE)
                         values = {
                             'module/meson_vdec/parameters/capture_ge2d':
-                                ('Y' if mode == 'auto' else 'N') if shared_wrong_parameter == 'capture_ge2d' else ('N' if mode == 'auto' else 'Y'),
+                                ('Y' if mode in ('auto', 'auto-be64') else 'N') if shared_wrong_parameter == 'capture_ge2d' else ('N' if mode in ('auto', 'auto-be64') else 'Y'),
                             'module/meson_vdec/parameters/capture_contiguous':
                                 ('N' if mode == 'shared' else 'Y') if shared_wrong_parameter == 'capture_contiguous' else ('Y' if mode == 'shared' else 'N'),
                             'module/meson_vdec/parameters/capture_buffers':
@@ -71,6 +71,9 @@ class RuntimeRestoreTests(unittest.TestCase):
                             'module/meson_venc/parameters/input_buffers':
                                 '1' if shared_wrong_parameter == 'input_buffers' else ('2' if mode == 'shared' else '0'),
                             'module/meson_vdec/parameters/capture_shared': 'Y',
+                            'module/meson_vdec/parameters/capture_raw_be64': 'Y',
+                            'module/meson_vdec/parameters/h264_extra_buffers': '3',
+                            'module/meson_venc/parameters/input_raw_be64': 'Y',
                             'module/meson_venc/parameters/direct_input_buffers': '2',
                             'kernel/debug/meson-vdec/pool_bytes': pool,
                             'class/video4linux/video0/name': 'meson-video-decoder',

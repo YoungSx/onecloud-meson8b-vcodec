@@ -32,7 +32,7 @@ typedef uint32_t u32;
 #define DOS_GCLK_EN3 2
 #define DOS_MEM_PD_HEVC 3
 #define HEVC_MPSR 4
-struct clk {struct clk *parent;bool enabled;};
+struct clk {struct clk *parent;unsigned long rate;unsigned int id;bool enabled;};
 struct platform {u32 revision,ao_sysctrl_offset;};
 struct amvdec_session;
 struct amvdec_codec_ops {int (*start)(struct amvdec_session *);};
@@ -42,9 +42,11 @@ struct amvdec_session {struct amvdec_core *core;struct format *fmt_out;};
 static int stage,fail_at,stops,kicks;
 static bool powered;
 static int next(void){return ++stage==fail_at?-EIO:0;}
+static bool clk_is_match(const struct clk *a,const struct clk *b){return a&&b&&a->id==b->id;}
+static unsigned long clk_get_rate(struct clk *c){return c->rate;}
 static struct clk *clk_get_parent(struct clk *c){return c->parent;}
-static int clk_set_parent(struct clk *c,struct clk *p){assert(c&&p);return next();}
-static int clk_set_rate(struct clk *c,unsigned rate){assert(c&&rate);return next();}
+static int clk_set_parent(struct clk *c,struct clk *p){assert(c&&p);int ret=next();if(!ret)c->parent=p;return ret;}
+static int clk_set_rate(struct clk *c,unsigned rate){assert(c&&rate);int ret=next();if(!ret)c->rate=rate;return ret;}
 static int clk_prepare_enable(struct clk *c){int ret=next();assert(!c->enabled);if(!ret)c->enabled=true;return ret;}
 static void clk_disable_unprepare(struct clk *c){assert(c->enabled);c->enabled=false;}
 static int regmap_update_bits(void *map,u32 reg,u32 mask,u32 value){
@@ -65,21 +67,26 @@ static int vdec_hevc_stop(struct amvdec_session *s){
 }
 ''' + body + r'''
 int main(void){
- struct clk fixed={0},selector={0},divider={.parent=&selector},gate={.parent=&divider};
+ struct clk fixed={.rate=510000000,.id=5},selector={0},divider={.parent=&selector},gate={.parent=&divider};
  struct clk output={.parent=&gate},front={0};struct platform platform={0};
  struct amvdec_core core={&platform,&front,&output,&fixed,0};
  struct amvdec_codec_ops ops={codec_start};struct format format={&ops,"hevc"};
  struct amvdec_session session={&core,&format};
  for(unsigned revision=0;revision<4;revision++){
   platform.revision=revision;stage=fail_at=stops=kicks=0;
+  selector.parent=NULL;divider.rate=0;
   assert(!vdec_hevc_start(&session));int total=stage;
   assert(output.enabled&&powered&&kicks==1);vdec_hevc_stop(&session);
   for(int fault=1;fault<=total;fault++){
-   stage=stops=kicks=0;fail_at=fault;
+   stage=stops=kicks=0;fail_at=fault;selector.parent=NULL;divider.rate=0;
    assert(vdec_hevc_start(&session)==-EIO);
    assert(!output.enabled&&!front.enabled&&!powered&&!kicks);
   }
  }
+ platform.revision=VDEC_REVISION_MESON8B;stage=fail_at=stops=kicks=0;
+ fixed.rate=500000000;
+ assert(vdec_hevc_start(&session)==-EINVAL&&!output.enabled&&!front.enabled&&!powered&&!kicks);
+ fixed.rate=510000000;
  return 0;
 }
 '''

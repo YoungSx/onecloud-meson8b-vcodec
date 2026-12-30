@@ -227,6 +227,7 @@ class CmaBudgetTests(unittest.TestCase):
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdbool.h>
 #include <string.h>
 typedef uint32_t u32; typedef uint64_t u64; typedef uintptr_t dma_addr_t;
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
@@ -237,7 +238,7 @@ typedef uint32_t u32; typedef uint64_t u64; typedef uintptr_t dma_addr_t;
 #define PAGE_ALIGN(n) ALIGN(n,PAGE_SIZE)
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define DMA_ATTR_WRITE_COMBINE 1
-#define DMA_BIDIRECTIONAL 0
+enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_FROM_DEVICE = 2 };
 #define GFP_KERNEL 0
 #define __GFP_NOWARN 1
 #define V4L2_PIX_FMT_JPEG 2
@@ -253,7 +254,7 @@ struct venc_ctx {unsigned sw_mix,sw_prev_y_ready;struct {u32 ring_bytes;} sw_lay
  struct venc_core *core;
  void *sw_prev_y;
  u32 width,height,coded_width,dst_fmt;
- struct {void *vaddr;uintptr_t paddr;u32 size;} buffers[VENC_BUFFER_COUNT];
+ struct {void *vaddr;uintptr_t paddr;u32 size;enum dma_data_direction dir;bool noncoherent;} buffers[VENC_BUFFER_COUNT];
 };
 static void vfree(void *p){assert(!p);}
 static void *dma_alloc_attrs(void *dev,u32 size,uintptr_t *address,int flags,unsigned long attrs)
@@ -262,7 +263,7 @@ static void *dma_alloc_attrs(void *dev,u32 size,uintptr_t *address,int flags,uns
 }
 static void dma_free_attrs(void *dev,u32 size,void *ptr,uintptr_t address,unsigned attrs){}
 static void *dma_alloc_noncoherent(void *dev,u32 size,uintptr_t *address,int dir,int flags)
-{ assert(0);return NULL; }
+{ assert(dir==DMA_FROM_DEVICE);return NULL; }
 static void dma_free_noncoherent(void *dev,u32 size,void *ptr,uintptr_t address,int dir)
 { assert(0); }
 static void dma_sync_single_for_device(void *dev,uintptr_t address,u32 size,int dir)

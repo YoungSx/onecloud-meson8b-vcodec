@@ -24,6 +24,28 @@
 #include "trace-vdec.h"
 #include "../ge2d/ge2d-api.h"
 
+static void amvdec_pool_backing_release(struct kref *ref)
+{
+	struct amvdec_pool_backing *b =
+		container_of(ref, struct amvdec_pool_backing, ref);
+
+	if (b->cached)
+		vunmap(b->cached);
+	if (b->pages) {
+		dma_unmap_page(b->dev, b->paddr, b->size, DMA_BIDIRECTIONAL);
+		__free_pages(b->pages, get_order(b->size));
+	} else if (b->vaddr) {
+		dma_free_coherent(b->dev, b->size, b->vaddr, b->paddr);
+	}
+	kfree(b);
+}
+
+void amvdec_pool_backing_put(struct amvdec_pool_backing *b)
+{
+	if (b)
+		kref_put(&b->ref, amvdec_pool_backing_release);
+}
+
 static void amvdec_shadow_free(struct amvdec_session *sess,
 			       struct amvdec_shadow *shadow)
 {
@@ -59,7 +81,7 @@ static int amvdec_shadow_alloc(struct amvdec_session *sess,
 	struct page **pages;
 	unsigned int i;
 	struct device *dev = sess->core->dev;
-	bool hardware_only = !cached && sess->ge2d_capture &&
+	bool hardware_only = !cached && (sess->ge2d_capture || sess->raw_be64) &&
 		sess->core->platform->revision == VDEC_REVISION_MESON8B &&
 		sess->fmt_out->pixfmt != V4L2_PIX_FMT_MJPEG;
 
@@ -559,9 +581,17 @@ static void amvdec_pool_free_slots(struct amvdec_session *sess)
 	unsigned int i;
 
 	amvdec_pool_forget_pictures(pool);
-	for (i = 0; i < ARRAY_SIZE(pool->slot); i++)
-		if (pool->slot[i].size)
+	for (i = 0; i < ARRAY_SIZE(pool->slot); i++) {
+		if (pool->backing[i]) {
+			amvdec_pool_backing_put(pool->backing[i]);
+			pool->backing[i] = NULL;
+			memset(&pool->slot[i], 0, sizeof(pool->slot[i]));
+		} else if (pool->slot[i].size) {
 			amvdec_shadow_free(sess, &pool->slot[i]);
+		}
+		pool->slot_holds[i] = 0;
+	}
+	pool->gen++;
 	if (pool->capture_stage.vaddr)
 		amvdec_shadow_free(sess, &pool->capture_stage);
 	meson8b_pool_reset(&pool->state, 0);
@@ -606,7 +636,7 @@ int amvdec_pool_prepare(struct amvdec_session *sess, u32 count)
 
 	for (i = fresh ? 0 : pool->state.count; i < count; i++) {
 		ret = amvdec_shadow_alloc(sess, &pool->slot[i], luma,
-					  !sess->ge2d_capture);
+					  !sess->ge2d_capture && !sess->raw_be64);
 		if (ret) {
 			dev_err(sess->core->dev,
 				"frame pool of %u slots needs %u contiguous bytes each; got %u slots\n",
@@ -615,9 +645,44 @@ int amvdec_pool_prepare(struct amvdec_session *sess, u32 count)
 			while (i > pool->state.count) {
 				i--;
 				sess->core->pool_bytes -= pool->slot[i].size;
-				amvdec_shadow_free(sess, &pool->slot[i]);
+				if (pool->backing[i]) {
+					amvdec_pool_backing_put(pool->backing[i]);
+					pool->backing[i] = NULL;
+					memset(&pool->slot[i], 0, sizeof(pool->slot[i]));
+				} else {
+					amvdec_shadow_free(sess, &pool->slot[i]);
+				}
 			}
 			goto unlock;
+		}
+		if (sess->raw_be64) {
+			struct amvdec_pool_backing *b = kzalloc(sizeof(*b), GFP_KERNEL);
+
+			if (!b) {
+				amvdec_shadow_free(sess, &pool->slot[i]);
+				while (i > pool->state.count) {
+					i--;
+					sess->core->pool_bytes -= pool->slot[i].size;
+					if (pool->backing[i]) {
+						amvdec_pool_backing_put(pool->backing[i]);
+						pool->backing[i] = NULL;
+						memset(&pool->slot[i], 0, sizeof(pool->slot[i]));
+					} else {
+						amvdec_shadow_free(sess, &pool->slot[i]);
+					}
+				}
+				ret = -ENOMEM;
+				goto unlock;
+			}
+			kref_init(&b->ref);
+			b->dev = sess->core->dev;
+			b->pages = pool->slot[i].pages;
+			b->vaddr = pool->slot[i].vaddr;
+			b->cached = pool->slot[i].cached;
+			b->paddr = pool->slot[i].paddr;
+			b->size = pool->slot[i].size;
+			b->luma = pool->slot[i].luma;
+			pool->backing[i] = b;
 		}
 		sess->core->pool_bytes += pool->slot[i].size;
 	}
@@ -753,11 +818,38 @@ static void amvdec_pool_deliver_locked(struct amvdec_session *sess)
 		if (!vbuf)
 			return;
 
-		/* Keep the slot queued until copying ends; IRQs may queue other slots. */
-		mutex_unlock(&pool->lock);
-		ret = amvdec_meson8b_copy_capture(sess, &pic->geo, &pool->slot[slot],
-						  &vbuf->vb2_buf);
-		mutex_lock(&pool->lock);
+		if (sess->raw_be64) {
+			struct amvdec_vb2_buffer *avb =
+				container_of(vbuf, struct amvdec_vb2_buffer, vb);
+			struct amvdec_pool_backing *b = pool->backing[slot];
+
+			if (!b || pic->geo.crop_left || pic->geo.crop_top ||
+			    capture.width != pic->geo.width ||
+			    capture.height != pic->geo.height ||
+			    !IS_ALIGNED(b->paddr, PAGE_SIZE) ||
+			    !IS_ALIGNED(b->luma, PAGE_SIZE)) {
+				ret = -EINVAL;
+			} else {
+				dma_wmb();
+				ret = amvdec_raw_plane_bind(&vbuf->vb2_buf, 0, b);
+				if (!ret) {
+					ret = amvdec_raw_plane_bind(&vbuf->vb2_buf, 1, b);
+					if (ret)
+						amvdec_raw_plane_unbind(&vbuf->vb2_buf, 0);
+				}
+				if (!ret) {
+					avb->raw_slot = slot;
+					avb->raw_gen = pool->gen;
+					pool->slot_holds[slot]++;
+				}
+			}
+		} else {
+			/* Keep the slot queued until copying ends; IRQs may queue other slots. */
+			mutex_unlock(&pool->lock);
+			ret = amvdec_meson8b_copy_capture(sess, &pic->geo, &pool->slot[slot],
+							  &vbuf->vb2_buf);
+			mutex_lock(&pool->lock);
+		}
 		if (ret) {
 			/* One picture that does not fit its buffer is no reason
 			 * to end a session that is otherwise decoding. */
@@ -792,7 +884,7 @@ static void amvdec_pool_deliver_locked(struct amvdec_session *sess)
 			kfree(next);
 		} else {
 			meson8b_pool_pop(&pool->state);
-			if (codec_ops->recycle)
+			if (codec_ops->recycle && (!sess->raw_be64 || !pool->slot_holds[slot]))
 				amvdec_recycle(sess, slot);
 		}
 	}
@@ -841,6 +933,35 @@ static void amvdec_pool_work(struct work_struct *work)
 	/* Slots may be free again: let a codec waiting for one continue. */
 	if (READ_ONCE(sess->streamon_cap) && codec_ops->capture_queued)
 		codec_ops->capture_queued(sess);
+}
+
+void amvdec_pool_return_buf(struct amvdec_session *sess, struct vb2_v4l2_buffer *vbuf)
+{
+	struct amvdec_codec_ops *codec_ops = sess->fmt_out->codec_ops;
+	struct amvdec_frame_pool *pool = &sess->pool;
+	struct amvdec_vb2_buffer *avb =
+		container_of(vbuf, struct amvdec_vb2_buffer, vb);
+	int slot;
+	u32 gen;
+
+	if (!sess->raw_be64)
+		return;
+	amvdec_raw_plane_unbind(&vbuf->vb2_buf, 0);
+	amvdec_raw_plane_unbind(&vbuf->vb2_buf, 1);
+	mutex_lock(&pool->lock);
+	slot = avb->raw_slot;
+	gen = avb->raw_gen;
+	avb->raw_slot = -1;
+	if (slot >= 0 && gen == pool->gen && slot < (int)pool->state.count) {
+		if (pool->slot_holds[slot])
+			pool->slot_holds[slot]--;
+		if (!pool->slot_holds[slot] &&
+		    !(pool->state.waiting & (1u << slot)) &&
+		    READ_ONCE(sess->streamon_cap) &&
+		    codec_ops->recycle)
+			amvdec_recycle(sess, slot);
+	}
+	mutex_unlock(&pool->lock);
 }
 
 /* Userspace queued a CAPTURE buffer. Copying takes milliseconds, so it runs
@@ -893,8 +1014,14 @@ void amvdec_pool_capture_stop(struct amvdec_session *sess)
 	amvdec_pool_forget_pictures(&sess->pool);
 	meson8b_pool_drop(&sess->pool.state);
 	sess->pool.end = AMVDEC_POOL_RUNNING;
-	while ((buf = v4l2_m2m_dst_buf_remove(sess->m2m_ctx)))
+	while ((buf = v4l2_m2m_dst_buf_remove(sess->m2m_ctx))) {
+		if (sess->raw_be64) {
+			amvdec_raw_plane_unbind(&buf->vb2_buf, 0);
+			amvdec_raw_plane_unbind(&buf->vb2_buf, 1);
+			container_of(buf, struct amvdec_vb2_buffer, vb)->raw_slot = -1;
+		}
 		v4l2_m2m_buf_done(buf, VB2_BUF_STATE_ERROR);
+	}
 	mutex_unlock(&sess->pool.lock);
 	mutex_unlock(&sess->pool.delivery_lock);
 }

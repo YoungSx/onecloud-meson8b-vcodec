@@ -61,11 +61,15 @@ struct amvdec_session;
 struct amvdec_codec_ops {void (*quiesce)(struct amvdec_session *);void (*drain)(struct amvdec_session *);};
 struct format {u32 pixfmt;struct amvdec_codec_ops *codec_ops;};
 struct amvdec_core {struct device *dev;struct platform *platform;void *ge2d_dev,*cur_sess;u32 pool_slots;u64 pool_bytes;int vdec_irq;};
+struct amvdec_pool_backing {struct {int ref;} ref;struct device *dev;struct page *pages;void *vaddr,*cached;dma_addr_t paddr;u32 size,luma;};
 struct amvdec_shadow {void *vaddr,*cached;struct page *pages;dma_addr_t paddr;u32 size,luma,width,height;};
-struct amvdec_frame_pool {struct amvdec_shadow slot[MESON8B_POOL_MAX],capture_stage;struct meson8b_pool state;int lock,delivery_lock,work,end;};
-struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;struct amvdec_core *core;struct format *fmt_out;struct amvdec_frame_pool pool;
+struct amvdec_frame_pool {struct amvdec_shadow slot[MESON8B_POOL_MAX],capture_stage;struct amvdec_pool_backing *backing[MESON8B_POOL_MAX];u32 slot_holds[MESON8B_POOL_MAX],gen;struct meson8b_pool state;int lock,delivery_lock,work,end;};
+struct amvdec_session {unsigned ge2d_capture,raw_be64,capture_contiguous,capture_buffers;struct amvdec_core *core;struct format *fmt_out;struct amvdec_frame_pool pool;
  void *priv,*recycle_thread,*m2m_ctx,*vififo_vaddr;dma_addr_t vififo_paddr;u32 vififo_size,dpb_size;
  bool streamon_out,streamon_cap;int status,capture;};
+#define kref_init(r) ((r)->ref=1)
+#define kzalloc(n,g) calloc(1,n)
+static void amvdec_pool_backing_put(struct amvdec_pool_backing *b){(void)b;assert(0);}
 struct vb2_queue {unsigned type;struct amvdec_session *session;};
 struct vb2_v4l2_buffer {int unused;};
 struct coherent {void *data;u32 size;dma_addr_t address;bool published;};

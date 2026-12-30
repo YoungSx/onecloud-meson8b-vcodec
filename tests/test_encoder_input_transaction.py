@@ -96,18 +96,20 @@ typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
 #define HENC_SCRATCH_0 10
 #define dev_warn_ratelimited(...) ((void)0)
 #define dev_err(...) ((void)0)
-struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3],align;};
+struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3],align,iformat;};
+struct dma_buf {const char *exp_name;};
 struct venc_core {u64 copied_frames,direct_frames,copy_ns;u64 work_frames,queue_ns,work_ns,activate_ns,stage_ns,input_wait_ns,capture_ns,start_ns,reset_ns,wait_ns,stop_ns;u32 hw_status;int done;bool done_pending;};
 struct venc_ctx {struct venc_core *core;const struct venc_format *src;u32 src_fourcc,width,height,coded_width;
  struct {dma_addr_t paddr;u8 *vaddr;u32 size;} buffers[2];dma_addr_t input[3];u32 quant,jpeg_quality;
  u32 idr_pic_id,poc_lsb,frame_number,dblk_canvas,ref_canvas;
- bool picture_rc,require_direct_input;struct venc_rc rc;struct venc_rate_limit limit;
+ bool picture_rc,require_direct_input,input_raw_be64;struct venc_rc rc;struct venc_rate_limit limit;
  bool sw_mix,sw_reference_ready,sw_prev_y_ready;bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps,*sw_prev_y;struct {u32 bitstream_start;} mem;};
-static bool venc_input_contiguous;
+static bool venc_input_contiguous,input_raw_be64;
 static void venc_buffer_for_cpu(struct venc_ctx *c,int id,u32 size){(void)id;(void)size;assert(!c->sw_mix);}
 static void venc_buffer_for_device(struct venc_ctx *c,int id,u32 size){(void)id;(void)size;assert(!c->sw_mix);}
 struct vb2_queue {const void *mem_ops;};
-struct vb2_buffer {unsigned num_planes,memory;struct vb2_queue *vb2_queue;u8 *data[3];u32 size[3],payload[3];bool imported;};
+struct vb2_plane_stub {struct dma_buf *dbuf;};
+struct vb2_buffer {unsigned num_planes,memory;struct vb2_queue *vb2_queue;struct vb2_plane_stub planes[3];u8 *data[3];u32 size[3],payload[3];bool imported;};
 static unsigned waits,begins,ends,kicks,barriers,active,staging_requests,accounts,resets,syncs;
 static int wait_error,begin_fail=-1,end_fail=-1,staging_error,publish_error,start_error;static bool direct;
 static unsigned wait_commands;
@@ -211,7 +213,7 @@ int main(void){
  }
  u8 y[2048],u[1024],v[1024],staging[2048],bitstream[1024],output[2048];
  memset(y,0x31,sizeof(y));memset(u,0x72,sizeof(u));memset(v,0x93,sizeof(v));memset(bitstream,0x55,sizeof(bitstream));bitstream[126]=0xff;bitstream[127]=0xd9;
- struct venc_format formats[]={{V4L2_PIX_FMT_NV12M,2,{2,2},{1,2},32},{V4L2_PIX_FMT_YUV420M,3,{2,1,1},{1,2,2},64}};
+ struct venc_format formats[]={{V4L2_PIX_FMT_NV12M,2,{2,2},{1,2},32,3},{V4L2_PIX_FMT_YUV420M,3,{2,1,1},{1,2,2},64,4}};
  for(unsigned layout=0;layout<3;layout++)for(unsigned jpeg=0;jpeg<2;jpeg++){
   const struct venc_format *fmt=&formats[layout==2];unsigned planes=layout?fmt->planes:1;
   struct venc_core core={0};struct venc_ctx c={.core=&core,.src=fmt,.src_fourcc=layout?fmt->fourcc:V4L2_PIX_FMT_NV12,.width=32,.height=16,.coded_width=32,
@@ -518,7 +520,8 @@ typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
 #define HENC_SCRATCH_0 10
 #define dev_warn_ratelimited(...) ((void)0)
 #define dev_err(...) ((void)0)
-struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3],align;};
+struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3],align,iformat;};
+struct dma_buf {const char *exp_name;};
 struct venc_core {
  u64 copied_frames,direct_frames,copy_ns;u64 work_frames,queue_ns,work_ns,activate_ns,stage_ns,input_wait_ns,capture_ns,start_ns,reset_ns,wait_ns,stop_ns;u32 hw_status;int done;bool done_pending;int rc_stats_lock;
  struct {u64 frames,bytes,target_bps,current_bps,peak_bps,window_ns;
@@ -531,15 +534,16 @@ struct venc_ctx {
  u32 src_fourcc,width,height,coded_width;struct {dma_addr_t paddr;u8 *vaddr;u32 size;} buffers[2];
  dma_addr_t input[3];u32 quant,jpeg_quality,gop_idx,gop_size;
  u32 idr_pic_id,poc_lsb,frame_number,dblk_canvas,ref_canvas;
- bool picture_rc,rc_unreachable_reported,require_direct_input;struct venc_rc rc;struct venc_rc_recovery recovery;
+ bool picture_rc,rc_unreachable_reported,require_direct_input,input_raw_be64;struct venc_rc rc;struct venc_rc_recovery recovery;
  struct venc_rc_measurement rc_measure;struct venc_rate_limit limit;
  bool sw_mix,sw_reference_ready,sw_prev_y_ready;bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps,*sw_prev_y;struct {u32 bitstream_start;} mem;
 };
-static bool venc_input_contiguous;
+static bool venc_input_contiguous,input_raw_be64;
 static void venc_buffer_for_cpu(struct venc_ctx *c,int id,u32 size){(void)id;(void)size;assert(!c->sw_mix);}
 static void venc_buffer_for_device(struct venc_ctx *c,int id,u32 size){(void)id;(void)size;assert(!c->sw_mix);}
 struct vb2_queue {const void *mem_ops;};
-struct vb2_buffer {unsigned num_planes,memory;struct vb2_queue *vb2_queue;u8 *data[3];u32 size[3],payload[3];bool imported;};
+struct vb2_plane_stub {struct dma_buf *dbuf;};
+struct vb2_buffer {unsigned num_planes,memory;struct vb2_queue *vb2_queue;struct vb2_plane_stub planes[3];u8 *data[3];u32 size[3],payload[3];bool imported;};
 static unsigned publishes;static int publish_error;static u32 encoded_bytes=128;
 static inline int venc_input_wait(struct vb2_buffer *b){(void)b;return 0;}
 static void *venc_input_begin_cpu(struct vb2_buffer *b,unsigned i){return b->data[i];}
@@ -571,7 +575,7 @@ static u32 venc_read(struct venc_core *c,u32 reg){(void)c;return reg==VLC_TOTAL_
 static void *venc_stream_vaddr(struct venc_ctx *c){return c->buffers[VENC_STREAM].vaddr;}
 ''' + canvas + layout + stage + encode + account + r'''
 int main(void){
- struct venc_format fmt={V4L2_PIX_FMT_NV12M,2,{2,2},{1,2},32};
+ struct venc_format fmt={V4L2_PIX_FMT_NV12M,2,{2,2},{1,2},32,3};
  u8 y[512]={0},u[256]={0},staging[2048]={0},bitstream[1024]={0},output[2048],headers[16];
  memset(headers,0x11,sizeof(headers));memset(bitstream,0x55,sizeof(bitstream));
  struct vb2_buffer src={.num_planes=2,.data={y,u},.size={512,256},.payload={512,256}};

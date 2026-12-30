@@ -52,7 +52,7 @@ class RuntimeDeviceTests(unittest.TestCase):
             self.assertFalse(list(root.glob('.target-*')))
 
     def test_shared_capture_loads_suppliers_before_consumers_and_unwinds(self):
-        for mode, fail in ((mode, fail) for mode in ('shared', 'ge2d', 'auto') for fail in (False, True)):
+        for mode, fail in ((mode, fail) for mode in ('shared', 'ge2d', 'auto', 'auto-be64') for fail in (False, True)):
             with self.subTest(mode=mode, fail=fail), tempfile.TemporaryDirectory() as directory:
                 package = pathlib.Path(directory)
                 files = {'firmware/' + runtime.SHARED_OVERLAY_FILE: 'checked',
@@ -68,10 +68,16 @@ class RuntimeDeviceTests(unittest.TestCase):
                             self.assertEqual(args[2], 'overlay_file=' + runtime.SHARED_OVERLAY_FILE)
                         elif name == 'meson_vdec':
                             self.assertIn('meson8b_ge2d', modules)
-                            self.assertEqual(args[2:], ['capture_shared=1'] if mode == 'auto' else ['capture_ge2d=1', 'capture_contiguous=' + ('1' if mode == 'shared' else '0'),
-                                                       'capture_buffers=' + ('5' if mode == 'shared' else '0')])
+                            expected_vdec = (['capture_shared=1', 'capture_raw_be64=1', 'h264_extra_buffers=3'] if mode == 'auto-be64'
+                                             else ['capture_shared=1'] if mode == 'auto'
+                                             else ['capture_ge2d=1', 'capture_contiguous=' + ('1' if mode == 'shared' else '0'),
+                                                   'capture_buffers=' + ('5' if mode == 'shared' else '0')])
+                            self.assertEqual(args[2:], expected_vdec)
                         elif name == 'meson_venc':
-                            self.assertEqual(args[2:], [] if mode == 'auto' else ['input_buffers=' + ('2' if mode == 'shared' else '0')])
+                            expected_venc = (['input_raw_be64=1'] if mode == 'auto-be64'
+                                             else [] if mode == 'auto'
+                                             else ['input_buffers=' + ('2' if mode == 'shared' else '0')])
+                            self.assertEqual(args[2:], expected_venc)
                             if fail:
                                 raise runtime.subprocess.CalledProcessError(1, args)
                         modules.add(name)

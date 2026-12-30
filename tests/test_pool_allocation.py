@@ -27,11 +27,17 @@ typedef uint8_t u8;typedef uint32_t u32;
 #define dev_err(...) ((void)0)
 #define AMVDEC_POOL_RUNNING 0
 #define AMVDEC_POOL_RESTART 3
-struct amvdec_shadow {void *vaddr;u32 luma,size;};
+struct amvdec_pool_backing {struct kref {int ref;} ref;void *dev,*pages,*vaddr,*cached;uintptr_t paddr;u32 size,luma;};
+struct amvdec_shadow {void *vaddr,*cached;void *pages;uintptr_t paddr;u32 size,luma;};
 struct amvdec_frame_pool {int delivery_lock,lock,end;struct meson8b_pool state;
- struct amvdec_shadow slot[MESON8B_POOL_MAX],capture_stage;};
-struct core {void *ge2d_dev;u32 pool_slots;uint64_t pool_bytes;};
-struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;struct core *core;struct amvdec_frame_pool pool;};
+ struct amvdec_shadow slot[MESON8B_POOL_MAX],capture_stage;
+ struct amvdec_pool_backing *backing[MESON8B_POOL_MAX];u32 slot_holds[MESON8B_POOL_MAX],gen;};
+struct core {void *ge2d_dev;u32 pool_slots;uint64_t pool_bytes;void *dev;};
+struct amvdec_session {unsigned ge2d_capture,raw_be64,capture_contiguous,capture_buffers;struct core *core;struct amvdec_frame_pool pool;};
+#define kref_init(r) ((r)->ref=1)
+#define kzalloc(n,g) calloc(1,n)
+#define GFP_KERNEL 0
+static void amvdec_pool_backing_put(struct amvdec_pool_backing *b){(void)b;assert(0);}
 static unsigned allocations,frees,attempts,fail_at;static u32 luma=4096;
 static unsigned active_locks,forget_calls;
 static void mutex_lock(int *m){assert(!*m);*m=1;active_locks++;}
@@ -39,7 +45,7 @@ static void mutex_unlock(int *m){assert(*m);*m=0;active_locks--;}
 static void amvdec_pool_forget_pictures(struct amvdec_frame_pool *p){assert(p->lock&&p->delivery_lock);forget_calls++;}
 static u32 amvdec_pool_luma(struct amvdec_session *s){(void)s;return luma;}
 static int amvdec_shadow_alloc(struct amvdec_session *s,struct amvdec_shadow *sh,u32 n,bool cached){
- assert(s->pool.lock&&s->pool.delivery_lock&&!sh->vaddr&&cached==!s->ge2d_capture);
+ assert(s->pool.lock&&s->pool.delivery_lock&&!sh->vaddr&&cached==(!s->ge2d_capture&&!s->raw_be64));
  if(++attempts==fail_at)return -ENOMEM;
  sh->vaddr=malloc(n+n/2);assert(sh->vaddr);sh->luma=n;sh->size=n+n/2;allocations++;return 0;
 }

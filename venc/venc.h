@@ -123,6 +123,7 @@ struct venc_ctx {
 	u32 gop_idx;			/* pictures since the last IDR */
 	bool force_key;
 	bool require_direct_input;	/* reject a picture that needs staging */
+	bool input_raw_be64;		/* current direct input uses BE64 word order */
 	s32 i_qp, p_qp;			/* fixed QPs; the P QP also seeds rate control */
 	bool rc_enable;			/* V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE */
 	bool rc_restart;		/* reset the rate control before the next picture */
@@ -155,6 +156,8 @@ struct venc_ctx {
 		void *vaddr;
 		dma_addr_t paddr;
 		u32 size;
+		enum dma_data_direction dir;
+		bool noncoherent;
 	} buffers[VENC_BUFFER_COUNT];
 	const struct firmware *fw, *sw_fw;
 	struct venc_sw_layout sw_layout;

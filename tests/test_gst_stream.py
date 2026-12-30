@@ -130,6 +130,7 @@ class GstStreamNativeTests(unittest.TestCase):
 
 
 NATIVE_HARNESS = r'''
+#define _GNU_SOURCE
 #include <assert.h>
 #include <stdarg.h>
 #include <stdlib.h>

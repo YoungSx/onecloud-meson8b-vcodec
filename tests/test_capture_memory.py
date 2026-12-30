@@ -10,7 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class CaptureMemoryTests(unittest.TestCase):
     def test_allocator_dispatch_sync_export_and_failure_cleanup(self):
         source = (ROOT / 'vdec/meson8b-capture-mem.c').read_text()
-        body = source[source.index('struct amvdec_capture_mem {'):]
+        body = source[source.index('struct amvdec_capture_mem {'):
+                      source.index('/*\n * Hardware-only zero-copy DMA-BUF exporter')]
         code = r'''
 #include <assert.h>
 #include <stdint.h>
