@@ -19244,7 +19244,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,1038 @@
+@@ -0,0 +1,1066 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -19271,6 +19271,20 @@
 +#include "trace-vdec.h"
 +#include "../ge2d/ge2d-api.h"
 +
++static void amvdec_free_shadow_pages(struct page *pages, u32 size)
++{
++	unsigned int npages = PAGE_ALIGN(size) >> PAGE_SHIFT;
++	unsigned int order = get_order(size);
++	unsigned int i;
++
++	if ((1U << order) > npages) {
++		for (i = 0; i < npages; i++)
++			__free_page(pages + i);
++	} else {
++		__free_pages(pages, order);
++	}
++}
++
 +static void amvdec_pool_backing_release(struct kref *ref)
 +{
 +	struct amvdec_pool_backing *b =
@@ -19280,7 +19294,7 @@
 +		vunmap(b->cached);
 +	if (b->pages) {
 +		dma_unmap_page(b->dev, b->paddr, b->size, DMA_BIDIRECTIONAL);
-+		__free_pages(b->pages, get_order(b->size));
++		amvdec_free_shadow_pages(b->pages, b->size);
 +	} else if (b->vaddr) {
 +		dma_free_coherent(b->dev, b->size, b->vaddr, b->paddr);
 +	}
@@ -19301,7 +19315,7 @@
 +	if (shadow->pages) {
 +		dma_unmap_page(sess->core->dev, shadow->paddr, shadow->size,
 +			       DMA_BIDIRECTIONAL);
-+		__free_pages(shadow->pages, get_order(shadow->size));
++		amvdec_free_shadow_pages(shadow->pages, shadow->size);
 +	} else if (shadow->vaddr) {
 +		dma_free_coherent(sess->core->dev, shadow->size,
 +				  shadow->vaddr, shadow->paddr);
@@ -19337,20 +19351,30 @@
 +	npages = PAGE_ALIGN(luma + luma / 2) >> PAGE_SHIFT;
 +	shadow->size = luma + luma / 2;
 +	if (hardware_only) {
++		unsigned int order = get_order(shadow->size);
++		unsigned int total = 1U << order;
++
 +		/*
 +		 * HIGHMEM needs no persistent CPU alias. IO permits bounded
 +		 * compaction on 5.15; reclaim may use swap, but not filesystem
 +		 * reclaim or kswapd. ZERO completes before DMA takes ownership.
++		 * Split oversized power-of-two blocks so unused tail pages
++		 * (e.g. 1 MiB of each 4 MiB order-10 1080p slot) return early.
 +		 */
 +		shadow->pages = alloc_pages(__GFP_HIGHMEM | __GFP_DIRECT_RECLAIM |
 +					    __GFP_IO | __GFP_NORETRY |
 +					    __GFP_NOWARN | __GFP_ZERO,
-+					    get_order(shadow->size));
++					    order);
 +		if (shadow->pages) {
++			if (total > npages) {
++				split_page(shadow->pages, order);
++				for (i = npages; i < total; i++)
++					__free_page(shadow->pages + i);
++			}
 +			shadow->paddr = dma_map_page(dev, shadow->pages, 0,
 +						    shadow->size, DMA_BIDIRECTIONAL);
 +			if (dma_mapping_error(dev, shadow->paddr)) {
-+				__free_pages(shadow->pages, get_order(shadow->size));
++				amvdec_free_shadow_pages(shadow->pages, shadow->size);
 +				shadow->pages = NULL;
 +			}
 +		}
@@ -20070,9 +20094,13 @@
 +				container_of(vbuf, struct amvdec_vb2_buffer, vb);
 +			struct amvdec_pool_backing *b = pool->backing[slot];
 +
-+			if (!b || pic->geo.crop_left || pic->geo.crop_top ||
++			if (!b || !codec_ops->recycle ||
++			    sess->fmt_out->pixfmt != V4L2_PIX_FMT_H264 ||
++			    pic->geo.crop_left || pic->geo.crop_top ||
 +			    capture.width != pic->geo.width ||
 +			    capture.height != pic->geo.height ||
++			    (pic->geo.reference_width &&
++			     ALIGN(pic->geo.reference_width, 32) != ALIGN(capture.width, 32)) ||
 +			    !IS_ALIGNED(b->paddr, PAGE_SIZE) ||
 +			    !IS_ALIGNED(b->luma, PAGE_SIZE)) {
 +				ret = -EINVAL;
@@ -21138,7 +21166,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,2262 @@
+@@ -0,0 +1,2280 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -21889,10 +21917,6 @@
 +
 +		sess->streamon_out = 0;
 +	} else {
-+		/* Drain remaining refs if was still running */
-+		if (sess->status >= STATUS_RUNNING && codec_ops->drain)
-+			codec_ops->drain(sess);
-+
 +		if (amvdec_has_pool(sess))
 +			amvdec_pool_capture_stop(sess);
 +		else
@@ -22312,6 +22336,12 @@
 +		0 : -EINVAL;
 +}
 +
++static bool vdec_raw_be64_supported(const struct amvdec_session *sess);
++static void vdec_apply_shared_capture(struct amvdec_session *sess,
++				      struct vb2_queue *src,
++				      struct vb2_queue *dst,
++				      bool enable, bool raw_be64);
++
 +static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 +{
 +	struct amvdec_session *sess =
@@ -22360,6 +22390,12 @@
 +		pixfmt_out = pixmp->pixelformat;
 +		pixfmt_cap = sess->pixfmt_cap;
 +		sess->fmt_out = fmt_out;
++		/* Re-evaluate raw_be64 regardless of S_CTRL vs S_FMT(OUTPUT) order. */
++		if (sess->ge2d_capture || sess->raw_be64)
++			vdec_apply_shared_capture(sess,
++						  v4l2_m2m_get_src_vq(sess->m2m_ctx),
++						  v4l2_m2m_get_dst_vq(sess->m2m_ctx),
++						  true, vdec_raw_be64_supported(sess));
 +	}
 +
 +	memset(&format, 0, sizeof(format));
@@ -22775,6 +22811,7 @@
 +		container_of(file->private_data, struct amvdec_session, fh);
 +	int ret = v4l2_m2m_ioctl_dqbuf(file, fh, buffer);
 +
++	/* v4l2_ioctl_get_lock() already holds sess->lock for INFO_FL_QUEUE ioctls. */
 +	if (!ret && V4L2_TYPE_IS_CAPTURE(buffer->type) &&
 +	    (buffer->flags & V4L2_BUF_FLAG_LAST) &&
 +	    sess->status == STATUS_NEEDS_RESUME && sess->resume_requested) {
@@ -22813,6 +22850,17 @@
 +	.vidioc_g_selection = vdec_g_selection,
 +	.vidioc_s_selection = vdec_s_selection,
 +};
++
++static bool vdec_raw_be64_supported(const struct amvdec_session *sess)
++{
++	return capture_raw_be64 &&
++		sess->core->platform->revision == VDEC_REVISION_MESON8B &&
++		sess->fmt_out &&
++		sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 &&
++		sess->fmt_out->codec_ops->recycle &&
++		!sess->rotation &&
++		!(sess->ctrl_capture_size && sess->ctrl_capture_size->cur.val);
++}
 +
 +static void vdec_apply_shared_capture(struct amvdec_session *sess,
 +				      struct vb2_queue *src,
@@ -22891,10 +22939,7 @@
 +	case V4L2_CID_MESON8B_SHARED_CAPTURE: {
 +		struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
 +		struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
-+		bool want_raw = !!ctrl->val && capture_raw_be64 &&
-+			sess->core->platform->revision == VDEC_REVISION_MESON8B &&
-+			!sess->rotation &&
-+			!(sess->ctrl_capture_size && sess->ctrl_capture_size->cur.val);
++		bool want_raw;
 +
 +		if (!capture_shared || !sess->core->ge2d_dev)
 +			return -EOPNOTSUPP;
@@ -22905,6 +22950,7 @@
 +			mutex_unlock(&sess->lock);
 +			return -EBUSY;
 +		}
++		want_raw = !!ctrl->val && vdec_raw_be64_supported(sess);
 +		vdec_apply_shared_capture(sess, src, dst, !!ctrl->val, want_raw);
 +		mutex_unlock(&sess->lock);
 +		return 0;
@@ -30009,7 +30055,7 @@
 +#include <trace/define_trace.h>
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,3365 @@
+@@ -0,0 +1,3367 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -31054,7 +31100,7 @@
 +		 * the CPU; a cached buddy allocation avoids uncached reads and
 +		 * saves CMA, falling back to coherent DMA if unavailable.
 +		 */
-+		if (id == VENC_STREAM) {
++		if (id == VENC_STREAM && ctx->dst_fmt != V4L2_PIX_FMT_JPEG) {
 +			buffer = dma_alloc_noncoherent(dev, size, &address,
 +						       DMA_FROM_DEVICE, __GFP_NOWARN);
 +			if (buffer && (!IS_ALIGNED(address, PAGE_SIZE) ||
@@ -32298,6 +32344,8 @@
 +static const struct vb2_ops venc_vb2_ops = {
 +	.queue_setup = venc_queue_setup,
 +	.buf_prepare = venc_buf_prepare,
++	.wait_prepare = vb2_ops_wait_prepare,
++	.wait_finish = vb2_ops_wait_finish,
 +	.start_streaming = venc_start_streaming,
 +	.stop_streaming = venc_stop_streaming,
 +	.buf_queue = venc_buf_queue,
@@ -34038,7 +34086,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/meson8b-ge2d.c
-@@ -0,0 +1,2026 @@
+@@ -0,0 +1,2054 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* S805 canvas GE2D; register protocol from Hardkernel Linux 5aed95d35d25.
 + * A byte-plane self-test proves endian conversion before exposing the device.
@@ -34190,9 +34238,26 @@
 +	if (core->irq_enabled) {
 +		ktime_t start = ktime_get();
 +
-+		if (!wait_for_completion_timeout(&core->command_irq, usecs_to_jiffies(remaining))) {
++		if (!wait_for_completion_timeout(&core->command_irq,
++						 usecs_to_jiffies(remaining))) {
++			int ret;
++
 +			core->irq_enabled = false;
-+			dev_warn(core->dev, "command interrupt timed out, switching to polling\n");
++			remaining -= ktime_us_delta(ktime_get(), start);
++			if (remaining > 0)
++				ret = readl_poll_timeout(core->regs + STATUS0, status,
++							 !(status & BUSY_MASK), 50,
++							 remaining);
++			else
++				ret = readl(core->regs + STATUS0) & BUSY_MASK ?
++					-ETIMEDOUT : 0;
++			if (!ret) {
++				dev_warn(core->dev,
++					 "command interrupt missed, switching to polling\n");
++				return 0;
++			}
++			dev_warn(core->dev, "command interrupt timed out\n");
++			return ret;
 +		}
 +		remaining -= ktime_us_delta(ktime_get(), start);
 +		if (remaining <= 0)
@@ -35203,6 +35268,15 @@
 +	return image;
 +}
 +
++/* Hardware-only raw BE64 slots forbid CPU access; skip vb2_dc cache ops. */
++static bool ge2d_dmabuf_is_raw_be64(const struct dma_buf *dbuf)
++{
++	return dbuf && dbuf->owner && dbuf->owner->name &&
++	       !strcmp(dbuf->owner->name, "meson_vdec") &&
++	       dbuf->exp_name &&
++	       !strcmp(dbuf->exp_name, "meson8b-raw-be64");
++}
++
 +/* Read inputs after their writer; overwrite outputs only after all users. */
 +static int ge2d_wait_buffer(struct vb2_buffer *buffer)
 +{
@@ -35220,7 +35294,8 @@
 +	}
 +	/* vb2 leaves imported-buffer cache maintenance to the driver. */
 +	for (i = 0; i < buffer->num_planes; i++)
-+		vb2_dma_contig_memops.prepare(buffer->planes[i].mem_priv);
++		if (!ge2d_dmabuf_is_raw_be64(buffer->planes[i].dbuf))
++			vb2_dma_contig_memops.prepare(buffer->planes[i].mem_priv);
 +	return 0;
 +}
 +
@@ -35231,7 +35306,8 @@
 +	if (buffer->memory != V4L2_MEMORY_DMABUF)
 +		return;
 +	for (i = 0; i < buffer->num_planes; i++)
-+		vb2_dma_contig_memops.finish(buffer->planes[i].mem_priv);
++		if (!ge2d_dmabuf_is_raw_be64(buffer->planes[i].dbuf))
++			vb2_dma_contig_memops.finish(buffer->planes[i].mem_priv);
 +}
 +
 +static void ge2d_work(struct work_struct *work)
