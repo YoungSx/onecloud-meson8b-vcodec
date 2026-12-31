@@ -8,7 +8,24 @@
 归档在设备外置盘备份。首次启动修正了 bpfilter helper 的宿主编译器依赖；
 详见[部署记录](validation-records.md#12-26-新内核正式部署与内核模块同步)。
 
-**当前在役 v0.6.58**（源 `7a4ebf722593bb19ec619d41d335c0f32531603b`）。
+**当前在役 v0.6.59**（源 `0c521f530026a9d6fa55ce84d379f6f81bb5ac43`）。
+12-31 19:32:31 UTC 接受热部署，运行包 SHA-256 为
+`66adc4baa1bd17d895a93ab3add2f39d02b24b2fb4b0691930fd3d86b42a0bfd`。
+在 `auto-be64` 共享会话中，符合条件的 1080p HEVC Main 8-bit 可将
+解码帧直接交给 H.264 编码器，包括 1088 编码行仅裁掉底部八行的输入。
+OpenList 验收交付 240 帧、4 个 HLS 分片及 `ENDLIST`，GE2D 与 CPU
+帧复制为零，画质、PTS 和 AAC 音轨通过。安装后单次耗时 `8.328 s`
+（8 秒媒体），全局 `CmaFree` 最低为零，未证明持续实时或长期余量。
+
+为刷新挂载脚本，以相同镜像重建 OpenList，启动期间出现短暂连接拒绝。
+测试用挂载和设置均已恢复，输出保留 1920×1080，自动转码仍排除 MP4。
+复检时业务 HTTP 200、帧池与引用归零、根分区 RW、ext4 错误为零。
+恢复定时器已停止，保留已校验的 v0.6.58 回退包。此次热部署未重启，
+未改内核、启动文件、固件、时钟或 CMA 配置。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.59) ·
+[正式包验收](validation-records.md#v0659-hevc-1080p-直通正式包与热部署)
+
+**此前在役 v0.6.58**（源 `7a4ebf722593bb19ec619d41d335c0f32531603b`）。
 12-31 17:59:00 UTC 接受热部署。在役运行包 SHA-256 为
 `cc26bf6a4b7a646dc62d2431fbe5298ee2f6c107c205aba35bbe63c5b49643ba`。
 固定 1280×720、无裁剪和缩放且通过 SPS/CMA 准入的 HEVC Main 8-bit MP4
