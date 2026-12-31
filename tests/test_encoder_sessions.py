@@ -8,6 +8,89 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class EncoderSessionTests(unittest.TestCase):
+    def test_private_reference_tiles_are_confined_to_direct_full_hd(self):
+        source = (ROOT / "venc/venc.c").read_text()
+        body = source[source.index("static void venc_canvas_init("):
+                      source.index("/* Vendor avc_init_encoder")]
+        self.compile_run(r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+typedef uint32_t u32;
+#define ALIGN(n, a) (((n) + (a) - 1) & ~((a) - 1))
+#define MESON_CANVAS_BLKMODE_LINEAR 0
+#define MESON_CANVAS_BLKMODE_32x32 1
+#define MESON_CANVAS_WRAP_NONE 0
+#define V4L2_PIX_FMT_H264 1
+struct venc_core { void *canvas; };
+struct venc_ctx {
+    struct venc_core *core;
+    u32 width, coded_width, height, dst_fmt;
+    bool require_direct_input, sw_mix;
+    struct { u32 dec0_y, dec0_uv, dec1_y, dec1_uv; } mem;
+    unsigned char canvas[9];
+};
+static unsigned calls, expected_mode, stride, rows;
+static void meson_canvas_config(void *dev, unsigned id, u32 addr, u32 w, u32 h,
+                                unsigned wrap, unsigned mode, unsigned endian)
+{
+    unsigned i = calls++;
+    u32 base = i < 3 ? 0x1000000 : 0x2000000;
+    assert(dev && i < 6 && id == i + 7);
+    assert(w == stride && h == (i % 3 ? rows / 2 : rows));
+    assert(addr == base + (i % 3 ? stride * rows : 0));
+    assert(mode == expected_mode && !wrap && !endian);
+    if (mode == MESON_CANVAS_BLKMODE_32x32)
+        assert(!(addr % 1024) && !(w % 32) && !(h % 32));
+}
+''' + body + r'''
+static void check(struct venc_ctx ctx, unsigned mode)
+{
+    calls = 0;
+    expected_mode = mode;
+    stride = ALIGN(ctx.coded_width, 32);
+    rows = ALIGN(ctx.height, 16);
+    ctx.mem.dec0_y = 0x1000000;
+    ctx.mem.dec1_y = 0x2000000;
+    ctx.mem.dec0_uv = ctx.mem.dec0_y + stride * rows;
+    ctx.mem.dec1_uv = ctx.mem.dec1_y + stride * rows;
+    venc_canvas_init(&ctx);
+    assert(calls == 6);
+}
+int main(void)
+{
+    struct venc_core core = { .canvas = &core };
+    struct venc_ctx ctx = {
+        .core = &core, .width = 1920, .coded_width = 1920, .height = 1080,
+        .dst_fmt = V4L2_PIX_FMT_H264, .require_direct_input = true,
+        .canvas = {7, 8, 9, 10, 11, 12, 13, 14, 15},
+    };
+    check(ctx, MESON_CANVAS_BLKMODE_32x32);
+    ctx.sw_mix = true;
+    check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
+    ctx.sw_mix = false;
+    ctx.require_direct_input = false;
+    check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
+    ctx.require_direct_input = true;
+    ctx.width = 1918;
+    check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
+    ctx.width = 1920;
+    ctx.coded_width = 1952;
+    check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
+    ctx.coded_width = 1920;
+    ctx.height = 1088;
+    check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
+    ctx.height = 1072;
+    check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
+    ctx.height = 1080;
+    ctx.dst_fmt = 2;
+    check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
+    ctx.dst_fmt = V4L2_PIX_FMT_H264;
+    check(ctx, MESON_CANVAS_BLKMODE_32x32);
+    return 0;
+}
+''')
+
     def test_hardware_restore_keeps_reference_canvas_roles(self):
         source = (ROOT / "venc/venc.c").read_text()
         body = source[source.index("static int venc_hw_init("):
