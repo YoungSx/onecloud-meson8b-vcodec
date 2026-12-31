@@ -8217,3 +8217,36 @@ compose 候选文件的激活失败已恢复原应用，后续将 compose 与工
     消费者归零、根目录 RW 与 ext4 错误 0），恢复计时器已停止，保留
     `/opt/meson8b-vcodec/rollback-v0.6.52-from-v0.6.55`。长稳与独立启动失败
     恢复仍开放。
+
+### v0.6.56 P0/P1 审计修复与 pycache 清单容错
+
+- **版本与身份**：标签 `v0.6.56`（源 `bb9f7d35b4babb97b86767b84a9cbb2701dc9b6e`，
+  [发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.56)），
+  main CI `52800984888` 与 tag Release `52804537473` 全通过。
+  - 运行包 SHA-256：`c8a765503d51a11275c890ea1d7b27752d00f3d24f92b645d05ea795db4fe28f`
+  - 源码包 SHA-256：`6877456423b21dcd8186d91ebaeb27eb157f6a8faac428d70f289960fac6add6`
+  - 在役模块 `build-id` SHA-256：`meson8b_runtime` `d0bd4706...`、
+    `meson8b_ge2d` `f840e8c6...`、`meson_vdec` `b7cdfc9b...`、
+    `meson_venc` `5731db3e...`（默认 `auto-be64`）。
+- **主机验证**：`make test` `472/472` 通过（含 C / NEON / 文档检查）并覆盖
+  JPEG coherent、H.264/HEVC `raw_be64` 门控与 `S_FMT` 重算、`vdec_dqbuf` 不重复
+  加锁、`venc_vb2_ops` `.wait_prepare`/`.wait_finish`、`split_page()` 尾部释放、
+  `ge2d` 跳过 `meson_vdec` `"meson8b-raw-be64"` 同步、`ge2d_wait_command()` 超时
+  分支与 `scripts/__pycache__/*.pyc` 清单校验。
+- **实机验证与正式验收（12-31 01:52:59 UTC）**：
+  - 同窗口 A-B-A-B（`v0.6.55` vs 候选，`1800f` 直跑 `/dev/null`）：
+    `A1` `34.660 s`（`wait` `29.144 s`、`idle` `0.223 s`）、
+    `B1` `32.679 s`（`wait` `29.061 s`、`idle` `0.174 s`）、
+    `A2` `34.504 s`（`wait` `30.599 s`、`idle` `0.192 s`）、
+    `B2` `36.933 s`（`wait` `30.460 s`、`idle` `1.941 s`），确认无驱动吞吐回退。
+  - 在役验收：基线 `v0.6.55` 复现 JPEG 608 B 头丢 506–513 B（FFmpeg 解码失败），
+    `v0.6.56` 非阻塞/阻塞 JPEG 均解码通过；`scripts/__pycache__/*.pyc`
+    清单校验通过；HEVC 60f 走 `ge2d_capture`（`ge2d=60`、`direct=60`）；
+    H.264 1080p 60f/1800f 零 GE2D 零拷贝（`ge2d +0`、`direct +1860`、
+    `copied +0`），1800 帧墙钟 **`31.965 s`**（`wait` `28.354 s`、
+    `idle` `0.122 s`、`work` `28.872 s`、`cap` `119 ms`）；1080p→720p GE2D
+    60f 通过（`ge2d +60`）。
+  - 收尾 `pool_bytes=0`、`pool_slots=0`、`dmesg` 零异常、OpenList
+    `HTTP 5245=200`；恢复定时器已撤销，保留
+    `/opt/meson8b-vcodec/rollback-v0.6.55-from-v0.6.56`，`v0.6.55` 整包备份已
+    在设备外校验留档。

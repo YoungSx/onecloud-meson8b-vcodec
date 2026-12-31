@@ -8,7 +8,42 @@
 归档在设备外置盘备份。首次启动修正了 bpfilter helper 的宿主编译器依赖；
 详见[部署记录](validation-records.md#12-26-新内核正式部署与内核模块同步)。
 
-**当前在役 v0.6.55**（源 `c4ce9813c82879fe1271d173949d8c100d181a5c`）。
+**当前在役 v0.6.56**（源 `bb9f7d35b4babb97b86767b84a9cbb2701dc9b6e`）。
+12-31 01:52:59 UTC 接受热部署，运行包 SHA-256 为
+`c8a765503d51a11275c890ea1d7b27752d00f3d24f92b645d05ea795db4fe28f`，
+源码包 SHA-256 为
+`6877456423b21dcd8186d91ebaeb27eb157f6a8faac428d70f289960fac6add6`。
+main CI `52800984888`、tag Release `52804537473` 全通过，运行与源码归档
+各自逐字节一致。
+
+本版收口两轮纯驱动审计的 P0/P1 修复：JPEG 路径保持 `VENC_STREAM` coherent
+（修复 `v0.6.55` 上 608 B 头部被 `DMA_FROM_DEVICE` invalidate 擦除 506–513 B
+导致 FFmpeg 解码失败的回归，H.264 仍保留 cached `DMA_FROM_DEVICE`）；
+在 `vdec_raw_be64_supported()`、`vdec_s_fmt()`、`amvdec_pool_deliver_locked()`
+与 `shared-transcode.py` 上统一落实 H.264 + `.recycle` 门控与
+`reference_width` 32 B 对齐校验（无论 `S_CTRL` 与 `S_FMT(OUTPUT)` 谁先调用）；
+`venc_vb2_ops` 补齐 `.wait_prepare`/`.wait_finish`；`amvdec_shadow_alloc()`
+通过 `split_page()` 归还尾部未用页（每 3 MiB 1080p 槽省 1 MiB）；移除
+`vdec_stop_streaming_locked()` 中 `CAPTURE` 分支的冗余 `drain`；
+`ge2d_wait_buffer`/`finish` 对 `meson_vdec` 导出的 `"meson8b-raw-be64"`
+跳过无效 `vb2_dc` 缓存同步，`ge2d_wait_command()` 修正超时轮询与日志；
+`runtime-device.py` 在严格清单校验中仅放行非软链 `scripts/__pycache__/*.pyc`。
+
+在役验收全部通过：非阻塞与阻塞 JPEG 均输出合法 `8226 B` 并通过 FFmpeg 解码；
+`scripts/__pycache__/*.pyc` 容错校验通过；HEVC 60f 正确走 `ge2d_capture`
+（`ge2d_frames=60`、`direct_frames=60`）；H.264 1080p 60f/1800f 保持
+`raw_be64` 零 GE2D 零拷贝（`ge2d_frames +0`、`direct_frames +1860`、
+`copied_frames +0`），直调 `shared-transcode.py --stream-ts`（1800 帧）
+为 **`31.965 s`**（**`56.31 fps`**、**`1.877×`**、`wait_s` `28.354 s`、
+`idle_s` `0.122 s`、`work_s` `28.872 s`、`cap_ms` `119`）；1080p→720p GE2D
+60f 通过（`ge2d_frames +60`）。收尾 `pool_bytes=0`、`pool_slots=0`、
+`dmesg` 零异常、OpenList `HTTP 5245=200`。恢复定时器已停止，保留
+`/opt/meson8b-vcodec/rollback-v0.6.55-from-v0.6.56`。本次未改 `/boot`、
+内核、DT overlay 或 CMA。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.56) ·
+[本次验收](validation-records.md#v0656-p0p1-审计修复与-pycache-清单容错)
+
+**此前在役 v0.6.55**（源 `c4ce9813c82879fe1271d173949d8c100d181a5c`）。
 12-30 12:30:43 UTC 接受热部署，运行包 SHA-256 为
 `63736f8b56c19c2525d7a235031d49b757e27fbb47a80e7ffce223bddb877e11`，
 源码包 SHA-256 为
