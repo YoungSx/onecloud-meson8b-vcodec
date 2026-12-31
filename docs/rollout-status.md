@@ -2,13 +2,31 @@
 
 **当前启动内核**：`3dcebec` 构建的 `5.15.79-meson`（含
 `baseline/0002-onecloud-sdhc-completion.patch` 的 SDHC 完成修复），
-12-26 正式写入 `/boot` 并重启，boot ID
+12-26 正式写入 `/boot` 并重启，当次 boot ID
 `9e78fb94-eac2-490f-8b84-2af6d6f80ea5`。内核模块同步重装，
 `/boot/uInitrd` 以同一构建的启动模块重建。原内核 `/boot` 文件与模块
 归档在设备外置盘备份。首次启动修正了 bpfilter helper 的宿主编译器依赖；
 详见[部署记录](validation-records.md#12-26-新内核正式部署与内核模块同步)。
 
-**当前在役 v0.6.57**（源 `25efc384caa56f02b04854fc2a52b504b5c27f4e`）。
+**当前在役 v0.6.58**（源 `7a4ebf722593bb19ec619d41d335c0f32531603b`）。
+12-31 17:59:00 UTC 接受热部署。在役运行包 SHA-256 为
+`cc26bf6a4b7a646dc62d2431fbe5298ee2f6c107c205aba35bbe63c5b49643ba`。
+固定 1280×720、无裁剪和缩放且通过 SPS/CMA 准入的 HEVC Main 8-bit MP4
+可在 `auto-be64` 共享会话中将解码帧直接交给 H.264 编码器。正式包
+OpenList 验收交付 240 帧、4 段及 `ENDLIST`，画面、PTS 和音频通过，
+GE2D 和 CPU 帧复制为零。裁剪 1080p 走 GE2D，普通 FFmpeg 路径照常。
+
+OpenList 为刷新脚本目录的挂载，以原镜像重建，启动后业务 HTTP 200。
+测试用的 MP4 准入和源分辨率设置已恢复。生产规则排除 MP4、目标为
+1920×1080，因此默认的自动转码策略不会选中本次 720p MP4 路径。
+根分区 RW、ext4 错误为 0、帧池与引用归零、恢复定时器已停止，
+保留已校验的 v0.6.57 回退包。此次热部署 boot ID
+`1aab6aba-3561-4ac0-99eb-77199080f6d9` 未变，内核、启动文件、固件、
+CMA 和时钟配置均未改。
+[发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.58) ·
+[正式包验收](validation-records.md#v0658-hevc-直通正式包与热部署)
+
+**此前在役 v0.6.57**（源 `25efc384caa56f02b04854fc2a52b504b5c27f4e`）。
 12-31 14:48:03 UTC 接受热部署。main CI `52976314640` 和 tag Release `52978800893`
 全通过，运行包及源码包分别与 main CI 产物逐字节一致。运行包 SHA-256 为
 `74a7700b532a282649e70be282d2966afb0489eb282f8ca940f2903cc2c53fa4`。
