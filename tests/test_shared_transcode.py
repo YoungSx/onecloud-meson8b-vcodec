@@ -628,6 +628,28 @@ class SharedTranscodeTests(unittest.TestCase):
                     self.assertEqual(shared.supports_hevc_direct(device, queried), expected)
                     self.assertEqual(ioctl.call_count, 1 if queried == (1280, 720) else 2)
 
+    def test_64x32_input_requires_compatible_decoder_and_encoder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            device = Path(directory) / 'video'
+            device.touch()
+            for decoder, encoder in ((False, False), (True, False), (False, True), (True, True)):
+                with self.subTest(decoder=decoder, encoder=encoder), \
+                        patch.object(shared, '_query_hevc_direct_control',
+                                     side_effect=[decoder, encoder]) as query:
+                    selected = shared.supports_hevc_64x32(device, device)
+                    self.assertEqual(selected, decoder and encoder)
+                    self.assertEqual(query.call_count, 1 + decoder)
+                    for index, call in enumerate(query.call_args_list):
+                        self.assertEqual(call.args[1:], (0x00982905, b'Meson8b HEVC 64x32'))
+                        self.assertEqual(call.kwargs.get('read_only', False), bool(index))
+                    args = SimpleNamespace(gst_launch='gst-launch-1.0', input=device,
+                                           bitrate=4000000, hevc_direct=True,
+                                           session_capture=True, hevc_64x32=selected)
+                    command = shared.gst_command(args, {'codec_name': 'hevc'}, [], rate=30)
+                    controls, = (v for v in command if 'meson8b_shared_capture=1' in v)
+                    self.assertIn('meson8b_hevc_direct=1', controls)
+                    self.assertEqual('meson8b_hevc_64x32=1' in controls, selected)
+
     def test_explicit_gop_overrides_the_existing_two_second_default(self):
         args = SimpleNamespace(gst_launch='gst-launch-1.0', input=Path('/input.mp4'),
                                bitrate=4000000, gop=None)

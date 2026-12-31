@@ -74,6 +74,7 @@ typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
 #define max_t(t,a,b) ((t)(a)>(t)(b)?(t)(a):(t)(b))
 #define clamp_t(t,v,lo,hi) ((t)(v)<(t)(lo)?(t)(lo):(t)(v)>(t)(hi)?(t)(hi):(t)(v))
 #include "rate-control.h"
+#include "../runtime/meson8b-surface.h"
 #include "rate-limit.h"
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define U32_MAX UINT32_MAX
@@ -98,11 +99,11 @@ typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
 #define dev_err(...) ((void)0)
 struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3],align,iformat;};
 struct dma_buf {const char *exp_name;};
-struct venc_core {u64 copied_frames,direct_frames,copy_ns;u64 work_frames,queue_ns,work_ns,activate_ns,stage_ns,input_wait_ns,capture_ns,start_ns,reset_ns,wait_ns,stop_ns;u32 hw_status;int done;bool done_pending;};
+struct venc_core {u64 copied_frames,direct_frames,tiled_input_frames,copy_ns;u64 work_frames,queue_ns,work_ns,activate_ns,stage_ns,input_wait_ns,capture_ns,start_ns,reset_ns,wait_ns,stop_ns;u32 hw_status;int done;bool done_pending;};
 struct venc_ctx {struct venc_core *core;const struct venc_format *src;u32 src_fourcc,width,height,coded_width;
  struct {dma_addr_t paddr;u8 *vaddr;u32 size;} buffers[2];dma_addr_t input[3];u32 quant,jpeg_quality;
  u32 idr_pic_id,poc_lsb,frame_number,dblk_canvas,ref_canvas;
- bool picture_rc,require_direct_input,input_raw_be64;struct venc_rc rc;struct venc_rate_limit limit;
+ bool picture_rc,require_direct_input,input_raw_be64,input_64x32;u32 dst_fmt;struct venc_rc rc;struct venc_rate_limit limit;
  bool sw_mix,sw_reference_ready,sw_prev_y_ready;bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps,*sw_prev_y;struct {u32 bitstream_start;} mem;};
 static bool venc_input_contiguous,input_raw_be64;
 static void venc_buffer_for_cpu(struct venc_ctx *c,int id,u32 size){(void)id;(void)size;assert(!c->sw_mix);}
@@ -435,6 +436,30 @@ int main(void){
   assert(!staging_requests&&!begins&&!ends&&!core.copied_frames);
   assert(core.direct_frames==cases[k].expected&&syncs==cases[k].expected);
  }
+ /* A tiled DMA-BUF pair requires matching planes, dimensions and strict direct input. */
+ {
+  struct venc_core core={0};
+  struct venc_ctx c={.core=&core,.src=&formats[0],.src_fourcc=V4L2_PIX_FMT_NV12M,
+   .dst_fmt=V4L2_PIX_FMT_H264,.width=1920,.height=1080,.coded_width=1920,.require_direct_input=true};
+  struct dma_buf tiled={MESON8B_BE64_64X32},linear={MESON8B_BE64_LINEAR};
+  struct vb2_buffer b={.num_planes=2,.size={2097152,1048576},.memory=V4L2_MEMORY_DMABUF,
+   .planes={{&tiled},{&tiled}}};
+  reset();direct=true;imported_address=0x200000;input_raw_be64=true;
+  assert(!venc_stage_input(&c,&b)&&c.input_raw_be64&&c.input_64x32);
+  reset();direct=true;b.planes[1].dbuf=&linear;
+  assert(venc_stage_input(&c,&b)==-EINVAL&&!c.input_64x32&&!begins);
+  reset();direct=true;b.planes[1].dbuf=&tiled;c.height=720;
+  assert(venc_stage_input(&c,&b)==-EINVAL&&!c.input_64x32);
+  reset();direct=true;c.height=1080;c.require_direct_input=false;
+  assert(venc_stage_input(&c,&b)==-EINVAL&&!begins);
+  reset();direct=true;c.require_direct_input=true;c.dst_fmt=V4L2_PIX_FMT_JPEG;
+  assert(venc_stage_input(&c,&b)==-EINVAL);
+  reset();direct=true;c.dst_fmt=V4L2_PIX_FMT_H264;
+  b.planes[0].dbuf=b.planes[1].dbuf=&linear;
+  assert(!venc_stage_input(&c,&b)&&c.input_raw_be64&&!c.input_64x32);
+  assert(core.tiled_input_frames==1&&core.direct_frames==2);
+  input_raw_be64=false;
+ }
  /* The actual encode transaction must use remapped addresses and abort on failure. */
  {
   struct venc_core core={0};
@@ -502,6 +527,7 @@ typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
 #define spin_lock_irqsave(x,f) ((void)(x),(f)=0)
 #define spin_unlock_irqrestore(x,f) ((void)(x),(void)(f))
 #include "rate-control.h"
+#include "../runtime/meson8b-surface.h"
 #include "rate-limit.h"
 #define VENC_INPUT 0
 #define VENC_STREAM 1
@@ -523,7 +549,7 @@ typedef uintptr_t dma_addr_t;typedef int64_t ktime_t;
 struct venc_format {u32 fourcc;unsigned planes,halves[3],vsub[3],align,iformat;};
 struct dma_buf {const char *exp_name;};
 struct venc_core {
- u64 copied_frames,direct_frames,copy_ns;u64 work_frames,queue_ns,work_ns,activate_ns,stage_ns,input_wait_ns,capture_ns,start_ns,reset_ns,wait_ns,stop_ns;u32 hw_status;int done;bool done_pending;int rc_stats_lock;
+ u64 copied_frames,direct_frames,tiled_input_frames,copy_ns;u64 work_frames,queue_ns,work_ns,activate_ns,stage_ns,input_wait_ns,capture_ns,start_ns,reset_ns,wait_ns,stop_ns;u32 hw_status;int done;bool done_pending;int rc_stats_lock;
  struct {u64 frames,bytes,target_bps,current_bps,peak_bps,window_ns;
          u64 saturated_frames,saturated_ns,overshoots,overflows;
          u64 peak_limit_bps,cpb_bytes,credit_bits,budget_violations;
@@ -534,7 +560,7 @@ struct venc_ctx {
  u32 src_fourcc,width,height,coded_width;struct {dma_addr_t paddr;u8 *vaddr;u32 size;} buffers[2];
  dma_addr_t input[3];u32 quant,jpeg_quality,gop_idx,gop_size;
  u32 idr_pic_id,poc_lsb,frame_number,dblk_canvas,ref_canvas;
- bool picture_rc,rc_unreachable_reported,require_direct_input,input_raw_be64;struct venc_rc rc;struct venc_rc_recovery recovery;
+ bool picture_rc,rc_unreachable_reported,require_direct_input,input_raw_be64,input_64x32;u32 dst_fmt;struct venc_rc rc;struct venc_rc_recovery recovery;
  struct venc_rc_measurement rc_measure;struct venc_rate_limit limit;
  bool sw_mix,sw_reference_ready,sw_prev_y_ready;bool sps_pps_valid;u32 sps_pps_size;u8 *sps_pps,*sw_prev_y;struct {u32 bitstream_start;} mem;
 };

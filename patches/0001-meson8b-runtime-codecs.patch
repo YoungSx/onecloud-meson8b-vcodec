@@ -208,6 +208,21 @@
 +
 +#endif
 --- /dev/null
++++ b/drivers/media/platform/meson/meson8b-vcodec/runtime/meson8b-surface.h
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef MESON8B_SURFACE_H
++#define MESON8B_SURFACE_H
++
++/* Private DMA-BUF contract between the S805 decoder and encoder. */
++#define MESON8B_BE64_LINEAR	"meson8b-raw-be64"
++#define MESON8B_BE64_64X32	"meson8b-64x32-be64"
++/* The S805 calls Canvas mode 2 64x32, despite the generic 64x64 name. */
++#define MESON8B_CANVAS_64X32	2U
++#define V4L2_CID_MESON8B_HEVC_64X32 (V4L2_CID_USER_BASE + 0x2005)
++
++#endif
+--- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/Makefile
 @@ -0,0 +1,16 @@
 +# SPDX-License-Identifier: GPL-2.0
@@ -1417,7 +1432,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_hevc.c
-@@ -0,0 +1,1991 @@
+@@ -0,0 +1,1995 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 Maxime Jourdan <mjourdan@baylibre.com>
@@ -2414,6 +2429,7 @@
 +	u32 pic_height_cu =
 +		(hevc->height + hevc->lcu_size - 1) / hevc->lcu_size;
 +	u32 sao_mem_unit = hevc_sao_mem_unit(hevc->lcu_size);
++	u32 layout = sess->raw_be64 && sess->hevc_64x32 ? MESON8B_CANVAS_64X32 : 0;
 +	u32 sao_vb_size = (sao_mem_unit + (2 << 4)) * pic_height_cu;
 +	u32 misc_flag0 = param->p.misc_flag0;
 +	dma_addr_t buf_y_paddr;
@@ -2458,12 +2474,15 @@
 +	}
 +
 +	val = amvdec_read_dos(core, HEVC_SAO_CTRL1) & ~0x3ff3;
++	/* SAO writes and IPP prediction reads must use the same AXI layout. */
++	val |= layout << 12;
 +	val |= 0x880; /* S805 big-endian 64-bit writes. */
 +	val |= BIT(0); /* Disable compressed output. */
 +
 +	amvdec_write_dos(core, HEVC_SAO_CTRL1, val);
 +
 +	val = amvdec_read_dos(core, HEVCD_IPP_AXIIF_CONFIG) & ~0x30;
++	val |= layout << 4;
 +	val = (val & ~0xf) | 0x8;
 +	amvdec_write_dos(core, HEVCD_IPP_AXIIF_CONFIG, val);
 +
@@ -3103,7 +3122,7 @@
 +		 * Each dequeued CAPTURE buffer can hold one slot outside the DPB.
 +		 * Include those slots in the initial allocation and all DPB growth.
 +		 */
-+		if ((!layout_720p && !layout_1080p) ||
++		if ((!layout_1080p && (!layout_720p || sess->hevc_64x32)) ||
 +		    sess->crop_left || sess->crop_top || sess->rotation ||
 +		    (hevc->lcu_size && src_changed) ||
 +		    hevc->dpb_size + sess->capture_buffers > HEVC_MAX_DPB_SIZE)
@@ -18881,7 +18900,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture-mem.c
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,384 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/* Cached MMAP buffers with contiguous DMA-BUF imports. */
 +#include <linux/dma-buf.h>
@@ -19227,9 +19246,11 @@
 +static struct dma_buf *raw_get_dmabuf(struct vb2_buffer *vb, void *priv,
 +				      unsigned long flags)
 +{
++	struct amvdec_session *sess = vb2_get_drv_priv(vb->vb2_queue);
 +	struct amvdec_raw_plane *plane = priv;
 +	struct dma_buf_export_info exp = {
-+		.exp_name = "meson8b-raw-be64",
++		.exp_name = sess->fmt_out->pixfmt == V4L2_PIX_FMT_HEVC && sess->hevc_64x32 ?
++			    MESON8B_BE64_64X32 : MESON8B_BE64_LINEAR,
 +		.owner = THIS_MODULE,
 +		.ops = &amvdec_raw_dmabuf_ops,
 +		.size = plane->size,
@@ -21199,7 +21220,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,2316 @@
+@@ -0,0 +1,2328 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -22974,7 +22995,8 @@
 +		return 0;
 +	}
 +	case V4L2_CID_MESON8B_SHARED_CAPTURE:
-+	case V4L2_CID_MESON8B_HEVC_DIRECT: {
++	case V4L2_CID_MESON8B_HEVC_DIRECT:
++	case V4L2_CID_MESON8B_HEVC_64X32: {
 +		struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
 +		struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
 +		bool enable;
@@ -22988,12 +23010,13 @@
 +			mutex_unlock(&sess->lock);
 +			return -EBUSY;
 +		}
-+		if (ctrl->id == V4L2_CID_MESON8B_HEVC_DIRECT) {
-+			sess->hevc_direct = ctrl->val;
-+			enable = sess->ge2d_capture || sess->raw_be64;
-+		} else {
++		enable = sess->ge2d_capture || sess->raw_be64;
++		if (ctrl->id == V4L2_CID_MESON8B_SHARED_CAPTURE)
 +			enable = ctrl->val;
-+		}
++		else if (ctrl->id == V4L2_CID_MESON8B_HEVC_DIRECT)
++			sess->hevc_direct = ctrl->val;
++		else
++			sess->hevc_64x32 = ctrl->val;
 +		vdec_apply_shared_capture(sess, src, dst, enable,
 +					  vdec_raw_be64_supported(sess));
 +		mutex_unlock(&sess->lock);
@@ -23046,6 +23069,15 @@
 +	.flags = V4L2_CTRL_FLAG_READ_ONLY,
 +};
 +
++static const struct v4l2_ctrl_config vdec_hevc_64x32_ctrl = {
++	.ops = &vdec_ctrl_ops,
++	.id = V4L2_CID_MESON8B_HEVC_64X32,
++	.name = "Meson8b HEVC 64x32",
++	.type = V4L2_CTRL_TYPE_BOOLEAN,
++	.max = 1,
++	.step = 1,
++};
++
 +static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 +			  struct vb2_queue *dst_vq)
 +{
@@ -23095,7 +23127,7 @@
 +	struct v4l2_ctrl_handler *ctrl_handler = &sess->ctrl_handler;
 +	int ret;
 +
-+	ret = v4l2_ctrl_handler_init(ctrl_handler, 6);
++	ret = v4l2_ctrl_handler_init(ctrl_handler, 7);
 +	if (ret)
 +		return ret;
 +
@@ -23115,6 +23147,7 @@
 +	    sess->core->platform->revision == VDEC_REVISION_MESON8B) {
 +		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_ctrl, NULL);
 +		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_1080p_ctrl, NULL);
++		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_64x32_ctrl, NULL);
 +	}
 +
 +	ret = ctrl_handler->error;
@@ -23518,7 +23551,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,478 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -23544,6 +23577,7 @@
 +#include "vdec_platform.h"
 +#include "meson8b-pool.h"
 +#include "capture-geometry.h"
++#include "../runtime/meson8b-surface.h"
 +
 +/* 32 buffers in 3-plane YUV420 */
 +#define MAX_CANVAS (32 * 3)
@@ -23921,6 +23955,7 @@
 +	bool ge2d_capture;
 +	bool raw_be64;
 +	bool hevc_direct;
++	bool hevc_64x32;
 +	bool capture_contiguous;
 +	u32 capture_buffers;
 +	struct mutex lock; /* cap & out queues lock */
@@ -30125,7 +30160,7 @@
 +#include <trace/define_trace.h>
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,3372 @@
+@@ -0,0 +1,3406 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -30764,6 +30799,7 @@
 +		meson_canvas_config(core->canvas, ctx->canvas[6 + i], ctx->input[i],
 +				    venc_canvas_bytes(fmt, ctx->coded_width, i),
 +				    rows / fmt->vsub[i], MESON_CANVAS_WRAP_NONE,
++				    ctx->input_64x32 ? MESON8B_CANVAS_64X32 :
 +				    MESON_CANVAS_BLKMODE_LINEAR, 0);
 +		input |= ctx->canvas[6 + i] << (8 * i);
 +	}
@@ -31917,12 +31953,23 @@
 + * the visible size stay as zeroed at allocation, so edge macroblocks encode
 + * deterministic data. Source strides are the negotiated ones.
 + */
-+static bool venc_plane_is_raw_be64(struct vb2_buffer *b, unsigned int plane)
++enum venc_input_layout {
++	VENC_INPUT_NATIVE,
++	VENC_INPUT_BE64,
++	VENC_INPUT_BE64_64X32,
++};
++
++static enum venc_input_layout venc_plane_layout(struct vb2_buffer *b, unsigned int plane)
 +{
 +	struct dma_buf *dbuf = b->planes[plane].dbuf;
 +
-+	return dbuf && dbuf->exp_name &&
-+	       !strcmp(dbuf->exp_name, "meson8b-raw-be64");
++	if (!dbuf || !dbuf->exp_name)
++		return VENC_INPUT_NATIVE;
++	if (!strcmp(dbuf->exp_name, MESON8B_BE64_LINEAR))
++		return VENC_INPUT_BE64;
++	if (!strcmp(dbuf->exp_name, MESON8B_BE64_64X32))
++		return VENC_INPUT_BE64_64X32;
++	return VENC_INPUT_NATIVE;
 +}
 +
 +static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
@@ -31935,13 +31982,14 @@
 +	u8 *dst, *src;
 +	u32 rows = ALIGN(ctx->height, 16), width;
 +	bool direct = fmt->planes == 2;
-+	bool be0, be1;
++	enum venc_input_layout layout;
 +	unsigned int i;
 +	ktime_t start;
 +	u64 wait_start;
 +	int ret;
 +
 +	ctx->input_raw_be64 = false;
++	ctx->input_64x32 = false;
 +	wait_start = ktime_get_ns();
 +	ret = venc_input_wait(b);
 +	ctx->core->input_wait_ns += ktime_get_ns() - wait_start;
@@ -31959,7 +32007,7 @@
 +		u32 bytes = vb2_get_plane_payload(b, 0);
 +		dma_addr_t address;
 +
-+		if (venc_plane_is_raw_be64(b, 0))
++		if (venc_plane_layout(b, 0) != VENC_INPUT_NATIVE)
 +			return -EINVAL;
 +		if (bytes < offset + stride * ctx->height / 2)
 +			return -EINVAL;
@@ -32011,13 +32059,18 @@
 +			  (u64)ctx->input[i] + plane_bytes <= (u64)U32_MAX + 1;
 +	}
 +	if (direct) {
-+		be0 = venc_plane_is_raw_be64(b, 0);
-+		be1 = fmt->planes > 1 ? venc_plane_is_raw_be64(b, 1) : be0;
-+		if (be0 != be1)
++		layout = venc_plane_layout(b, 0);
++		if (layout != venc_plane_layout(b, 1))
 +			return -EINVAL;
-+		if (be0 && (!input_raw_be64 || !ctx->require_direct_input || fmt->iformat != 3))
++		if (layout != VENC_INPUT_NATIVE &&
++		    (!input_raw_be64 || !ctx->require_direct_input || fmt->iformat != 3))
 +			return -EINVAL;
-+		ctx->input_raw_be64 = be0;
++		if (layout == VENC_INPUT_BE64_64X32 &&
++		    (ctx->src_fourcc != V4L2_PIX_FMT_NV12M || ctx->dst_fmt != V4L2_PIX_FMT_H264 ||
++		     ctx->width != 1920 || ctx->coded_width != 1920 || ctx->height != 1080))
++			return -EINVAL;
++		ctx->input_raw_be64 = layout != VENC_INPUT_NATIVE;
++		ctx->input_64x32 = layout == VENC_INPUT_BE64_64X32;
 +		if (b->memory == V4L2_MEMORY_MMAP &&
 +		    venc_input_contiguous) {
 +			for (i = 0; i < fmt->planes; i++) {
@@ -32040,12 +32093,14 @@
 +		}
 +		venc_input_sync_for_device(b);
 +		ctx->core->direct_frames++;
++		if (ctx->input_64x32)
++			ctx->core->tiled_input_frames++;
 +		return 0;
 +	}
 +	if (ctx->require_direct_input)
 +		return -EINVAL;
 +	for (i = 0; i < fmt->planes; i++)
-+		if (venc_plane_is_raw_be64(b, i))
++		if (venc_plane_layout(b, i) != VENC_INPUT_NATIVE)
 +			return -EINVAL;
 +	ret = venc_alloc_staging(ctx);
 +	if (ret)
@@ -33118,6 +33173,17 @@
 +	.def = 0,
 +};
 +
++/* The decoder needs an explicit opt-in. Here the exporter marks each plane. */
++static const struct v4l2_ctrl_config venc_hevc_64x32_ctrl = {
++	.id = V4L2_CID_MESON8B_HEVC_64X32,
++	.name = "Meson8b HEVC 64x32",
++	.type = V4L2_CTRL_TYPE_BOOLEAN,
++	.max = 1,
++	.step = 1,
++	.def = 1,
++	.flags = V4L2_CTRL_FLAG_READ_ONLY,
++};
++
 +static int venc_open(struct file *file)
 +{
 +	struct video_device *vdev = video_devdata(file);
@@ -33155,6 +33221,8 @@
 +	if (ret)
 +		goto err_free;
 +	v4l2_ctrl_new_custom(hdl, &venc_direct_input_ctrl, NULL);
++	if (input_raw_be64)
++		v4l2_ctrl_new_custom(hdl, &venc_hevc_64x32_ctrl, NULL);
 +	v4l2_ctrl_new_std(hdl, &venc_ctrl_ops, V4L2_CID_JPEG_COMPRESSION_QUALITY,
 +			  1, 100, 1, 90);
 +
@@ -33442,6 +33510,7 @@
 +
 +	core->debugfs = debugfs_create_dir("meson-venc", NULL);
 +	debugfs_create_u64("direct_frames", 0444, core->debugfs, &core->direct_frames);
++	debugfs_create_u64("tiled_input_frames", 0444, core->debugfs, &core->tiled_input_frames);
 +	debugfs_create_u64("copied_frames", 0444, core->debugfs, &core->copied_frames);
 +	debugfs_create_u64("copy_ns", 0444, core->debugfs, &core->copy_ns);
 +	debugfs_create_u64("work_frames", 0444, core->debugfs, &core->work_frames);
@@ -33500,7 +33569,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.h
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,233 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Amlogic Meson8b (S805) HCODEC H.264 hardware encoder,
@@ -33528,6 +33597,7 @@
 +#include "rate-control.h"
 +#include "rate-limit.h"
 +#include "sw-mix.h"
++#include "../runtime/meson8b-surface.h"
 +
 +#define VENC_BITSTREAM_SIZE	0x100000
 +#define VENC_MC_SIZE		(4096 * 4)
@@ -33552,7 +33622,7 @@
 +	struct venc_ctx *ctx;		/* hardware owner, separate from open handles */
 +	struct dentry *debugfs;
 +	/* frames read straight from a DMA-BUF / copied into staging, copy time */
-+	u64 direct_frames, copied_frames, copy_ns;
++	u64 direct_frames, tiled_input_frames, copied_frames, copy_ns;
 +	/* read-only per-frame timing counters, nanoseconds */
 +	u64 work_frames, idle_ns, queue_ns, work_ns, activate_ns;
 +	u64 stage_ns, input_wait_ns, capture_ns;
@@ -33627,6 +33697,7 @@
 +	bool force_key;
 +	bool require_direct_input;	/* reject a picture that needs staging */
 +	bool input_raw_be64;		/* current direct input uses BE64 word order */
++	bool input_64x32;		/* current direct input uses S805 Canvas mode 2 */
 +	s32 i_qp, p_qp;			/* fixed QPs; the P QP also seeds rate control */
 +	bool rc_enable;			/* V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE */
 +	bool rc_restart;		/* reset the rate control before the next picture */
@@ -34161,7 +34232,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/ge2d/meson8b-ge2d.c
-@@ -0,0 +1,2054 @@
+@@ -0,0 +1,2059 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* S805 canvas GE2D; register protocol from Hardkernel Linux 5aed95d35d25.
 + * A byte-plane self-test proves endian conversion before exposing the device.
@@ -34188,6 +34259,7 @@
 +#include <media/v4l2-mem2mem.h>
 +#include <media/videobuf2-dma-contig.h>
 +#include "../runtime/meson8b-runtime.h"
++#include "../runtime/meson8b-surface.h"
 +#include "ge2d-layout.h"
 +#include "ge2d-scale.h"
 +#include "ge2d-api.h"
@@ -35349,7 +35421,7 @@
 +	return dbuf && dbuf->owner && dbuf->owner->name &&
 +	       !strcmp(dbuf->owner->name, "meson_vdec") &&
 +	       dbuf->exp_name &&
-+	       !strcmp(dbuf->exp_name, "meson8b-raw-be64");
++	       !strcmp(dbuf->exp_name, MESON8B_BE64_LINEAR);
 +}
 +
 +/* Read inputs after their writer; overwrite outputs only after all users. */
@@ -35361,9 +35433,13 @@
 +	if (buffer->memory != V4L2_MEMORY_DMABUF)
 +		return 0;
 +	for (i = 0; i < buffer->num_planes; i++) {
-+		long ret = dma_resv_wait_timeout(buffer->planes[i].dbuf->resv, write,
-+						true, msecs_to_jiffies(1000));
++		struct dma_buf *dbuf = buffer->planes[i].dbuf;
++		long ret;
 +
++		/* The public GE2D queue only negotiates linear pixels. */
++		if (dbuf->exp_name && !strcmp(dbuf->exp_name, MESON8B_BE64_64X32))
++			return -EINVAL;
++		ret = dma_resv_wait_timeout(dbuf->resv, write, true, msecs_to_jiffies(1000));
 +		if (ret <= 0)
 +			return ret ? ret : -ETIMEDOUT;
 +	}

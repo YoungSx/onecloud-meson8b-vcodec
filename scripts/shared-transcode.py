@@ -25,6 +25,7 @@ CMA = runpy.run_path(str(Path(__file__).with_name('cma-budget.py')))
 DIRECT_INPUT_ID = 0x00982901
 HEVC_DIRECT_ID = 0x00982903
 HEVC_DIRECT_1080P_ID = 0x00982904
+HEVC_64X32_ID = 0x00982905
 
 
 def _stat_identity(path):
@@ -388,6 +389,16 @@ def supports_hevc_direct(device, size):
                                                 b'Meson8b HEVC direct 1080p', read_only=True)))
 
 
+def supports_hevc_64x32(decoder_device, encoder_device):
+    # Older drivers share linear BE64 planes. Both ends must know the new layout.
+    with open(decoder_device, 'rb+', buffering=0) as decoder:
+        if not _query_hevc_direct_control(decoder.fileno(), HEVC_64X32_ID, b'Meson8b HEVC 64x32'):
+            return False
+    with open(encoder_device, 'rb+', buffering=0) as encoder:
+        return _query_hevc_direct_control(encoder.fileno(), HEVC_64X32_ID,
+                                          b'Meson8b HEVC 64x32', read_only=True)
+
+
 def validate_stream_launcher(launcher):
     result = subprocess.run([launcher, '--meson8b-direct-contract'], check=True,
                             capture_output=True, text=True, timeout=5)
@@ -464,6 +475,8 @@ def gst_command(args, video, audio, rate, output_size=None):
         decoder_controls.append('meson8b_shared_capture=1')
     if getattr(args, 'hevc_direct', False):
         decoder_controls.append('meson8b_hevc_direct=1')
+        if getattr(args, 'hevc_64x32', False):
+            decoder_controls.append('meson8b_hevc_64x32=1')
     if output_size:
         width, height = output_size
         # Set the CAPTURE preference before GStreamer reads the source-change format.
@@ -818,6 +831,8 @@ def main():
             args.decoder_device = video_device('meson-video-decoder')
             if supports_hevc_direct(args.decoder_device, source_size):
                 args.hevc_direct, plan = True, direct
+                if source_size == CMA['HEVC_DIRECT_1080P_SIZE']:
+                    args.hevc_64x32 = supports_hevc_64x32(args.decoder_device, args.encoder_device)
     if not plan['admissible']:
         raise ValueError('shared chain exceeds its CMA budget with the reserved margin')
     if args.stream_ts and not hasattr(args, 'decoder_device'):

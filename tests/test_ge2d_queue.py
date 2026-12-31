@@ -89,6 +89,7 @@ typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;typedef uint64_t u6
 #define READ_ONCE(value) (value)
 #include "ge2d-layout.h"
 #include "ge2d-scale.h"
+#include "../runtime/meson8b-surface.h"
 struct module {const char *name;};
 struct work_struct {int unused;};
 struct ge2d_ctx;struct meson8b_ge2d {struct work_struct work;struct ge2d_ctx *active;void *m2m;int hardware_lock;bool ready,offline;};
@@ -334,6 +335,8 @@ int main(void){
   assert(r.waits==1&&!raw_imp.syncs&&!raw_imp.finishes);
   ge2d_finish_buffer(&raw_vb);
   assert(!raw_imp.syncs&&!raw_imp.finishes);
+  raw_dbuf.exp_name=MESON8B_BE64_64X32;
+  assert(ge2d_wait_buffer(&raw_vb)==-EINVAL&&r.waits==1&&!raw_imp.syncs);
   raw_vb.planes[0].dbuf=&spoof_dbuf;
   assert(!ge2d_wait_buffer(&raw_vb));
   ge2d_finish_buffer(&raw_vb);

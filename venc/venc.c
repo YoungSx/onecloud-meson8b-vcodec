@@ -636,6 +636,7 @@ static void venc_set_input_format(struct venc_ctx *ctx)
 		meson_canvas_config(core->canvas, ctx->canvas[6 + i], ctx->input[i],
 				    venc_canvas_bytes(fmt, ctx->coded_width, i),
 				    rows / fmt->vsub[i], MESON_CANVAS_WRAP_NONE,
+				    ctx->input_64x32 ? MESON8B_CANVAS_64X32 :
 				    MESON_CANVAS_BLKMODE_LINEAR, 0);
 		input |= ctx->canvas[6 + i] << (8 * i);
 	}
@@ -1789,12 +1790,23 @@ static void venc_copy_rows(u8 *dst, u32 dst_stride, u8 *src, u32 src_stride,
  * the visible size stay as zeroed at allocation, so edge macroblocks encode
  * deterministic data. Source strides are the negotiated ones.
  */
-static bool venc_plane_is_raw_be64(struct vb2_buffer *b, unsigned int plane)
+enum venc_input_layout {
+	VENC_INPUT_NATIVE,
+	VENC_INPUT_BE64,
+	VENC_INPUT_BE64_64X32,
+};
+
+static enum venc_input_layout venc_plane_layout(struct vb2_buffer *b, unsigned int plane)
 {
 	struct dma_buf *dbuf = b->planes[plane].dbuf;
 
-	return dbuf && dbuf->exp_name &&
-	       !strcmp(dbuf->exp_name, "meson8b-raw-be64");
+	if (!dbuf || !dbuf->exp_name)
+		return VENC_INPUT_NATIVE;
+	if (!strcmp(dbuf->exp_name, MESON8B_BE64_LINEAR))
+		return VENC_INPUT_BE64;
+	if (!strcmp(dbuf->exp_name, MESON8B_BE64_64X32))
+		return VENC_INPUT_BE64_64X32;
+	return VENC_INPUT_NATIVE;
 }
 
 static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
@@ -1807,13 +1819,14 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 	u8 *dst, *src;
 	u32 rows = ALIGN(ctx->height, 16), width;
 	bool direct = fmt->planes == 2;
-	bool be0, be1;
+	enum venc_input_layout layout;
 	unsigned int i;
 	ktime_t start;
 	u64 wait_start;
 	int ret;
 
 	ctx->input_raw_be64 = false;
+	ctx->input_64x32 = false;
 	wait_start = ktime_get_ns();
 	ret = venc_input_wait(b);
 	ctx->core->input_wait_ns += ktime_get_ns() - wait_start;
@@ -1831,7 +1844,7 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 		u32 bytes = vb2_get_plane_payload(b, 0);
 		dma_addr_t address;
 
-		if (venc_plane_is_raw_be64(b, 0))
+		if (venc_plane_layout(b, 0) != VENC_INPUT_NATIVE)
 			return -EINVAL;
 		if (bytes < offset + stride * ctx->height / 2)
 			return -EINVAL;
@@ -1883,13 +1896,18 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 			  (u64)ctx->input[i] + plane_bytes <= (u64)U32_MAX + 1;
 	}
 	if (direct) {
-		be0 = venc_plane_is_raw_be64(b, 0);
-		be1 = fmt->planes > 1 ? venc_plane_is_raw_be64(b, 1) : be0;
-		if (be0 != be1)
+		layout = venc_plane_layout(b, 0);
+		if (layout != venc_plane_layout(b, 1))
 			return -EINVAL;
-		if (be0 && (!input_raw_be64 || !ctx->require_direct_input || fmt->iformat != 3))
+		if (layout != VENC_INPUT_NATIVE &&
+		    (!input_raw_be64 || !ctx->require_direct_input || fmt->iformat != 3))
 			return -EINVAL;
-		ctx->input_raw_be64 = be0;
+		if (layout == VENC_INPUT_BE64_64X32 &&
+		    (ctx->src_fourcc != V4L2_PIX_FMT_NV12M || ctx->dst_fmt != V4L2_PIX_FMT_H264 ||
+		     ctx->width != 1920 || ctx->coded_width != 1920 || ctx->height != 1080))
+			return -EINVAL;
+		ctx->input_raw_be64 = layout != VENC_INPUT_NATIVE;
+		ctx->input_64x32 = layout == VENC_INPUT_BE64_64X32;
 		if (b->memory == V4L2_MEMORY_MMAP &&
 		    venc_input_contiguous) {
 			for (i = 0; i < fmt->planes; i++) {
@@ -1912,12 +1930,14 @@ static int venc_stage_input(struct venc_ctx *ctx, struct vb2_buffer *b)
 		}
 		venc_input_sync_for_device(b);
 		ctx->core->direct_frames++;
+		if (ctx->input_64x32)
+			ctx->core->tiled_input_frames++;
 		return 0;
 	}
 	if (ctx->require_direct_input)
 		return -EINVAL;
 	for (i = 0; i < fmt->planes; i++)
-		if (venc_plane_is_raw_be64(b, i))
+		if (venc_plane_layout(b, i) != VENC_INPUT_NATIVE)
 			return -EINVAL;
 	ret = venc_alloc_staging(ctx);
 	if (ret)
@@ -2990,6 +3010,17 @@ static const struct v4l2_ctrl_config venc_direct_input_ctrl = {
 	.def = 0,
 };
 
+/* The decoder needs an explicit opt-in. Here the exporter marks each plane. */
+static const struct v4l2_ctrl_config venc_hevc_64x32_ctrl = {
+	.id = V4L2_CID_MESON8B_HEVC_64X32,
+	.name = "Meson8b HEVC 64x32",
+	.type = V4L2_CTRL_TYPE_BOOLEAN,
+	.max = 1,
+	.step = 1,
+	.def = 1,
+	.flags = V4L2_CTRL_FLAG_READ_ONLY,
+};
+
 static int venc_open(struct file *file)
 {
 	struct video_device *vdev = video_devdata(file);
@@ -3027,6 +3058,8 @@ static int venc_open(struct file *file)
 	if (ret)
 		goto err_free;
 	v4l2_ctrl_new_custom(hdl, &venc_direct_input_ctrl, NULL);
+	if (input_raw_be64)
+		v4l2_ctrl_new_custom(hdl, &venc_hevc_64x32_ctrl, NULL);
 	v4l2_ctrl_new_std(hdl, &venc_ctrl_ops, V4L2_CID_JPEG_COMPRESSION_QUALITY,
 			  1, 100, 1, 90);
 
@@ -3314,6 +3347,7 @@ static int venc_probe(struct platform_device *pdev)
 
 	core->debugfs = debugfs_create_dir("meson-venc", NULL);
 	debugfs_create_u64("direct_frames", 0444, core->debugfs, &core->direct_frames);
+	debugfs_create_u64("tiled_input_frames", 0444, core->debugfs, &core->tiled_input_frames);
 	debugfs_create_u64("copied_frames", 0444, core->debugfs, &core->copied_frames);
 	debugfs_create_u64("copy_ns", 0444, core->debugfs, &core->copy_ns);
 	debugfs_create_u64("work_frames", 0444, core->debugfs, &core->work_frames);

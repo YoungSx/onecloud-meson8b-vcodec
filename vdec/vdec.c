@@ -1772,7 +1772,8 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 		return 0;
 	}
 	case V4L2_CID_MESON8B_SHARED_CAPTURE:
-	case V4L2_CID_MESON8B_HEVC_DIRECT: {
+	case V4L2_CID_MESON8B_HEVC_DIRECT:
+	case V4L2_CID_MESON8B_HEVC_64X32: {
 		struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
 		struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
 		bool enable;
@@ -1786,12 +1787,13 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 			mutex_unlock(&sess->lock);
 			return -EBUSY;
 		}
-		if (ctrl->id == V4L2_CID_MESON8B_HEVC_DIRECT) {
-			sess->hevc_direct = ctrl->val;
-			enable = sess->ge2d_capture || sess->raw_be64;
-		} else {
+		enable = sess->ge2d_capture || sess->raw_be64;
+		if (ctrl->id == V4L2_CID_MESON8B_SHARED_CAPTURE)
 			enable = ctrl->val;
-		}
+		else if (ctrl->id == V4L2_CID_MESON8B_HEVC_DIRECT)
+			sess->hevc_direct = ctrl->val;
+		else
+			sess->hevc_64x32 = ctrl->val;
 		vdec_apply_shared_capture(sess, src, dst, enable,
 					  vdec_raw_be64_supported(sess));
 		mutex_unlock(&sess->lock);
@@ -1844,6 +1846,15 @@ static const struct v4l2_ctrl_config vdec_hevc_direct_1080p_ctrl = {
 	.flags = V4L2_CTRL_FLAG_READ_ONLY,
 };
 
+static const struct v4l2_ctrl_config vdec_hevc_64x32_ctrl = {
+	.ops = &vdec_ctrl_ops,
+	.id = V4L2_CID_MESON8B_HEVC_64X32,
+	.name = "Meson8b HEVC 64x32",
+	.type = V4L2_CTRL_TYPE_BOOLEAN,
+	.max = 1,
+	.step = 1,
+};
+
 static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 			  struct vb2_queue *dst_vq)
 {
@@ -1893,7 +1904,7 @@ static int vdec_init_ctrls(struct amvdec_session *sess)
 	struct v4l2_ctrl_handler *ctrl_handler = &sess->ctrl_handler;
 	int ret;
 
-	ret = v4l2_ctrl_handler_init(ctrl_handler, 6);
+	ret = v4l2_ctrl_handler_init(ctrl_handler, 7);
 	if (ret)
 		return ret;
 
@@ -1913,6 +1924,7 @@ static int vdec_init_ctrls(struct amvdec_session *sess)
 	    sess->core->platform->revision == VDEC_REVISION_MESON8B) {
 		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_ctrl, NULL);
 		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_1080p_ctrl, NULL);
+		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_64x32_ctrl, NULL);
 	}
 
 	ret = ctrl_handler->error;

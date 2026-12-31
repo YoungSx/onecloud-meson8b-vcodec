@@ -33,6 +33,7 @@ class EncoderSarTests(unittest.TestCase):
 #include <stdint.h>
 #include <linux/v4l2-controls.h>
 #include <linux/videodev2.h>
+#include "../runtime/meson8b-surface.h"
 #define V4L2_CID_MESON8B_DIRECT_INPUT (V4L2_CID_USER_BASE+0x2001)
 typedef uint32_t u32;typedef int32_t s32;
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
@@ -40,7 +41,7 @@ typedef uint32_t u32;typedef int32_t s32;
 struct v4l2_ctrl_handler {int error;};
 struct v4l2_ctrl {u32 id;int val,min,max,step;struct v4l2_ctrl_handler *handler;};
 struct v4l2_ctrl_ops {int (*try_ctrl)(struct v4l2_ctrl *);int (*s_ctrl)(struct v4l2_ctrl *);};
-struct v4l2_ctrl_config {const struct v4l2_ctrl_ops *ops;u32 id;const char *name;u32 type;int min,max,step,def;};
+struct v4l2_ctrl_config {const struct v4l2_ctrl_ops *ops;u32 id;const char *name;u32 type;int min,max,step,def;u32 flags;};
 struct queue {bool streaming,busy;};struct m2m {struct queue src,dst;};
 struct venc_ctx {
  struct v4l2_ctrl_handler ctrl_handler;struct m2m *m2m_ctx;
@@ -85,6 +86,8 @@ int main(void){struct venc_ctx state={0};struct venc_ctx *ctx=&state;
  assert(!venc_ctrl_ops.try_ctrl(controls)&&!venc_ctrl_ops.s_ctrl(controls));
  assert(!ctx->sar_enable&&!ctx->sar_idc&&ctx->sar_width==1&&ctx->sar_height==1);
  struct m2m queues={0};ctx->m2m_ctx=&queues;
+ assert(venc_hevc_64x32_ctrl.id==0x00982905&&venc_hevc_64x32_ctrl.def==1);
+ assert(venc_hevc_64x32_ctrl.flags==V4L2_CTRL_FLAG_READ_ONLY);
  assert(venc_direct_input_ctrl.id==0x00982901&&venc_direct_input_ctrl.type==V4L2_CTRL_TYPE_BOOLEAN);
  assert(venc_direct_input_ctrl.min==0&&venc_direct_input_ctrl.max==1&&venc_direct_input_ctrl.step==1&&venc_direct_input_ctrl.def==0);
  struct v4l2_ctrl direct={.id=V4L2_CID_MESON8B_DIRECT_INPUT,.val=1,.handler=hdl};

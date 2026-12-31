@@ -343,9 +343,11 @@ static unsigned int raw_num_users(void *priv)
 static struct dma_buf *raw_get_dmabuf(struct vb2_buffer *vb, void *priv,
 				      unsigned long flags)
 {
+	struct amvdec_session *sess = vb2_get_drv_priv(vb->vb2_queue);
 	struct amvdec_raw_plane *plane = priv;
 	struct dma_buf_export_info exp = {
-		.exp_name = "meson8b-raw-be64",
+		.exp_name = sess->fmt_out->pixfmt == V4L2_PIX_FMT_HEVC && sess->hevc_64x32 ?
+			    MESON8B_BE64_64X32 : MESON8B_BE64_LINEAR,
 		.owner = THIS_MODULE,
 		.ops = &amvdec_raw_dmabuf_ops,
 		.size = plane->size,

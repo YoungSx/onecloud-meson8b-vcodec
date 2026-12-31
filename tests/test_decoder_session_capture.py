@@ -21,6 +21,7 @@ class DecoderSessionCaptureTests(unittest.TestCase):
 #include <errno.h>
 #define V4L2_CID_MESON8B_SHARED_CAPTURE 1
 #define V4L2_CID_MESON8B_HEVC_DIRECT 2
+#define V4L2_CID_MESON8B_HEVC_64X32 3
 #define VDEC_REVISION_MESON8B 0
 #define V4L2_PIX_FMT_H264 1
 #define V4L2_PIX_FMT_HEVC 2
@@ -40,7 +41,7 @@ struct format {unsigned pixfmt;const struct codec_ops *codec_ops;};
 struct ctrl_size {struct {int val;} cur;};
 struct amvdec_session {struct core *core;struct context *m2m_ctx;const struct format *fmt_out;int lock,rotation;
  struct ctrl_size *ctrl_capture_size;
- bool ge2d_capture,raw_be64,capture_contiguous,hevc_direct;unsigned capture_buffers;};
+ bool ge2d_capture,raw_be64,capture_contiguous,hevc_direct,hevc_64x32;unsigned capture_buffers;};
 struct control {int id,val;};
 static void dummy_recycle(void){}
 static bool capture_shared=true,capture_raw_be64=false;
@@ -80,6 +81,11 @@ int main(void){
  assert(!change(&first,&control)&&!first.raw_be64&&first.ge2d_capture&&a.dst.mem_ops==&vb2_dma_contig_memops&&a.dst.dma_dir==DMA_BIDIRECTIONAL);
  struct control direct={.id=V4L2_CID_MESON8B_HEVC_DIRECT,.val=1};
  assert(!change(&first,&direct)&&first.raw_be64&&first.hevc_direct&&!first.ge2d_capture);
+ struct control tiled={.id=V4L2_CID_MESON8B_HEVC_64X32,.val=1};
+ assert(!change(&first,&tiled)&&first.hevc_64x32&&first.raw_be64&&!second.hevc_64x32);
+ tiled.val=0;a.dst.busy=true;
+ assert(change(&first,&tiled)==-EBUSY&&first.hevc_64x32);
+ a.dst.busy=false;assert(!change(&first,&tiled)&&!first.hevc_64x32);
  direct.val=0;a.src.busy=true;
  assert(change(&first,&direct)==-EBUSY&&first.raw_be64&&first.hevc_direct);
  a.src.busy=false;

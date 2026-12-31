@@ -994,6 +994,7 @@ codec_hevc_set_sao(struct amvdec_session *sess, struct hevc_frame *frame)
 	u32 pic_height_cu =
 		(hevc->height + hevc->lcu_size - 1) / hevc->lcu_size;
 	u32 sao_mem_unit = hevc_sao_mem_unit(hevc->lcu_size);
+	u32 layout = sess->raw_be64 && sess->hevc_64x32 ? MESON8B_CANVAS_64X32 : 0;
 	u32 sao_vb_size = (sao_mem_unit + (2 << 4)) * pic_height_cu;
 	u32 misc_flag0 = param->p.misc_flag0;
 	dma_addr_t buf_y_paddr;
@@ -1038,12 +1039,15 @@ codec_hevc_set_sao(struct amvdec_session *sess, struct hevc_frame *frame)
 	}
 
 	val = amvdec_read_dos(core, HEVC_SAO_CTRL1) & ~0x3ff3;
+	/* SAO writes and IPP prediction reads must use the same AXI layout. */
+	val |= layout << 12;
 	val |= 0x880; /* S805 big-endian 64-bit writes. */
 	val |= BIT(0); /* Disable compressed output. */
 
 	amvdec_write_dos(core, HEVC_SAO_CTRL1, val);
 
 	val = amvdec_read_dos(core, HEVCD_IPP_AXIIF_CONFIG) & ~0x30;
+	val |= layout << 4;
 	val = (val & ~0xf) | 0x8;
 	amvdec_write_dos(core, HEVCD_IPP_AXIIF_CONFIG, val);
 
@@ -1683,7 +1687,7 @@ static int codec_hevc_process_rpm(struct amvdec_session *sess)
 		 * Each dequeued CAPTURE buffer can hold one slot outside the DPB.
 		 * Include those slots in the initial allocation and all DPB growth.
 		 */
-		if ((!layout_720p && !layout_1080p) ||
+		if ((!layout_1080p && (!layout_720p || sess->hevc_64x32)) ||
 		    sess->crop_left || sess->crop_top || sess->rotation ||
 		    (hevc->lcu_size && src_changed) ||
 		    hevc->dpb_size + sess->capture_buffers > HEVC_MAX_DPB_SIZE)

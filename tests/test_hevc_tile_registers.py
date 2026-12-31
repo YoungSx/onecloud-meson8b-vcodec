@@ -43,6 +43,7 @@ typedef uint32_t u32;typedef uint16_t u16;typedef uint64_t dma_addr_t;
 #include "dos_regs.h"
 #include "hevc_regs.h"
 #include "hevc-tiles.h"
+#include "../runtime/meson8b-surface.h"
 ''' + "\n".join(definitions) + r'''
 union rpm_param {struct {u16 slice_type,log2_parallel_merge_level,collocated_from_l0_flag,
  slice_temporal_mvp_enable_flag,dependent_slice_segment_flag,slice_segment_address,
@@ -53,7 +54,7 @@ struct hevc_frame {unsigned slot,cur_slice_idx;u32 ref_num[2],ref_poc_list[2][16
 struct codec_hevc {union rpm_param rpm_param;u32 width,height,lcu_size,lcu_x_num,lcu_y_num,
  curr_poc,col_poc,ldc_flag;dma_addr_t workspace_paddr;struct hevc_tile tile;bool new_tile;};
 struct amvdec_shadow {dma_addr_t paddr;u32 luma;};
-struct amvdec_session {struct amvdec_core *core;void *priv;};
+struct amvdec_session {struct amvdec_core *core;void *priv;bool raw_be64,hevc_64x32;};
 static u32 regs[65536];
 static struct amvdec_shadow slot={.paddr=0x100000,.luma=0x300000};
 static u32 amvdec_read_dos(struct amvdec_core *c,u32 r){(void)c;return regs[r/4];}
@@ -65,7 +66,7 @@ static void codec_hevc_set_mpred_mv(struct amvdec_core *c,struct codec_hevc *h,s
 int main(void) {
  struct amvdec_core core={0};struct codec_hevc h={.width=1920,.height=1080,.lcu_size=64,
  .lcu_x_num=30,.lcu_y_num=17,.tile={.left=7,.top=8,.width=8,.height=9},.new_tile=true,
- .workspace_paddr=0x800000};struct amvdec_session s={&core,&h};struct hevc_frame f={0};
+ .workspace_paddr=0x800000};struct amvdec_session s={.core=&core,.priv=&h};struct hevc_frame f={0};
  h.rpm_param.p.slice_type=I_SLICE;h.rpm_param.p.tiles_flags=3;
  h.rpm_param.p.misc_flag0=1u<<LOOP_FILER_ACROSS_TILES_ENABLED_FLAG_BIT;
  regs[HEVC_MPRED_LT_REF/4]=0xffffffff;
@@ -76,6 +77,15 @@ int main(void) {
  assert(regs[HEVC_MPRED_MV_WR_ROW_JUMP/4]==(30-8)*0x200);
  assert(regs[HEVC_MPRED_CTRL0/4]&MPRED_CTRL0_NEW_TILE);
  codec_hevc_set_sao(&s,&f);
+ assert((regs[HEVC_SAO_CTRL1/4]&0x3ff3)==0x881);
+ assert((regs[HEVCD_IPP_AXIIF_CONFIG/4]&0x3f)==8);
+ s.raw_be64=s.hevc_64x32=true;
+ codec_hevc_set_sao(&s,&f);
+ assert((regs[HEVC_SAO_CTRL1/4]&0x3ff3)==0x2881);
+ assert((regs[HEVCD_IPP_AXIIF_CONFIG/4]&0x3f)==0x28);
+ s.raw_be64=false;codec_hevc_set_sao(&s,&f);
+ assert((regs[HEVC_SAO_CTRL1/4]&0x3ff3)==0x881);
+ assert((regs[HEVCD_IPP_AXIIF_CONFIG/4]&0x3f)==8);
  assert(regs[HEVC_DBLK_CFG9/4]&1);
  assert(regs[HEVC_SAO_CTRL0/4]&BIT(8));
  assert(regs[HEVC_sao_mem_unit/4]==320);

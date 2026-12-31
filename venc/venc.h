@@ -25,6 +25,7 @@
 #include "rate-control.h"
 #include "rate-limit.h"
 #include "sw-mix.h"
+#include "../runtime/meson8b-surface.h"
 
 #define VENC_BITSTREAM_SIZE	0x100000
 #define VENC_MC_SIZE		(4096 * 4)
@@ -49,7 +50,7 @@ struct venc_core {
 	struct venc_ctx *ctx;		/* hardware owner, separate from open handles */
 	struct dentry *debugfs;
 	/* frames read straight from a DMA-BUF / copied into staging, copy time */
-	u64 direct_frames, copied_frames, copy_ns;
+	u64 direct_frames, tiled_input_frames, copied_frames, copy_ns;
 	/* read-only per-frame timing counters, nanoseconds */
 	u64 work_frames, idle_ns, queue_ns, work_ns, activate_ns;
 	u64 stage_ns, input_wait_ns, capture_ns;
@@ -124,6 +125,7 @@ struct venc_ctx {
 	bool force_key;
 	bool require_direct_input;	/* reject a picture that needs staging */
 	bool input_raw_be64;		/* current direct input uses BE64 word order */
+	bool input_64x32;		/* current direct input uses S805 Canvas mode 2 */
 	s32 i_qp, p_qp;			/* fixed QPs; the P QP also seeds rate control */
 	bool rc_enable;			/* V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE */
 	bool rc_restart;		/* reset the rate control before the next picture */

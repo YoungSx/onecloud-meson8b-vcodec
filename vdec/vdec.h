@@ -23,6 +23,7 @@
 #include "vdec_platform.h"
 #include "meson8b-pool.h"
 #include "capture-geometry.h"
+#include "../runtime/meson8b-surface.h"
 
 /* 32 buffers in 3-plane YUV420 */
 #define MAX_CANVAS (32 * 3)
@@ -400,6 +401,7 @@ struct amvdec_session {
 	bool ge2d_capture;
 	bool raw_be64;
 	bool hevc_direct;
+	bool hevc_64x32;
 	bool capture_contiguous;
 	u32 capture_buffers;
 	struct mutex lock; /* cap & out queues lock */

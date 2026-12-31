@@ -24,6 +24,7 @@
 #include <media/v4l2-mem2mem.h>
 #include <media/videobuf2-dma-contig.h>
 #include "../runtime/meson8b-runtime.h"
+#include "../runtime/meson8b-surface.h"
 #include "ge2d-layout.h"
 #include "ge2d-scale.h"
 #include "ge2d-api.h"
@@ -1185,7 +1186,7 @@ static bool ge2d_dmabuf_is_raw_be64(const struct dma_buf *dbuf)
 	return dbuf && dbuf->owner && dbuf->owner->name &&
 	       !strcmp(dbuf->owner->name, "meson_vdec") &&
 	       dbuf->exp_name &&
-	       !strcmp(dbuf->exp_name, "meson8b-raw-be64");
+	       !strcmp(dbuf->exp_name, MESON8B_BE64_LINEAR);
 }
 
 /* Read inputs after their writer; overwrite outputs only after all users. */
@@ -1197,9 +1198,13 @@ static int ge2d_wait_buffer(struct vb2_buffer *buffer)
 	if (buffer->memory != V4L2_MEMORY_DMABUF)
 		return 0;
 	for (i = 0; i < buffer->num_planes; i++) {
-		long ret = dma_resv_wait_timeout(buffer->planes[i].dbuf->resv, write,
-						true, msecs_to_jiffies(1000));
+		struct dma_buf *dbuf = buffer->planes[i].dbuf;
+		long ret;
 
+		/* The public GE2D queue only negotiates linear pixels. */
+		if (dbuf->exp_name && !strcmp(dbuf->exp_name, MESON8B_BE64_64X32))
+			return -EINVAL;
+		ret = dma_resv_wait_timeout(dbuf->resv, write, true, msecs_to_jiffies(1000));
 		if (ret <= 0)
 			return ret ? ret : -ETIMEDOUT;
 	}

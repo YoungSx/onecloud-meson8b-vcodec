@@ -5,6 +5,15 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.60
+
+- Use the S805 64×32 memory layout for negotiated direct 1080p HEVC input.
+  The decoder writes and reads its references in the same layout that the
+  H.264 encoder reads. The launcher checks both drivers and otherwise keeps
+  linear sharing. Clock, bitrate, QP, GOP and frame-pool settings are unchanged.
+- Expose `tiled_input_frames` in the encoder's debugfs counters so a direct
+  transfer can be distinguished from a tiled direct transfer.
+
 ## v0.6.59
 
 - Extend HEVC-to-H.264 decoder surface sharing to eligible unscaled 1920×1080
