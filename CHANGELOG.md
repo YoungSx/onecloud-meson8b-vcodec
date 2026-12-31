@@ -5,6 +5,19 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.57 — 2026-12-31
+
+- Store the encoder's two private H.264 FULL reference surfaces in 32×32
+  Canvas tiles for strict direct-input sessions at 1920×1080. Keep input
+  surfaces, reference allocation sizes, clock rates, and rate control
+  unchanged. Other sizes, ordinary input, JPEG, and SW_MIX keep their
+  existing layouts.
+- In three paired 1800-frame trials on the S805, the OpenList median fell
+  from 43.84 s to 37.28 s. Steady-state P-frame command-to-IRQ median fell
+  from 19.42 ms to 15.07 ms in the separate traced runs. See the
+  [hardware validation record](docs/validation-records.md#h264-编码参考帧分块与解码并发12-31)
+  for the quality checks and limits.
+
 ## v0.6.56 — 2026-12-30
 
 - Fix JPEG `VENC_STREAM` cache coherency regression (`venc/venc.c`): keep
