@@ -13,7 +13,14 @@ MIB = 1024 * KIB
 PAGE = 4 * KIB
 SHARED_CAPTURE_BUFFERS = 5
 HEVC_MAX_POOL_SLOTS = 16
-HEVC_DIRECT_SIZE = (1280, 720)
+HEVC_DIRECT_1080P_SIZE = (1920, 1080)
+
+
+def hevc_direct_geometry(source, coded, origin=(0, 0)):
+    """Match the decoder's raw canvas to the encoder's visible input."""
+    return origin == (0, 0) and (
+        source == coded == (1280, 720) or
+        source == HEVC_DIRECT_1080P_SIZE and coded in (source, (1920, 1088)))
 
 
 def align(value, alignment):
@@ -66,7 +73,7 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
         decoder_frames = surface_bytes(coded) * dpb_slots
     elif decoder == 'hevc' and 1 <= dpb_slots <= HEVC_MAX_POOL_SLOTS and not h264_mv_refs:
         if raw_be64:
-            if (source != HEVC_DIRECT_SIZE or coded != source or capture != source or
+            if (not hevc_direct_geometry(source, coded) or capture != source or
                     dpb_slots + capture_buffers > HEVC_MAX_POOL_SLOTS or retained or
                     capture_buffers != SHARED_CAPTURE_BUFFERS):
                 raise ValueError('unsupported HEVC direct geometry or pool size')
@@ -209,7 +216,7 @@ def parameter_sets(trace, decoder, *, h264_extra_buffers=2):
         # A same-size SPS replacement can still change CTU size or references.
         # Allow repeated identical parameter sets, including the MP4 extradata.
         item['hevc_direct'] = (
-            item['source'] == item['coded'] == HEVC_DIRECT_SIZE and item['origin'] == (0, 0)
+            hevc_direct_geometry(item['source'], item['coded'], item['origin'])
             and item['dpb_slots'] + SHARED_CAPTURE_BUFFERS <= HEVC_MAX_POOL_SLOTS
             and sets[0].get('general_profile_idc') == 1
             and all(fields == sets[0] for fields in sets))

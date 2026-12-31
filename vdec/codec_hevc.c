@@ -1670,14 +1670,20 @@ static int codec_hevc_process_rpm(struct amvdec_session *sess)
 		src_changed |= HEVC_REFERENCE_CHANGE;
 
 	if (sess->raw_be64) {
+		bool layout_720p = hevc->width == 1280 && hevc->height == 720 &&
+				   dst_width == 1280 && dst_height == 720;
+		bool layout_1080p = hevc->width == 1920 && dst_width == 1920 &&
+				    dst_height == 1080 &&
+				    (hevc->height == 1080 || hevc->height == 1088);
+
 		/*
-		 * The raw queue exports the native canvas layout for this geometry.
+		 * The encoder's 1080p canvas reads 1088 rows at the same stride.
+		 * A bottom-only 8-row conformance crop needs no address offset.
 		 * Do not renegotiate that layout while hardware can still read it.
 		 * Each dequeued CAPTURE buffer can hold one slot outside the DPB.
 		 * Include those slots in the initial allocation and all DPB growth.
 		 */
-		if (hevc->width != 1280 || hevc->height != 720 ||
-		    dst_width != hevc->width || dst_height != hevc->height ||
+		if ((!layout_720p && !layout_1080p) ||
 		    sess->crop_left || sess->crop_top || sess->rotation ||
 		    (hevc->lcu_size && src_changed) ||
 		    hevc->dpb_size + sess->capture_buffers > HEVC_MAX_DPB_SIZE)

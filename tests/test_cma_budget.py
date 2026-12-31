@@ -162,9 +162,38 @@ class CmaBudgetTests(unittest.TestCase):
         self.assertEqual(direct['decoder_motion_vectors'], 16 * 0x40000)
         self.assertEqual(direct['decoder_capture'], 0)
         for source, capture, slots in ((size, size, 12), (size, (640, 360), 6),
-                                       ((1920, 1080), (1920, 1080), 6)):
+                                       ((1920, 1088), (1920, 1088), 6)):
             with self.assertRaisesRegex(ValueError, 'unsupported HEVC direct'):
                 CMA.budget('hevc', source, capture, dpb_slots=slots, raw_be64=True)
+
+    def test_1080p_direct_admits_only_a_matching_canvas_and_checks_cma(self):
+        size = (1920, 1080)
+        fields = self.hevc_fields(general_profile_idc=1)
+        for height, top, bottom, right, eligible in (
+                (1080, 0, 0, 0, True), (1088, 0, 4, 0, True),
+                (1088, 4, 0, 0, False), (1088, 0, 0, 0, False),
+                (1088, 0, 4, 2, False), (1088, 0, 2, 0, False)):
+            with self.subTest(height=height, top=top, bottom=bottom, right=right):
+                item, = CMA.parameter_sets(self.trace(fields | {
+                    'pic_height_in_luma_samples': height, 'conf_win_top_offset': top,
+                    'conf_win_bottom_offset': bottom, 'conf_win_right_offset': right,
+                }), 'hevc')
+                self.assertEqual(item['hevc_direct'], eligible)
+                if eligible:
+                    alloc = CMA.budget('hevc', size, size, coded=(1920, height),
+                                       dpb_slots=6, raw_be64=True)['allocations_bytes']
+                    self.assertEqual(alloc['decoder_reference_surfaces'], 33 * CMA.MIB)
+                    self.assertEqual(alloc['decoder_motion_vectors'], 11 * 0x40000)
+                    self.assertEqual(alloc['decoder_capture'], 0)
+        item, = CMA.parameter_sets(self.trace(fields), 'hevc')
+        scan = {'decoder': 'hevc', 'staged_output_bytes': 65536, 'cma_bytes': 64 * CMA.MIB,
+                'reserve_bytes': 8 * CMA.MIB, 'parameter_sets': [item | {'dpb_slots': 8}]}
+        # GE2D fits the same reserve; the additional MV allocation tips raw over.
+        raw = CMA.capture_budget(scan, None, encoder_staging=False, raw_be64=True)
+        ge2d = CMA.capture_budget(scan, None, encoder_staging=False, raw_be64=False)
+        self.assertEqual(raw['total_bytes'] - ge2d['total_bytes'], 5 * 0x40000)
+        self.assertTrue(ge2d['admissible'])
+        self.assertFalse(raw['admissible'])
 
     def test_bad_sps_probe_errors_and_changed_input_are_rejected(self):
         fields = self.hevc_fields()

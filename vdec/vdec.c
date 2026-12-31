@@ -33,6 +33,7 @@
 #define V4L2_CID_MESON8B_CAPTURE_SIZE (V4L2_CID_USER_BASE + 0x2000)
 #define V4L2_CID_MESON8B_SHARED_CAPTURE (V4L2_CID_USER_BASE + 0x2002)
 #define V4L2_CID_MESON8B_HEVC_DIRECT (V4L2_CID_USER_BASE + 0x2003)
+#define V4L2_CID_MESON8B_HEVC_DIRECT_1080P (V4L2_CID_USER_BASE + 0x2004)
 
 static bool capture_ge2d;
 module_param(capture_ge2d, bool, 0444);
@@ -1832,6 +1833,17 @@ static const struct v4l2_ctrl_config vdec_hevc_direct_ctrl = {
 	.step = 1,
 };
 
+/* Keep the writable control compatible with launchers that only know 720p. */
+static const struct v4l2_ctrl_config vdec_hevc_direct_1080p_ctrl = {
+	.id = V4L2_CID_MESON8B_HEVC_DIRECT_1080P,
+	.name = "Meson8b HEVC direct 1080p",
+	.type = V4L2_CTRL_TYPE_BOOLEAN,
+	.max = 1,
+	.step = 1,
+	.def = 1,
+	.flags = V4L2_CTRL_FLAG_READ_ONLY,
+};
+
 static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 			  struct vb2_queue *dst_vq)
 {
@@ -1881,7 +1893,7 @@ static int vdec_init_ctrls(struct amvdec_session *sess)
 	struct v4l2_ctrl_handler *ctrl_handler = &sess->ctrl_handler;
 	int ret;
 
-	ret = v4l2_ctrl_handler_init(ctrl_handler, 5);
+	ret = v4l2_ctrl_handler_init(ctrl_handler, 6);
 	if (ret)
 		return ret;
 
@@ -1898,8 +1910,10 @@ static int vdec_init_ctrls(struct amvdec_session *sess)
 	if (capture_shared && sess->core->ge2d_dev)
 		v4l2_ctrl_new_custom(ctrl_handler, &vdec_shared_capture_ctrl, NULL);
 	if (capture_shared && capture_raw_be64 && sess->core->ge2d_dev &&
-	    sess->core->platform->revision == VDEC_REVISION_MESON8B)
+	    sess->core->platform->revision == VDEC_REVISION_MESON8B) {
 		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_ctrl, NULL);
+		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_1080p_ctrl, NULL);
+	}
 
 	ret = ctrl_handler->error;
 	if (ret) {

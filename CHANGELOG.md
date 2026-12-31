@@ -5,6 +5,14 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.59
+
+- Extend HEVC-to-H.264 decoder surface sharing to eligible unscaled 1920×1080
+  MP4 streams, including 1920×1088 coded input with an eight-row bottom crop.
+  A read-only decoder capability lets the launcher keep GE2D on older
+  modules. Changes in geometry, crops that move the picture origin, scaling
+  and sessions that exceed the direct path's CMA budget are excluded.
+
 ## v0.6.58
 
 - Share the decoder's native DMA-BUF surfaces directly with the H.264 encoder

@@ -24,8 +24,10 @@ or realtime throughput guarantee is provided. See
 
 Installation and rollback use complete, checksum-verified packages. In
 `auto-be64`, the shared launcher can pass unscaled H.264 and eligible fixed
-1280×720 HEVC Main 8-bit frames directly from the decoder to the encoder.
-Other admitted HEVC streams use GE2D. Ordinary FFmpeg sessions retain NEON.
+720p or 1080p HEVC Main 8-bit frames directly from the decoder to the encoder.
+The 1080p path also accepts 1088 coded rows with an eight-row bottom crop
+when the decoder advertises support. Other admitted HEVC streams use GE2D.
+Ordinary FFmpeg sessions retain NEON.
 See the [deployment snapshot](docs/rollout-status.md) for the version actually
 running on the board, hardware measurements and remaining limits.
 

@@ -136,6 +136,28 @@ int main(void){
  h.rpm_param.p.log2_diff_max_min_coding_block_size=2;
  queued_geometry.height=718;
  assert(codec_hevc_process_rpm(&s)==-EOPNOTSUPP);
+ /* 1080p can read the same canvas with or without an 8-row bottom crop. */
+ for(u32 rows=1080;rows<=1088;rows+=8){
+  h=(struct codec_hevc){0};
+  h.rpm_param.p.pic_width_in_luma_samples=1920;
+  h.rpm_param.p.pic_height_in_luma_samples=rows;
+  h.rpm_param.p.log2_diff_max_min_coding_block_size=3;
+  h.rpm_param.p.m_temporalId=1;
+  queued_geometry=(struct hevc_sps_geometry){.coded_width=1920,.coded_height=rows,.width=1920,.height=1080,.dpb=5};
+  assert(codec_hevc_process_rpm(&s)>0&&h.dpb_size==11&&h.dst_height==1080);
+  assert(!codec_hevc_process_rpm(&s)&&h.dpb_size==11);
+  if(rows==1088){
+   queued_geometry.top=8;
+   assert(codec_hevc_process_rpm(&s)==-EOPNOTSUPP);
+   queued_geometry.top=0;
+   queued_geometry.height=1088;
+   assert(codec_hevc_process_rpm(&s)==-EOPNOTSUPP);
+  }else{
+   h.rpm_param.p.pic_height_in_luma_samples=1088;
+   queued_geometry.coded_height=1088;
+   assert(codec_hevc_process_rpm(&s)==-EOPNOTSUPP);
+  }
+ }
  return 0;}
 '''
         with tempfile.TemporaryDirectory() as directory:

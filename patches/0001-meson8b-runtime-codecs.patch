@@ -1417,7 +1417,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_hevc.c
-@@ -0,0 +1,1985 @@
+@@ -0,0 +1,1991 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 Maxime Jourdan <mjourdan@baylibre.com>
@@ -3090,14 +3090,20 @@
 +		src_changed |= HEVC_REFERENCE_CHANGE;
 +
 +	if (sess->raw_be64) {
++		bool layout_720p = hevc->width == 1280 && hevc->height == 720 &&
++				   dst_width == 1280 && dst_height == 720;
++		bool layout_1080p = hevc->width == 1920 && dst_width == 1920 &&
++				    dst_height == 1080 &&
++				    (hevc->height == 1080 || hevc->height == 1088);
++
 +		/*
-+		 * The raw queue exports the native canvas layout for this geometry.
++		 * The encoder's 1080p canvas reads 1088 rows at the same stride.
++		 * A bottom-only 8-row conformance crop needs no address offset.
 +		 * Do not renegotiate that layout while hardware can still read it.
 +		 * Each dequeued CAPTURE buffer can hold one slot outside the DPB.
 +		 * Include those slots in the initial allocation and all DPB growth.
 +		 */
-+		if (hevc->width != 1280 || hevc->height != 720 ||
-+		    dst_width != hevc->width || dst_height != hevc->height ||
++		if ((!layout_720p && !layout_1080p) ||
 +		    sess->crop_left || sess->crop_top || sess->rotation ||
 +		    (hevc->lcu_size && src_changed) ||
 +		    hevc->dpb_size + sess->capture_buffers > HEVC_MAX_DPB_SIZE)
@@ -21193,7 +21199,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,2302 @@
+@@ -0,0 +1,2316 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -21229,6 +21235,7 @@
 +#define V4L2_CID_MESON8B_CAPTURE_SIZE (V4L2_CID_USER_BASE + 0x2000)
 +#define V4L2_CID_MESON8B_SHARED_CAPTURE (V4L2_CID_USER_BASE + 0x2002)
 +#define V4L2_CID_MESON8B_HEVC_DIRECT (V4L2_CID_USER_BASE + 0x2003)
++#define V4L2_CID_MESON8B_HEVC_DIRECT_1080P (V4L2_CID_USER_BASE + 0x2004)
 +
 +static bool capture_ge2d;
 +module_param(capture_ge2d, bool, 0444);
@@ -23028,6 +23035,17 @@
 +	.step = 1,
 +};
 +
++/* Keep the writable control compatible with launchers that only know 720p. */
++static const struct v4l2_ctrl_config vdec_hevc_direct_1080p_ctrl = {
++	.id = V4L2_CID_MESON8B_HEVC_DIRECT_1080P,
++	.name = "Meson8b HEVC direct 1080p",
++	.type = V4L2_CTRL_TYPE_BOOLEAN,
++	.max = 1,
++	.step = 1,
++	.def = 1,
++	.flags = V4L2_CTRL_FLAG_READ_ONLY,
++};
++
 +static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 +			  struct vb2_queue *dst_vq)
 +{
@@ -23077,7 +23095,7 @@
 +	struct v4l2_ctrl_handler *ctrl_handler = &sess->ctrl_handler;
 +	int ret;
 +
-+	ret = v4l2_ctrl_handler_init(ctrl_handler, 5);
++	ret = v4l2_ctrl_handler_init(ctrl_handler, 6);
 +	if (ret)
 +		return ret;
 +
@@ -23094,8 +23112,10 @@
 +	if (capture_shared && sess->core->ge2d_dev)
 +		v4l2_ctrl_new_custom(ctrl_handler, &vdec_shared_capture_ctrl, NULL);
 +	if (capture_shared && capture_raw_be64 && sess->core->ge2d_dev &&
-+	    sess->core->platform->revision == VDEC_REVISION_MESON8B)
++	    sess->core->platform->revision == VDEC_REVISION_MESON8B) {
 +		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_ctrl, NULL);
++		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_1080p_ctrl, NULL);
++	}
 +
 +	ret = ctrl_handler->error;
 +	if (ret) {

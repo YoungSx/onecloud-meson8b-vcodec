@@ -3,6 +3,7 @@ import importlib.util
 import copy
 import ctypes
 from ctypes.util import find_library
+import errno
 import fcntl
 import io
 import os
@@ -596,6 +597,36 @@ class SharedTranscodeTests(unittest.TestCase):
                         argv = execute.call_args.args[1]
                         self.assertEqual(any('meson8b_hevc_direct=1' in arg for arg in argv), selected)
                         self.assertEqual(query.called, scale in (None, '1280x720') and verified and capacity == 64)
+
+    def test_1080p_requires_explicit_decoder_capability(self):
+        with tempfile.TemporaryDirectory() as directory:
+            device = Path(directory) / 'video'
+            device.touch()
+            for version, queried, expected in (
+                    ('old', (1280, 720), True), ('old', (1920, 1080), False),
+                    ('new', (1280, 720), True), ('new', (1920, 1080), True),
+                    ('wrong_flags', (1920, 1080), False),
+                    ('wrong_default', (1920, 1080), False)):
+                def query(fd, request, buffer, mutate):
+                    control, = shared.struct.unpack_from('=I', buffer)
+                    self.assertEqual(request, 0xc0445624)
+                    self.assertTrue(mutate)
+                    if control == shared.HEVC_DIRECT_ID:
+                        label, default, flags = b'Meson8b HEVC direct', 0, 0
+                    else:
+                        self.assertEqual(control, shared.HEVC_DIRECT_1080P_ID)
+                        if version == 'old':
+                            raise OSError(errno.EINVAL, 'control unavailable')
+                        label = b'Meson8b HEVC direct 1080p'
+                        default = int(version != 'wrong_default')
+                        flags = 0x04 if version != 'wrong_flags' else 0
+                    buffer[:] = shared.struct.pack('=II32siiiiIII', control, 2, label,
+                                                   0, 1, 1, default, flags, 0, 0)
+
+                with self.subTest(version=version, queried=queried), \
+                        patch.object(shared.fcntl, 'ioctl', side_effect=query) as ioctl:
+                    self.assertEqual(shared.supports_hevc_direct(device, queried), expected)
+                    self.assertEqual(ioctl.call_count, 1 if queried == (1280, 720) else 2)
 
     def test_explicit_gop_overrides_the_existing_two_second_default(self):
         args = SimpleNamespace(gst_launch='gst-launch-1.0', input=Path('/input.mp4'),

@@ -24,6 +24,7 @@ import time
 CMA = runpy.run_path(str(Path(__file__).with_name('cma-budget.py')))
 DIRECT_INPUT_ID = 0x00982901
 HEVC_DIRECT_ID = 0x00982903
+HEVC_DIRECT_1080P_ID = 0x00982904
 
 
 def _stat_identity(path):
@@ -362,22 +363,29 @@ def require_direct_input(device):
         raise ValueError('encoder requires readable and writable Meson8b direct input control')
 
 
-def supports_hevc_direct(device):
+def _query_hevc_direct_control(fd, identifier, name, *, read_only=False):
     query = bytearray(68)
-    struct.pack_into('=I', query, 0, HEVC_DIRECT_ID)
-    with open(device, 'rb+', buffering=0) as decoder:
-        try:
-            fcntl.ioctl(decoder.fileno(), 0xc0445624, query, True)
-        except OSError as error:
-            if error.errno in (errno.EINVAL, errno.ENOTTY):
-                return False
-            raise
-    identifier, kind, name, minimum, maximum, step, default, flags, _, _ = \
+    struct.pack_into('=I', query, 0, identifier)
+    try:
+        fcntl.ioctl(fd, 0xc0445624, query, True)
+    except OSError as error:
+        if error.errno in (errno.EINVAL, errno.ENOTTY):
+            return False
+        raise
+    ident, kind, label, minimum, maximum, step, default, flags, _, _ = \
         struct.unpack('=II32siiiiIII', query)
-    return (identifier == HEVC_DIRECT_ID and kind == 2
-            and name.split(b'\0', 1)[0] == b'Meson8b HEVC direct'
-            and (minimum, maximum, step, default) == (0, 1, 1, 0)
-            and not flags & 0x57)
+    return (ident == identifier and kind == 2 and label.split(b'\0', 1)[0] == name
+            and (minimum, maximum, step, default) == (0, 1, 1, int(read_only))
+            and (flags & 0x57) == (0x04 if read_only else 0))
+
+
+def supports_hevc_direct(device, size):
+    with open(device, 'rb+', buffering=0) as decoder:
+        fd = decoder.fileno()
+        return (_query_hevc_direct_control(fd, HEVC_DIRECT_ID, b'Meson8b HEVC direct')
+                and (size != CMA['HEVC_DIRECT_1080P_SIZE'] or
+                     _query_hevc_direct_control(fd, HEVC_DIRECT_1080P_ID,
+                                                b'Meson8b HEVC direct 1080p', read_only=True)))
 
 
 def validate_stream_launcher(launcher):
@@ -808,7 +816,7 @@ def main():
         direct = CMA['capture_budget'](plan, None, encoder_staging=False, raw_be64=True)
         if direct['admissible']:
             args.decoder_device = video_device('meson-video-decoder')
-            if supports_hevc_direct(args.decoder_device):
+            if supports_hevc_direct(args.decoder_device, source_size):
                 args.hevc_direct, plan = True, direct
     if not plan['admissible']:
         raise ValueError('shared chain exceeds its CMA budget with the reserved margin')
