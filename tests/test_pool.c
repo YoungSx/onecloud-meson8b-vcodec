@@ -101,10 +101,29 @@ static void driver_owned(void)
 	assert(meson8b_pool_take(&pool) == 5);
 }
 
+static void consumer_owned(void)
+{
+	struct meson8b_pool pool;
+	u32 holds[MESON8B_POOL_MAX] = {};
+
+	assert(!meson8b_pool_reset(&pool, 2));
+	assert(meson8b_pool_take_unheld(&pool, holds) == 0);
+	assert(!meson8b_pool_push(&pool, 0));
+	assert(meson8b_pool_take_unheld(&pool, holds) == 1);
+	assert(!meson8b_pool_release(&pool, 0));
+	assert(meson8b_pool_take_unheld(&pool, holds) == -1);
+	holds[0]++;
+	assert(meson8b_pool_pop(&pool) == 0);
+	assert(meson8b_pool_take_unheld(&pool, holds) == -1);
+	holds[0]--;
+	assert(meson8b_pool_take_unheld(&pool, holds) == 0);
+}
+
 int main(void)
 {
 	firmware_owned();
 	driver_owned();
+	consumer_owned();
 	puts("pool: ok");
 	return 0;
 }

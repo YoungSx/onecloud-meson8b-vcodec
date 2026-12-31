@@ -758,7 +758,8 @@ int amvdec_pool_take(struct amvdec_session *sess)
 	int slot;
 
 	mutex_lock(&sess->pool.lock);
-	slot = meson8b_pool_take(&sess->pool.state);
+	slot = meson8b_pool_take_unheld(&sess->pool.state,
+				       sess->pool.slot_holds);
 	mutex_unlock(&sess->pool.lock);
 	return slot < 0 ? -EAGAIN : slot;
 }
@@ -847,8 +848,10 @@ static void amvdec_pool_deliver_locked(struct amvdec_session *sess)
 				container_of(vbuf, struct amvdec_vb2_buffer, vb);
 			struct amvdec_pool_backing *b = pool->backing[slot];
 
-			if (!b || !codec_ops->recycle ||
-			    sess->fmt_out->pixfmt != V4L2_PIX_FMT_H264 ||
+			if (!b ||
+			    (sess->fmt_out->pixfmt != V4L2_PIX_FMT_HEVC &&
+			     (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H264 ||
+			      !codec_ops->recycle)) ||
 			    pic->geo.crop_left || pic->geo.crop_top ||
 			    capture.width != pic->geo.width ||
 			    capture.height != pic->geo.height ||

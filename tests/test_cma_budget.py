@@ -144,6 +144,28 @@ class CmaBudgetTests(unittest.TestCase):
             self.assertEqual(plan['parameter_sets'][0]['dpb_slots'], 16)
             self.assertFalse(plan['admissible'])
 
+    def test_hevc_direct_admission_requires_fixed_sps_and_budgets_all_pool_slots(self):
+        size = (1280, 720)
+        fields = self.hevc_fields(pic_width_in_luma_samples=1280,
+                                  pic_height_in_luma_samples=720,
+                                  conf_win_bottom_offset=0, general_profile_idc=1,
+                                  log2_diff_max_min_luma_coding_block_size=2)
+        trace = self.trace(fields)
+        self.assertTrue(CMA.parameter_sets(trace * 2, 'hevc')[0]['hevc_direct'])
+        changed = fields | {'log2_diff_max_min_luma_coding_block_size': 3}
+        self.assertFalse(CMA.parameter_sets(trace + self.trace(changed), 'hevc')[0]['hevc_direct'])
+        for changes in ({'general_profile_idc': 3}, {'pic_height_in_luma_samples': 1080},
+                        {'conf_win_bottom_offset': 2}, {'sps_max_dec_pic_buffering_minus1[0]': 10}):
+            self.assertFalse(CMA.parameter_sets(self.trace(fields | changes), 'hevc')[0]['hevc_direct'])
+        direct = CMA.budget('hevc', size, size, dpb_slots=11, raw_be64=True)['allocations_bytes']
+        self.assertEqual(direct['decoder_reference_surfaces'], 16 * CMA.surface_bytes(size, 64))
+        self.assertEqual(direct['decoder_motion_vectors'], 16 * 0x40000)
+        self.assertEqual(direct['decoder_capture'], 0)
+        for source, capture, slots in ((size, size, 12), (size, (640, 360), 6),
+                                       ((1920, 1080), (1920, 1080), 6)):
+            with self.assertRaisesRegex(ValueError, 'unsupported HEVC direct'):
+                CMA.budget('hevc', source, capture, dpb_slots=slots, raw_be64=True)
+
     def test_bad_sps_probe_errors_and_changed_input_are_rejected(self):
         fields = self.hevc_fields()
         for broken in [fields | {'chroma_format_idc': 2},

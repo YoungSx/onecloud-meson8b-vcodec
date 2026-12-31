@@ -1417,7 +1417,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_hevc.c
-@@ -0,0 +1,1969 @@
+@@ -0,0 +1,1985 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 Maxime Jourdan <mjourdan@baylibre.com>
@@ -3088,6 +3088,22 @@
 +
 +	if (lcu_size != hevc->lcu_size || is_10bit != hevc->is_10bit)
 +		src_changed |= HEVC_REFERENCE_CHANGE;
++
++	if (sess->raw_be64) {
++		/*
++		 * The raw queue exports the native canvas layout for this geometry.
++		 * Do not renegotiate that layout while hardware can still read it.
++		 * Each dequeued CAPTURE buffer can hold one slot outside the DPB.
++		 * Include those slots in the initial allocation and all DPB growth.
++		 */
++		if (hevc->width != 1280 || hevc->height != 720 ||
++		    dst_width != hevc->width || dst_height != hevc->height ||
++		    sess->crop_left || sess->crop_top || sess->rotation ||
++		    (hevc->lcu_size && src_changed) ||
++		    hevc->dpb_size + sess->capture_buffers > HEVC_MAX_DPB_SIZE)
++			return -EOPNOTSUPP;
++		hevc->dpb_size += sess->capture_buffers;
++	}
 +
 +	hevc->dst_width = dst_width;
 +	hevc->dst_height = dst_height;
@@ -19244,7 +19260,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,1066 @@
+@@ -0,0 +1,1069 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -20005,7 +20021,8 @@
 +	int slot;
 +
 +	mutex_lock(&sess->pool.lock);
-+	slot = meson8b_pool_take(&sess->pool.state);
++	slot = meson8b_pool_take_unheld(&sess->pool.state,
++				       sess->pool.slot_holds);
 +	mutex_unlock(&sess->pool.lock);
 +	return slot < 0 ? -EAGAIN : slot;
 +}
@@ -20094,8 +20111,10 @@
 +				container_of(vbuf, struct amvdec_vb2_buffer, vb);
 +			struct amvdec_pool_backing *b = pool->backing[slot];
 +
-+			if (!b || !codec_ops->recycle ||
-+			    sess->fmt_out->pixfmt != V4L2_PIX_FMT_H264 ||
++			if (!b ||
++			    (sess->fmt_out->pixfmt != V4L2_PIX_FMT_HEVC &&
++			     (sess->fmt_out->pixfmt != V4L2_PIX_FMT_H264 ||
++			      !codec_ops->recycle)) ||
 +			    pic->geo.crop_left || pic->geo.crop_top ||
 +			    capture.width != pic->geo.width ||
 +			    capture.height != pic->geo.height ||
@@ -20340,7 +20359,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-pool.h
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,117 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON8B_POOL_H
 +#define MESON8B_POOL_H
@@ -20380,17 +20399,25 @@
 +}
 +
 +/* A free slot for a new picture, or -1 while every slot is busy. */
-+static inline int meson8b_pool_take(struct meson8b_pool *pool)
++static inline int meson8b_pool_take_unheld(struct meson8b_pool *pool,
++					  const u32 *holds)
 +{
 +	u32 slot;
 +
 +	for (slot = 0; slot < pool->count; slot++) {
 +		if ((pool->decoder | pool->waiting) & (1u << slot))
 +			continue;
++		if (holds && holds[slot])
++			continue;
 +		pool->decoder |= 1u << slot;
 +		return slot;
 +	}
 +	return -1;
++}
++
++static inline int meson8b_pool_take(struct meson8b_pool *pool)
++{
++	return meson8b_pool_take_unheld(pool, 0);
 +}
 +
 +/* The decoder no longer references @slot. */
@@ -21166,7 +21193,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,2280 @@
+@@ -0,0 +1,2302 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -21201,6 +21228,7 @@
 +#define SIZE_VIFIFO SZ_16M
 +#define V4L2_CID_MESON8B_CAPTURE_SIZE (V4L2_CID_USER_BASE + 0x2000)
 +#define V4L2_CID_MESON8B_SHARED_CAPTURE (V4L2_CID_USER_BASE + 0x2002)
++#define V4L2_CID_MESON8B_HEVC_DIRECT (V4L2_CID_USER_BASE + 0x2003)
 +
 +static bool capture_ge2d;
 +module_param(capture_ge2d, bool, 0444);
@@ -22856,8 +22884,10 @@
 +	return capture_raw_be64 &&
 +		sess->core->platform->revision == VDEC_REVISION_MESON8B &&
 +		sess->fmt_out &&
-+		sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 &&
-+		sess->fmt_out->codec_ops->recycle &&
++		((sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 &&
++		  sess->fmt_out->codec_ops->recycle) ||
++		 (sess->fmt_out->pixfmt == V4L2_PIX_FMT_HEVC &&
++		  sess->hevc_direct)) &&
 +		!sess->rotation &&
 +		!(sess->ctrl_capture_size && sess->ctrl_capture_size->cur.val);
 +}
@@ -22936,10 +22966,11 @@
 +		}
 +		return 0;
 +	}
-+	case V4L2_CID_MESON8B_SHARED_CAPTURE: {
++	case V4L2_CID_MESON8B_SHARED_CAPTURE:
++	case V4L2_CID_MESON8B_HEVC_DIRECT: {
 +		struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
 +		struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
-+		bool want_raw;
++		bool enable;
 +
 +		if (!capture_shared || !sess->core->ge2d_dev)
 +			return -EOPNOTSUPP;
@@ -22950,8 +22981,14 @@
 +			mutex_unlock(&sess->lock);
 +			return -EBUSY;
 +		}
-+		want_raw = !!ctrl->val && vdec_raw_be64_supported(sess);
-+		vdec_apply_shared_capture(sess, src, dst, !!ctrl->val, want_raw);
++		if (ctrl->id == V4L2_CID_MESON8B_HEVC_DIRECT) {
++			sess->hevc_direct = ctrl->val;
++			enable = sess->ge2d_capture || sess->raw_be64;
++		} else {
++			enable = ctrl->val;
++		}
++		vdec_apply_shared_capture(sess, src, dst, enable,
++					  vdec_raw_be64_supported(sess));
 +		mutex_unlock(&sess->lock);
 +		return 0;
 +	}
@@ -22977,6 +23014,15 @@
 +	.ops = &vdec_ctrl_ops,
 +	.id = V4L2_CID_MESON8B_SHARED_CAPTURE,
 +	.name = "Meson8b shared capture",
++	.type = V4L2_CTRL_TYPE_BOOLEAN,
++	.max = 1,
++	.step = 1,
++};
++
++static const struct v4l2_ctrl_config vdec_hevc_direct_ctrl = {
++	.ops = &vdec_ctrl_ops,
++	.id = V4L2_CID_MESON8B_HEVC_DIRECT,
++	.name = "Meson8b HEVC direct",
 +	.type = V4L2_CTRL_TYPE_BOOLEAN,
 +	.max = 1,
 +	.step = 1,
@@ -23031,7 +23077,7 @@
 +	struct v4l2_ctrl_handler *ctrl_handler = &sess->ctrl_handler;
 +	int ret;
 +
-+	ret = v4l2_ctrl_handler_init(ctrl_handler, 4);
++	ret = v4l2_ctrl_handler_init(ctrl_handler, 5);
 +	if (ret)
 +		return ret;
 +
@@ -23047,6 +23093,9 @@
 +			v4l2_ctrl_new_custom(ctrl_handler, &vdec_capture_size_ctrl, NULL);
 +	if (capture_shared && sess->core->ge2d_dev)
 +		v4l2_ctrl_new_custom(ctrl_handler, &vdec_shared_capture_ctrl, NULL);
++	if (capture_shared && capture_raw_be64 && sess->core->ge2d_dev &&
++	    sess->core->platform->revision == VDEC_REVISION_MESON8B)
++		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_ctrl, NULL);
 +
 +	ret = ctrl_handler->error;
 +	if (ret) {
@@ -23449,7 +23498,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,475 @@
+@@ -0,0 +1,476 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -23851,6 +23900,7 @@
 +	struct v4l2_ctrl *ctrl_capture_size;
 +	bool ge2d_capture;
 +	bool raw_be64;
++	bool hevc_direct;
 +	bool capture_contiguous;
 +	u32 capture_buffers;
 +	struct mutex lock; /* cap & out queues lock */

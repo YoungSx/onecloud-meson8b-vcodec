@@ -399,6 +399,7 @@ struct amvdec_session {
 	struct v4l2_ctrl *ctrl_capture_size;
 	bool ge2d_capture;
 	bool raw_be64;
+	bool hevc_direct;
 	bool capture_contiguous;
 	u32 capture_buffers;
 	struct mutex lock; /* cap & out queues lock */

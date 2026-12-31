@@ -23,6 +23,7 @@ import time
 
 CMA = runpy.run_path(str(Path(__file__).with_name('cma-budget.py')))
 DIRECT_INPUT_ID = 0x00982901
+HEVC_DIRECT_ID = 0x00982903
 
 
 def _stat_identity(path):
@@ -361,6 +362,24 @@ def require_direct_input(device):
         raise ValueError('encoder requires readable and writable Meson8b direct input control')
 
 
+def supports_hevc_direct(device):
+    query = bytearray(68)
+    struct.pack_into('=I', query, 0, HEVC_DIRECT_ID)
+    with open(device, 'rb+', buffering=0) as decoder:
+        try:
+            fcntl.ioctl(decoder.fileno(), 0xc0445624, query, True)
+        except OSError as error:
+            if error.errno in (errno.EINVAL, errno.ENOTTY):
+                return False
+            raise
+    identifier, kind, name, minimum, maximum, step, default, flags, _, _ = \
+        struct.unpack('=II32siiiiIII', query)
+    return (identifier == HEVC_DIRECT_ID and kind == 2
+            and name.split(b'\0', 1)[0] == b'Meson8b HEVC direct'
+            and (minimum, maximum, step, default) == (0, 1, 1, 0)
+            and not flags & 0x57)
+
+
 def validate_stream_launcher(launcher):
     result = subprocess.run([launcher, '--meson8b-direct-contract'], check=True,
                             capture_output=True, text=True, timeout=5)
@@ -435,6 +454,8 @@ def gst_command(args, video, audio, rate, output_size=None):
     decoder_controls = []
     if getattr(args, 'session_capture', False):
         decoder_controls.append('meson8b_shared_capture=1')
+    if getattr(args, 'hevc_direct', False):
+        decoder_controls.append('meson8b_hevc_direct=1')
     if output_size:
         width, height = output_size
         # Set the CAPTURE preference before GStreamer reads the source-change format.
@@ -771,26 +792,8 @@ def main():
             raise budget_error
         plan['input_sha256'] = input_identity
         if spec_raw_be64 != args.raw_be64 or output_size != args.size:
-            parameters = plan['parameter_sets']
-            plans = []
-            for item in parameters:
-                output = output_size or item['source']
-                retained = ()
-                if len(parameters) > 1:
-                    largest = output_size or max((p['source'] for p in parameters), key=CMA['surface_bytes'])
-                    retained = ((5, largest),)
-                plans.append(CMA['budget'](
-                    video['codec_name'], item['source'], output,
-                    coded=item['coded'], dpb_slots=max(p['dpb_slots'] for p in parameters),
-                    h264_mv_refs=max(p['h264_mv_refs'] for p in parameters),
-                    staged_output_bytes=plan['staged_output_bytes'],
-                    encoder_staging=not args.stream_ts,
-                    retained=retained, cma_mib=64, raw_be64=args.raw_be64))
-            total = max(p['total_bytes'] for p in plans) + 2 * CMA['PAGE']
-            capacity = plan['cma_bytes']
-            plan = {**plan, 'capture': output_size, 'plans': plans, 'total_bytes': total,
-                    'headroom_bytes': capacity - total,
-                    'admissible': total + plan['reserve_bytes'] <= capacity}
+            plan = CMA['capture_budget'](plan, output_size,
+                                         encoder_staging=False, raw_be64=args.raw_be64)
     else:
         plan = CMA['input_budget'](args.ffmpeg, video['codec_name'], args.input, output_size,
                                   **plan_options, **budget_options)
@@ -798,9 +801,18 @@ def main():
             plan['video_packets'] != frames):
         raise ValueError('budget scan differs from input metadata')
     validate_source_parameters(plan['parameter_sets'], video, output_size)
+    args.hevc_direct = False
+    if (video['codec_name'] == 'hevc' and args.session_capture and output_size is None and
+            args.raw_be64_vdec and args.raw_be64_venc and
+            len(plan['parameter_sets']) == 1 and plan['parameter_sets'][0].get('hevc_direct')):
+        direct = CMA['capture_budget'](plan, None, encoder_staging=False, raw_be64=True)
+        if direct['admissible']:
+            args.decoder_device = video_device('meson-video-decoder')
+            if supports_hevc_direct(args.decoder_device):
+                args.hevc_direct, plan = True, direct
     if not plan['admissible']:
         raise ValueError('shared chain exceeds its CMA budget with the reserved margin')
-    if args.stream_ts:
+    if args.stream_ts and not hasattr(args, 'decoder_device'):
         args.decoder_device = video_device('meson-video-decoder')
     gst = gst_command(args, video, audio, rate, output_size)
     if not args.stream_ts:

@@ -32,6 +32,7 @@
 #define SIZE_VIFIFO SZ_16M
 #define V4L2_CID_MESON8B_CAPTURE_SIZE (V4L2_CID_USER_BASE + 0x2000)
 #define V4L2_CID_MESON8B_SHARED_CAPTURE (V4L2_CID_USER_BASE + 0x2002)
+#define V4L2_CID_MESON8B_HEVC_DIRECT (V4L2_CID_USER_BASE + 0x2003)
 
 static bool capture_ge2d;
 module_param(capture_ge2d, bool, 0444);
@@ -1687,8 +1688,10 @@ static bool vdec_raw_be64_supported(const struct amvdec_session *sess)
 	return capture_raw_be64 &&
 		sess->core->platform->revision == VDEC_REVISION_MESON8B &&
 		sess->fmt_out &&
-		sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 &&
-		sess->fmt_out->codec_ops->recycle &&
+		((sess->fmt_out->pixfmt == V4L2_PIX_FMT_H264 &&
+		  sess->fmt_out->codec_ops->recycle) ||
+		 (sess->fmt_out->pixfmt == V4L2_PIX_FMT_HEVC &&
+		  sess->hevc_direct)) &&
 		!sess->rotation &&
 		!(sess->ctrl_capture_size && sess->ctrl_capture_size->cur.val);
 }
@@ -1767,10 +1770,11 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 		}
 		return 0;
 	}
-	case V4L2_CID_MESON8B_SHARED_CAPTURE: {
+	case V4L2_CID_MESON8B_SHARED_CAPTURE:
+	case V4L2_CID_MESON8B_HEVC_DIRECT: {
 		struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
 		struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
-		bool want_raw;
+		bool enable;
 
 		if (!capture_shared || !sess->core->ge2d_dev)
 			return -EOPNOTSUPP;
@@ -1781,8 +1785,14 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 			mutex_unlock(&sess->lock);
 			return -EBUSY;
 		}
-		want_raw = !!ctrl->val && vdec_raw_be64_supported(sess);
-		vdec_apply_shared_capture(sess, src, dst, !!ctrl->val, want_raw);
+		if (ctrl->id == V4L2_CID_MESON8B_HEVC_DIRECT) {
+			sess->hevc_direct = ctrl->val;
+			enable = sess->ge2d_capture || sess->raw_be64;
+		} else {
+			enable = ctrl->val;
+		}
+		vdec_apply_shared_capture(sess, src, dst, enable,
+					  vdec_raw_be64_supported(sess));
 		mutex_unlock(&sess->lock);
 		return 0;
 	}
@@ -1808,6 +1818,15 @@ static const struct v4l2_ctrl_config vdec_shared_capture_ctrl = {
 	.ops = &vdec_ctrl_ops,
 	.id = V4L2_CID_MESON8B_SHARED_CAPTURE,
 	.name = "Meson8b shared capture",
+	.type = V4L2_CTRL_TYPE_BOOLEAN,
+	.max = 1,
+	.step = 1,
+};
+
+static const struct v4l2_ctrl_config vdec_hevc_direct_ctrl = {
+	.ops = &vdec_ctrl_ops,
+	.id = V4L2_CID_MESON8B_HEVC_DIRECT,
+	.name = "Meson8b HEVC direct",
 	.type = V4L2_CTRL_TYPE_BOOLEAN,
 	.max = 1,
 	.step = 1,
@@ -1862,7 +1881,7 @@ static int vdec_init_ctrls(struct amvdec_session *sess)
 	struct v4l2_ctrl_handler *ctrl_handler = &sess->ctrl_handler;
 	int ret;
 
-	ret = v4l2_ctrl_handler_init(ctrl_handler, 4);
+	ret = v4l2_ctrl_handler_init(ctrl_handler, 5);
 	if (ret)
 		return ret;
 
@@ -1878,6 +1897,9 @@ static int vdec_init_ctrls(struct amvdec_session *sess)
 			v4l2_ctrl_new_custom(ctrl_handler, &vdec_capture_size_ctrl, NULL);
 	if (capture_shared && sess->core->ge2d_dev)
 		v4l2_ctrl_new_custom(ctrl_handler, &vdec_shared_capture_ctrl, NULL);
+	if (capture_shared && capture_raw_be64 && sess->core->ge2d_dev &&
+	    sess->core->platform->revision == VDEC_REVISION_MESON8B)
+		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_ctrl, NULL);
 
 	ret = ctrl_handler->error;
 	if (ret) {

@@ -45,7 +45,7 @@ struct codec_hevc {union rpm_param rpm_param;u32 width,height,dst_width,dst_heig
  u32 curr_poc,prev_tid0_poc,slice_segment_addr,slice_addr,random_access_poc;bool have_picture,skip_rasl,picture_output,picture_no_prior,after_eos;};
 struct format {u32 max_width,max_height;};
 struct core {void *dev;};
-struct amvdec_session {void *priv;struct core *core;struct format *fmt_out;u32 reference_width,reference_height,crop_left,crop_top;};
+struct amvdec_session {void *priv;struct core *core;struct format *fmt_out;u32 reference_width,reference_height,crop_left,crop_top,rotation,capture_buffers;bool raw_be64;};
 static struct hevc_sps_geometry queued_geometry;
 static u32 amvdec_read_dos(struct core *c,u32 r){(void)c;(void)r;return 0;}
 static bool codec_hevc_picture_for_offset(struct codec_hevc *h,u32 o,struct hevc_picture_info *info){(void)h;(void)o;*info=(struct hevc_picture_info){.geometry=queued_geometry,.output=true};return true;}
@@ -117,6 +117,25 @@ int main(void){
  queued_geometry.left=8;
  assert(codec_hevc_process_rpm(&s)==HEVC_SOURCE_CHANGE&&s.crop_left==8&&h.dst_width==316);
  assert(!codec_hevc_process_rpm(&s));
+ /* Direct capture reserves five more slots and rejects changes before decode. */
+ s.raw_be64=true;s.capture_buffers=5;
+ h=(struct codec_hevc){0};
+ h.rpm_param.p.pic_width_in_luma_samples=1280;
+ h.rpm_param.p.pic_height_in_luma_samples=720;
+ h.rpm_param.p.log2_diff_max_min_coding_block_size=2;h.rpm_param.p.m_temporalId=1;
+ queued_geometry=(struct hevc_sps_geometry){.coded_width=1280,.coded_height=720,.width=1280,.height=720,.dpb=5};
+ assert(codec_hevc_process_rpm(&s)>0&&h.dpb_size==11);
+ assert(!codec_hevc_process_rpm(&s)&&h.dpb_size==11);
+ queued_geometry.dpb=10;
+ assert(!codec_hevc_process_rpm(&s)&&h.dpb_size==16);
+ queued_geometry.dpb=11;
+ assert(codec_hevc_process_rpm(&s)==-EOPNOTSUPP);
+ queued_geometry.dpb=5;
+ h.rpm_param.p.log2_diff_max_min_coding_block_size=1;
+ assert(codec_hevc_process_rpm(&s)==-EOPNOTSUPP);
+ h.rpm_param.p.log2_diff_max_min_coding_block_size=2;
+ queued_geometry.height=718;
+ assert(codec_hevc_process_rpm(&s)==-EOPNOTSUPP);
  return 0;}
 '''
         with tempfile.TemporaryDirectory() as directory:

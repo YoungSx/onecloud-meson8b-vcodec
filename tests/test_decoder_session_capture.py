@@ -12,7 +12,7 @@ class DecoderSessionCaptureTests(unittest.TestCase):
         source = (ROOT / 'vdec/vdec.c').read_text()
         start = source.index('static bool vdec_raw_be64_supported(const struct amvdec_session *sess)\n{')
         helper_end = source.index('static int vdec_s_ctrl(', start)
-        case_start = source.index('\tcase V4L2_CID_MESON8B_SHARED_CAPTURE: {')
+        case_start = source.index('\tcase V4L2_CID_MESON8B_SHARED_CAPTURE:')
         body = source[case_start:source.index('\tdefault:', case_start)]
         helper = source[start:helper_end]
         code = r'''
@@ -20,6 +20,7 @@ class DecoderSessionCaptureTests(unittest.TestCase):
 #include <stdbool.h>
 #include <errno.h>
 #define V4L2_CID_MESON8B_SHARED_CAPTURE 1
+#define V4L2_CID_MESON8B_HEVC_DIRECT 2
 #define VDEC_REVISION_MESON8B 0
 #define V4L2_PIX_FMT_H264 1
 #define V4L2_PIX_FMT_HEVC 2
@@ -39,7 +40,7 @@ struct format {unsigned pixfmt;const struct codec_ops *codec_ops;};
 struct ctrl_size {struct {int val;} cur;};
 struct amvdec_session {struct core *core;struct context *m2m_ctx;const struct format *fmt_out;int lock,rotation;
  struct ctrl_size *ctrl_capture_size;
- bool ge2d_capture,raw_be64,capture_contiguous;unsigned capture_buffers;};
+ bool ge2d_capture,raw_be64,capture_contiguous,hevc_direct;unsigned capture_buffers;};
 struct control {int id,val;};
 static void dummy_recycle(void){}
 static bool capture_shared=true,capture_raw_be64=false;
@@ -77,6 +78,15 @@ int main(void){
  assert(!change(&first,&control)&&first.raw_be64&&!first.ge2d_capture&&a.dst.mem_ops==&amvdec_raw_be64_memops&&a.dst.dma_dir==DMA_TO_DEVICE);
  first.fmt_out=&hevc;
  assert(!change(&first,&control)&&!first.raw_be64&&first.ge2d_capture&&a.dst.mem_ops==&vb2_dma_contig_memops&&a.dst.dma_dir==DMA_BIDIRECTIONAL);
+ struct control direct={.id=V4L2_CID_MESON8B_HEVC_DIRECT,.val=1};
+ assert(!change(&first,&direct)&&first.raw_be64&&first.hevc_direct&&!first.ge2d_capture);
+ direct.val=0;a.src.busy=true;
+ assert(change(&first,&direct)==-EBUSY&&first.raw_be64&&first.hevc_direct);
+ a.src.busy=false;
+ assert(!change(&first,&direct)&&!first.raw_be64&&!first.hevc_direct&&first.ge2d_capture);
+ second.fmt_out=&hevc;direct.val=1;
+ assert(!change(&second,&direct)&&second.hevc_direct&&!second.raw_be64&&!second.ge2d_capture);
+ assert(!change(&second,&control)&&second.raw_be64&&!second.ge2d_capture);
  first.fmt_out=&h264_no_recycle;
  assert(!change(&first,&control)&&!first.raw_be64&&first.ge2d_capture);
  first.fmt_out=0;

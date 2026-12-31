@@ -27,6 +27,7 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
 #define max(a,b) ((a)>(b)?(a):(b))
 #define ALIGN(n,a) (((n)+(a)-1)&~((a)-1))
 #define V4L2_PIX_FMT_H264 1
+#define V4L2_PIX_FMT_HEVC 2
 #define VB2_BUF_STATE_DONE 1
 #define VB2_BUF_STATE_ERROR 2
 #define dev_warn(...) ((void)0)

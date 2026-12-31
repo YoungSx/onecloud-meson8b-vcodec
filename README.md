@@ -22,14 +22,12 @@ No HEVC encoding, Main10, H.264 Main/High/B-frame encoding, end-to-end zero-copy
 or realtime throughput guarantee is provided. See
 [capabilities, evidence and remaining work](docs/validation.md).
 
-Current deployed version: **v0.6.47**. Installation and rollback use complete,
-checksum-verified packages. Default `auto` loads GE2D; admitted shared-transcode
-sessions use direct DMA-BUF capture while ordinary FFmpeg sessions retain NEON.
-The production OpenList API passed complete 1080p H.264/AAC HLS verification
-with 1800 frames and an 8 MiB DMA reserve held throughout. Official FFmpeg
-remains unmodified. Exact identities and the demonstrated v0.6.44 rollback are
-in the [deployment snapshot](docs/rollout-status.md). The 1.3× target, broader
-sustained load and independent boot-failure recovery remain open.
+Installation and rollback use complete, checksum-verified packages. In
+`auto-be64`, the shared launcher can pass unscaled H.264 and eligible fixed
+1280×720 HEVC Main 8-bit frames directly from the decoder to the encoder.
+Other admitted HEVC streams use GE2D. Ordinary FFmpeg sessions retain NEON.
+See the [deployment snapshot](docs/rollout-status.md) for the version actually
+running on the board, hardware measurements and remaining limits.
 
 ## Quick start
 

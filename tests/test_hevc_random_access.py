@@ -83,9 +83,9 @@ struct amvdec_core {void *dev,*dev_dec;};
 struct amvdec_format {u32 max_width,max_height;};
 struct amvdec_session {
  struct amvdec_core *core;void *priv;struct amvdec_format *fmt_out;
- u32 width,height,reference_width,reference_height,crop_left,crop_top,dpb_size;
+ u32 width,height,reference_width,reference_height,crop_left,crop_top,dpb_size,rotation,capture_buffers;
  int streamon_cap,keyframe_found;enum amvdec_status status;
- bool resume_without_last;
+ bool resume_without_last,raw_be64;
 };
 static int prepared,referenced,shown,refs,cols,mc,stages,drops,requests,aborts,changes,setups,allocation_error;
 static u32 drop_offsets[8],registers[0x10000];static struct hevc_frame frame;

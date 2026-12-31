@@ -11,6 +11,9 @@ import subprocess
 KIB = 1024
 MIB = 1024 * KIB
 PAGE = 4 * KIB
+SHARED_CAPTURE_BUFFERS = 5
+HEVC_MAX_POOL_SLOTS = 16
+HEVC_DIRECT_SIZE = (1280, 720)
 
 
 def align(value, alignment):
@@ -38,7 +41,7 @@ def check_size(size):
 
 
 def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
-           capture_buffers=5, decoder_input_buffers=2, decoder_input_kib=1024,
+           capture_buffers=SHARED_CAPTURE_BUFFERS, decoder_input_buffers=2, decoder_input_kib=1024,
            encoder_mmap_buffers=0, encoder_staging=False, retained=(), cma_mib=64,
            staged_output_bytes=None, raw_be64=False):
     coded = source if coded is None else coded
@@ -61,7 +64,13 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
         mbs = align(coded[0], 64) // 16 * (align(coded[1], 64) // 16)
         decoder_motion = align(mbs * 96 * h264_mv_refs, PAGE)
         decoder_frames = surface_bytes(coded) * dpb_slots
-    elif decoder == 'hevc' and 1 <= dpb_slots <= 16 and not h264_mv_refs:
+    elif decoder == 'hevc' and 1 <= dpb_slots <= HEVC_MAX_POOL_SLOTS and not h264_mv_refs:
+        if raw_be64:
+            if (source != HEVC_DIRECT_SIZE or coded != source or capture != source or
+                    dpb_slots + capture_buffers > HEVC_MAX_POOL_SLOTS or retained or
+                    capture_buffers != SHARED_CAPTURE_BUFFERS):
+                raise ValueError('unsupported HEVC direct geometry or pool size')
+            dpb_slots += capture_buffers
         decoder_workspace = 0x170000  # codec_hevc.c SIZE_WORKSPACE
         decoder_motion = 0x40000 * dpb_slots  # MPRED_MV_BUF_SIZE per slot
         decoder_frames = surface_bytes(coded, 64) * dpb_slots
@@ -180,9 +189,9 @@ def parameter_sets(trace, decoder, *, h264_extra_buffers=2):
                 layer = fields['sps_max_sub_layers_minus1']
                 dpb = fields[f'sps_max_dec_pic_buffering_minus1[{layer}]'] + 1
                 reorder = fields[f'sps_max_num_reorder_pics[{layer}]']
-                if not 1 <= dpb <= 16 or not 0 <= reorder < dpb:
+                if not 1 <= dpb <= HEVC_MAX_POOL_SLOTS or not 0 <= reorder < dpb:
                     raise ValueError('invalid HEVC DPB/reorder requirement')
-                slots, references = min(16, max(dpb, reorder + 1) + 1), 0
+                slots, references = min(HEVC_MAX_POOL_SLOTS, max(dpb, reorder + 1) + 1), 0
             else:
                 raise ValueError('shared budget requires H.264 or HEVC')
         except KeyError as error:
@@ -195,7 +204,38 @@ def parameter_sets(trace, decoder, *, h264_extra_buffers=2):
             result.append(item)
     if not result:
         raise ValueError('input contains no verified SPS')
+    if decoder == 'hevc' and len(result) == 1:
+        item = result[0]
+        # A same-size SPS replacement can still change CTU size or references.
+        # Allow repeated identical parameter sets, including the MP4 extradata.
+        item['hevc_direct'] = (
+            item['source'] == item['coded'] == HEVC_DIRECT_SIZE and item['origin'] == (0, 0)
+            and item['dpb_slots'] + SHARED_CAPTURE_BUFFERS <= HEVC_MAX_POOL_SLOTS
+            and sets[0].get('general_profile_idc') == 1
+            and all(fields == sets[0] for fields in sets))
     return result
+
+
+def capture_budget(plan, capture, *, encoder_staging, raw_be64):
+    """Calculate allocations from a completed input scan without rereading it."""
+    parameters = plan['parameter_sets']
+    retained = ()
+    if len(parameters) > 1:
+        # Standard renegotiation can retain all five old exported pictures.
+        largest = capture or max((p['source'] for p in parameters), key=surface_bytes)
+        retained = ((SHARED_CAPTURE_BUFFERS, largest),)
+    plans = [budget(
+        plan['decoder'], item['source'], capture or item['source'],
+        coded=item['coded'], dpb_slots=max(p['dpb_slots'] for p in parameters),
+        h264_mv_refs=max(p['h264_mv_refs'] for p in parameters),
+        staged_output_bytes=plan['staged_output_bytes'], encoder_staging=encoder_staging,
+        retained=retained, cma_mib=plan['cma_bytes'] // MIB, raw_be64=raw_be64)
+        for item in parameters]
+    total = max(p['total_bytes'] for p in plans) + 2 * PAGE  # transient drain buffer
+    capacity = plan['cma_bytes']
+    return {**plan, 'capture': capture, 'plans': plans, 'total_bytes': total,
+            'headroom_bytes': capacity - total,
+            'admissible': total + plan['reserve_bytes'] <= capacity}
 
 
 def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib=8,
@@ -234,27 +274,10 @@ def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib
         raise ValueError('input contains no compressed video packets')
     if verify_end and input_sha256(path) != before:
         raise ValueError('input changed during budget scan')
-    fetch = max(max(sizes), 4096) + 512
-    plans = []
-    for item in parameters:
-        output = capture or item['source']
-        retained = ()
-        if len(parameters) > 1:
-            # Standard renegotiation can retain all five old exported pictures.
-            largest = capture or max((p['source'] for p in parameters), key=surface_bytes)
-            retained = ((5, largest),)
-        plans.append(budget(decoder, item['source'], output,
-                            coded=item['coded'], dpb_slots=max(p['dpb_slots'] for p in parameters),
-                            h264_mv_refs=max(p['h264_mv_refs'] for p in parameters),
-                            staged_output_bytes=fetch, encoder_staging=encoder_staging,
-                            retained=retained, cma_mib=cma_mib, raw_be64=raw_be64))
-    total = max(p['total_bytes'] for p in plans) + 2 * PAGE  # transient drain buffer
-    capacity = cma_mib * MIB
-    return {'input_sha256': before, 'decoder': decoder, 'parameter_sets': parameters,
-            'capture': capture, 'video_packets': len(sizes), 'staged_output_bytes': fetch,
-            'plans': plans, 'total_bytes': total, 'cma_bytes': capacity,
-            'reserve_bytes': reserve_mib * MIB, 'headroom_bytes': capacity - total,
-            'admissible': total + reserve_mib * MIB <= capacity}
+    scan = {'input_sha256': before, 'decoder': decoder, 'parameter_sets': parameters,
+            'video_packets': len(sizes), 'staged_output_bytes': max(max(sizes), 4096) + 512,
+            'cma_bytes': cma_mib * MIB, 'reserve_bytes': reserve_mib * MIB}
+    return capture_budget(scan, capture, encoder_staging=encoder_staging, raw_be64=raw_be64)
 
 
 def dimensions(text):

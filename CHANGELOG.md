@@ -5,6 +5,14 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.58
+
+- Share the decoder's native DMA-BUF surfaces directly with the H.264 encoder
+  for eligible HEVC Main 8-bit MP4 input. The shared launcher selects this
+  path for fixed, uncropped 1280×720 video after checking the complete SPS scan
+  and budgeting for five surfaces held by the consumer. Other admitted HEVC
+  inputs retain GE2D conversion. Ordinary V4L2 decoding is unchanged.
+
 ## v0.6.57 — 2026-12-31
 
 - Store the encoder's two private H.264 FULL reference surfaces in 32×32

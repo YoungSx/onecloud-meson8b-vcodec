@@ -37,17 +37,25 @@ static inline void meson8b_pool_give_all(struct meson8b_pool *pool)
 }
 
 /* A free slot for a new picture, or -1 while every slot is busy. */
-static inline int meson8b_pool_take(struct meson8b_pool *pool)
+static inline int meson8b_pool_take_unheld(struct meson8b_pool *pool,
+					  const u32 *holds)
 {
 	u32 slot;
 
 	for (slot = 0; slot < pool->count; slot++) {
 		if ((pool->decoder | pool->waiting) & (1u << slot))
 			continue;
+		if (holds && holds[slot])
+			continue;
 		pool->decoder |= 1u << slot;
 		return slot;
 	}
 	return -1;
+}
+
+static inline int meson8b_pool_take(struct meson8b_pool *pool)
+{
+	return meson8b_pool_take_unheld(pool, 0);
 }
 
 /* The decoder no longer references @slot. */

@@ -20,6 +20,7 @@ class DecoderResourceTests(unittest.TestCase):
 #include <stdlib.h>
 #include <linux/videodev2.h>
 #define GFP_KERNEL 0
+#define VDEC_REVISION_MESON8B 0
 #define SZ_1M (1 << 20)
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 #define IS_ERR(p) ((uintptr_t)(p) >= (uintptr_t)-4095)
@@ -35,11 +36,11 @@ static void mutex_init(int *p) {assert(!*p);*p=1;locks++;}
 static void mutex_destroy(int *p) {assert(*p);*p=0;locks--;}
 static void init_waitqueue_head(int *p) {*p=1;}
 static void spin_lock_init(int *p) {*p=1;}
-struct v4l2_ctrl_handler {int error;void *buckets;void *ctrls[3];};
+struct v4l2_ctrl_handler {int error;void *buckets;void *ctrls[5];};
 struct v4l2_ctrl {int unused;};
 struct v4l2_fh {struct v4l2_ctrl_handler *ctrl_handler;void *m2m_ctx;int added, exited;};
 struct amvdec_format {int pixfmts_cap[1];};
-struct platform {struct amvdec_format *formats;};
+struct platform {struct amvdec_format *formats;int revision;};
 struct device {int unused;};
 struct amvdec_core {struct device *dev;struct platform *platform;void *vdev_dec,*ge2d_dev;};
 struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;
@@ -58,8 +59,8 @@ struct amvdec_session {unsigned ge2d_capture,capture_contiguous,capture_buffers;
 };
 struct file {void *private_data;};
 static struct amvdec_core core;
-static int vdec_m2m_ops,vdec_ctrl_ops,vdec_capture_size_ctrl,vdec_shared_capture_ctrl;
-static unsigned capture_ge2d,capture_contiguous,capture_buffers,capture_shared;
+static int vdec_m2m_ops,vdec_ctrl_ops,vdec_capture_size_ctrl,vdec_shared_capture_ctrl,vdec_hevc_direct_ctrl;
+static unsigned capture_ge2d,capture_contiguous,capture_buffers,capture_shared,capture_raw_be64;
 static void *video_drvdata(struct file *f) {(void)f;return &core;}
 #define dev_err(d,...) ((void)(d))
 static void *kzalloc(size_t n,int flags) {
@@ -106,8 +107,8 @@ static struct v4l2_ctrl *v4l2_ctrl_new_std(struct v4l2_ctrl_handler *h,void *ops
  int id,int min,int max,int step,int def) {
  (void)ops;(void)id;(void)min;(void)max;(void)step;(void)def;
  int slot=0;
- while(slot<3 && h->ctrls[slot])slot++;
- assert(slot<3);
+ while(slot<5 && h->ctrls[slot])slot++;
+ assert(slot<5);
  if(failure==5+slot||h->error) {
   h->error=-ENOMEM;return NULL;
  }
@@ -115,12 +116,13 @@ static struct v4l2_ctrl *v4l2_ctrl_new_std(struct v4l2_ctrl_handler *h,void *ops
  return h->ctrls[slot];
 }
 static struct v4l2_ctrl *v4l2_ctrl_new_custom(struct v4l2_ctrl_handler *h,void *config,void *priv) {
- assert(config==&vdec_capture_size_ctrl&&!priv);
+ assert((config==&vdec_capture_size_ctrl||config==&vdec_shared_capture_ctrl||
+         config==&vdec_hevc_direct_ctrl)&&!priv);
  return v4l2_ctrl_new_std(h,config,0,0,0,0,0);
 }
 static void v4l2_ctrl_handler_free(struct v4l2_ctrl_handler *h) {
  if(!h->buckets)return;
- for(int i=0;i<3;i++)if(h->ctrls[i]){free(h->ctrls[i]);h->ctrls[i]=NULL;controls--;}
+ for(int i=0;i<5;i++)if(h->ctrls[i]){free(h->ctrls[i]);h->ctrls[i]=NULL;controls--;}
  free(h->buckets);h->buckets=NULL;handlers--;
 }
 static void v4l2_fh_init(struct v4l2_fh *fh,void *vdev) {(void)vdev;assert(!fh->added);}
@@ -137,13 +139,14 @@ int main(void) {
  struct device dev={0};struct amvdec_format format={{V4L2_PIX_FMT_NV12M}};
  struct platform platform={.formats=&format};core.dev=&dev;core.platform=&platform;
  core.ge2d_dev=&dev;
- for(failure=1;failure<=7;failure++) {
+ capture_shared=capture_raw_be64=1;
+ for(failure=1;failure<=9;failure++) {
   struct file file={0};assert(vdec_open(&file)==-ENOMEM);assert(!file.private_data);no_leaks();
  }
  failure=0;
  for(int i=0;i<32;i++) {
   struct file file={0};assert(!vdec_open(&file));
-  assert(sessions==1 && devices==1 && contexts==1 && handlers==1 && controls==3);
+  assert(sessions==1 && devices==1 && contexts==1 && handlers==1 && controls==5);
   assert(!vdec_close(&file));no_leaks();
  }
  core.ge2d_dev=NULL;

@@ -549,6 +549,54 @@ class SharedTranscodeTests(unittest.TestCase):
                 execute.assert_called_once()
             self.assertEqual(calls, [(None, 2, False)])
 
+    def test_hevc_direct_selection_requires_sps_budget_and_driver_control(self):
+        size = (1280, 720)
+        item = {'source': size, 'coded': size, 'origin': (0, 0), 'dpb_slots': 6,
+                'h264_mv_refs': 0, 'hevc_direct': True}
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'input.mp4'
+            source.write_bytes(b'input')
+            data = {'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'hevc',
+                                 'width': 1280, 'height': 720, 'avg_frame_rate': '30/1',
+                                 'time_base': '1/90000', 'nb_read_packets': '3'}],
+                    'format': {'format_name': 'mov,mp4', 'duration': '0.1'},
+                    'packets': [{'stream_index': 0, 'pts': pts} for pts in (0, 3000, 6000)]}
+
+            def parameter(path, *args, **kwargs):
+                return {'direct_input_buffers': '2', 'h264_extra_buffers': '3'}.get(path.name, 'Y')
+
+            for scale, verified, control, capacity, selected in (
+                    (None, True, True, 64, True), ('1280x720', True, True, 64, True),
+                    ('640x360', True, True, 64, False), (None, False, True, 64, False),
+                    (None, True, False, 64, False), (None, True, True, 36, False)):
+                with self.subTest(scale=scale, verified=verified, control=control, cma=capacity):
+                    scan = {'decoder': 'hevc', 'parameter_sets': [item | {'hevc_direct': verified}],
+                            'video_packets': 3, 'staged_output_bytes': 65536,
+                            'cma_bytes': capacity * shared.CMA['MIB'],
+                            'reserve_bytes': 8 * shared.CMA['MIB']}
+                    budget = shared.CMA['capture_budget']
+                    args = ['shared-transcode.py', str(source), '--stream-ts']
+                    if scale:
+                        args += ['--size', scale]
+                    with patch.object(sys, 'argv', args), \
+                            patch.object(shared.shutil, 'which', return_value='/launcher'), \
+                            patch.object(shared, 'validate_stream_launcher'), \
+                            patch.object(shared, '_mp4_video_codec_hint', return_value='hevc'), \
+                            patch.object(shared.Path, 'read_text', autospec=True, side_effect=parameter), \
+                            patch.object(shared, 'probe', return_value=data), \
+                            patch.dict(shared.CMA, {'input_budget': lambda _f, _c, _p, s, **kw:
+                                                    budget(scan, s, encoder_staging=False, raw_be64=False)}), \
+                            patch.object(shared, 'video_device', return_value='/dev/video0'), \
+                            patch.object(shared, 'require_direct_input'), \
+                            patch.object(shared, 'supports_hevc_direct', return_value=control) as query, \
+                            patch.object(shared.signal, 'signal'), \
+                            patch.object(shared.os, 'execvp') as execute, \
+                            patch.object(sys, 'stderr', new_callable=io.StringIO):
+                        shared.main()
+                        argv = execute.call_args.args[1]
+                        self.assertEqual(any('meson8b_hevc_direct=1' in arg for arg in argv), selected)
+                        self.assertEqual(query.called, scale in (None, '1280x720') and verified and capacity == 64)
+
     def test_explicit_gop_overrides_the_existing_two_second_default(self):
         args = SimpleNamespace(gst_launch='gst-launch-1.0', input=Path('/input.mp4'),
                                bitrate=4000000, gop=None)

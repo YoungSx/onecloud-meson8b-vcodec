@@ -1669,6 +1669,22 @@ static int codec_hevc_process_rpm(struct amvdec_session *sess)
 	if (lcu_size != hevc->lcu_size || is_10bit != hevc->is_10bit)
 		src_changed |= HEVC_REFERENCE_CHANGE;
 
+	if (sess->raw_be64) {
+		/*
+		 * The raw queue exports the native canvas layout for this geometry.
+		 * Do not renegotiate that layout while hardware can still read it.
+		 * Each dequeued CAPTURE buffer can hold one slot outside the DPB.
+		 * Include those slots in the initial allocation and all DPB growth.
+		 */
+		if (hevc->width != 1280 || hevc->height != 720 ||
+		    dst_width != hevc->width || dst_height != hevc->height ||
+		    sess->crop_left || sess->crop_top || sess->rotation ||
+		    (hevc->lcu_size && src_changed) ||
+		    hevc->dpb_size + sess->capture_buffers > HEVC_MAX_DPB_SIZE)
+			return -EOPNOTSUPP;
+		hevc->dpb_size += sess->capture_buffers;
+	}
+
 	hevc->dst_width = dst_width;
 	hevc->dst_height = dst_height;
 	hevc->lcu_size = lcu_size;
