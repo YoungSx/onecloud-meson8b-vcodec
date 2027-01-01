@@ -312,7 +312,7 @@ HLS 带宽；接入边界见[通用性说明](portability.md)。故障、空输�
 `python3 scripts/cma-budget.py hevc --input input.mp4 --capture 1280x720`
 检查预算，再按下面流程做有界实机验收。
 
-开发版的 `scripts/shared-transcode` 是静态 ARMv7 Rust 程序。它读取本地
+v0.6.62 的 `scripts/shared-transcode` 是静态 ARMv7 Rust 程序。它读取本地
 MP4 的单路 H.264/HEVC 和可选单路 AAC，检查分辨率、时间戳、SPS、
 CMA 和输入文件一致性。通过检查后原进程执行协议 3 的 GStreamer 客户端。
 标准输出只包含视频 MPEG-TS。OpenList 从原文件读取音频，由官方 FFmpeg

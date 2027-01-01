@@ -408,7 +408,7 @@ python3 scripts/cma-budget.py hevc 1920x1080 --coded 1920x1088 \
 共享链若另有三个旧 1080p 缓冲仍被持有，总额为 64.95 MiB。预算为指定配置的
 稳定分配合计，实际余量还取决于瞬时 DMA、CMA 碎片和系统其他分配。
 
-开发版的 `scripts/shared-transcode` 将共享链编码后的视频送入 MPEG-TS 管道。
+v0.6.62 的 `scripts/shared-transcode` 将共享链编码后的视频送入 MPEG-TS 管道。
 OpenList 让官方 FFmpeg 从原 MP4 读取 AAC 并生成 HLS。入口
 接受本地 MP4 的单路 H.264/HEVC 及可选单路 AAC。设置 `--size` 时，
 GE2D 将解码参考面的可见图像写入缩小后的 NV12M CAPTURE 池，编码器直接

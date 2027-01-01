@@ -8,7 +8,23 @@
 归档在设备外置盘备份。首次启动修正了 bpfilter helper 的宿主编译器依赖；
 详见[部署记录](validation-records.md#12-26-新内核正式部署与内核模块同步)。
 
-**当前在役 v0.6.61**（源 `119f5c08536c9c058b79a312cf4ffd642bca3774`）。
+**当前在役 v0.6.62**（源 `f7d6dd8d212c18dec72124210e4b0e767d95ac57`）。
+2027-01-01 17:18:33 UTC 接受热部署。运行包 SHA-256 为
+`fba34fd8a0152e7f442899626fdba22879f5d35868f0ecd938b6084296c062cd`。
+配套 OpenList 为 `onecloud-v4.2.10-5`，后端
+`592da8e7512c2aa25d92f334f3f1803a313ea8c4`，镜像 ID 为
+`sha256:ec5da5c4b4302dadd95a63c0bb99571e3b0027f0743fce232f0f646739b83450`。
+共享转码和独立源文件校验均使用 Rust，安装管理仍使用 Python。
+
+镜像与运行包已一起切换，容器重建期间短暂拒绝连接。五项服务与两处
+HTTP 恢复，验收规则和挂载均已撤销。自动转码仍排除 MP4，输出上限
+1920×1080。未改启动文件或固件，未重启。保留 v0.6.61 运行包、旧镜像
+和原容器配置，回退时须一起恢复。独立回滚计时器已停止。
+[驱动发行版](https://github.com/YoungSx/onecloud-meson8b-vcodec/releases/tag/v0.6.62) ·
+[OpenList 发行版](https://github.com/YoungSx/OpenList/releases/tag/onecloud-v4.2.10-5) ·
+[实机结果](validation-records.md#v0662-rust-启动器与-openlist-联合部署)
+
+**此前在役 v0.6.61**（源 `119f5c08536c9c058b79a312cf4ffd642bca3774`）。
 2027-01-01 05:51:27 UTC 接受热部署，运行包 SHA-256 为
 `5d6d8645d7ce076b54b3a37fb1a3093ec29b5c181242733824c505b8c4a6b6d8`。1080p HEVC 分块直通
 每路少用 6.5 MiB。持续持有 8 MiB DRM 缓冲时，OpenList 取回 8 秒
