@@ -11,10 +11,11 @@ ROOT = pathlib.Path(__file__).parents[1]
 class DecoderDrainTests(unittest.TestCase):
     def test_eos_rejects_invalid_payload_before_dma(self):
         source = (ROOT / "vdec/esparser.c").read_text()
-        start = source.index("int esparser_queue_eos(")
+        start = source.index("static int esparser_send_eos(")
         end = source.index("\nu32 esparser_peek_offset(", start)
         code = r'''
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -31,6 +32,17 @@ typedef uintptr_t dma_addr_t;
 #include "esparser-padding.h"
 struct device { int unused; };
 struct amvdec_core { struct device *dev; };
+struct amvdec_session {
+ struct amvdec_core *core;
+ bool lock, input_active, stop_requested;
+ u8 *input_staging_vaddr;
+ dma_addr_t input_staging_paddr;
+ size_t input_staging_size;
+};
+#define READ_ONCE(x) (x)
+#define WARN_ON_ONCE(x) (x)
+#define lockdep_assert_held(p) assert(*(p))
+static u8 stage[8192];
 static unsigned attempts,allocations,frees,writes,barriers;
 static int fail_alloc,write_result;
 static size_t allocated_span;
@@ -47,8 +59,12 @@ static void dma_free_coherent(struct device *dev,size_t size,void *data,dma_addr
 }
 static void dma_wmb(void) {barriers++;}
 static int esparser_write_data(struct amvdec_core *core,dma_addr_t dma,u32 size) {
- assert(core&&dma==0x10000&&allocated_data&&size+512==allocated_span);
- assert(allocated_data[size+2]==1&&allocated_data[size+3]==0xff);
+ u8 *buf=allocated_data;
+ if(dma==0x20000){
+  assert(!allocated_data&&size==4096);
+  buf=stage;
+ }else assert(dma==0x10000&&allocated_data&&size+512==allocated_span);
+ assert(core&&buf[size+2]==1&&buf[size+3]==0xff);
  writes++;return write_result;
 }
 '''
@@ -73,6 +89,33 @@ int main(void) {
  }
  assert(!esparser_queue_eos(&core,data,sizeof(data)));
  assert(allocated_span==sizeof(data)+512&&allocations==4&&frees==4);
+ struct amvdec_session s={.core=&core,.lock=true,.input_staging_vaddr=stage,
+                          .input_staging_paddr=0x20000,.input_staging_size=sizeof(stage)};
+ assert(esparser_drain_locked(&s,data,4)==-EBUSY);
+ s.stop_requested=true;s.input_active=true;
+ assert(esparser_drain_locked(&s,data,4)==-EBUSY);
+ s.input_active=false;fail_alloc=1;
+ unsigned prior=attempts;
+ for(unsigned i=0;i<3;i++){
+  memset(stage,0x55,sizeof(stage));
+  write_result=results[i];
+  unsigned len=i==2?4096:4;
+  assert(esparser_drain_locked(&s,data,len)==(i==0?-ETIMEDOUT:i==1?-EINTR:0));
+  assert(writes==5+i&&barriers==writes&&attempts==prior&&frees==4);
+  assert(!memcmp(stage,data,len));
+  for(unsigned n=len;n<4608;n++)
+   assert(stage[n]==(n==4098?1:n==4099?0xff:0));
+  assert(stage[4608]==0x55&&s.input_staging_vaddr==stage&&s.input_staging_size==sizeof(stage));
+ }
+ s.input_staging_size=4607;
+ assert(esparser_drain_locked(&s,data,4)==-ENOMEM);
+ s.input_staging_size=4608;
+ assert(!esparser_drain_locked(&s,data,4));
+ fail_alloc=0;
+ assert(!esparser_drain_locked(&s,data,sizeof(data)));
+ s.input_staging_vaddr=NULL;
+ assert(!esparser_drain_locked(&s,data,4));
+ assert(allocations==6&&frees==6&&writes==10&&barriers==10);
  return 0;
 }
 '''
@@ -413,7 +456,11 @@ static const u8 *sequence(struct amvdec_session *s,u32 *len) {
  if(invalid_sequence==3)return eos;
  *len=4;return eos;
 }
-static int esparser_queue_eos(struct core *c,const u8 *data,u32 len) {(void)c;assert(data&&len==4&&last_input_submitted);eos_calls++;return result;}
+static int esparser_drain_locked(struct amvdec_session *s,const u8 *data,u32 len) {
+ assert(s->stop_requested&&data&&len==4&&last_input_submitted);
+ assert(pthread_mutex_trylock(&s->lock)==EBUSY);
+ eos_calls++;return result;
+}
 """
         body += source[start:end]
         body += source[source.index("static int vdec_dqbuf("):
@@ -462,8 +509,17 @@ int main(void) {
     session.stop_requested=false;session.should_stop=0;format_after_lock=&next_format;
     int prior_waited=waited;
     assert(!vdec_decoder_cmd(&f,0,&cmd));
-    assert(session.fmt_out==&next_format&&custom_calls==2&&waited==prior_waited+1);
+    assert(session.fmt_out==&next_format&&custom_calls==2&&waited==prior_waited);
     assert(session.stop_requested&&!session.should_stop);
+    /* Firmware drain returns after submission. Only the real LAST ends it. */
+    int pending_calls=eos_calls;
+    assert(vdec_decoder_cmd(&f,0,&cmd)==-EBUSY&&eos_calls==pending_calls);
+    cmd.cmd=V4L2_DEC_CMD_START;
+    assert(vdec_decoder_cmd(&f,0,&cmd)==-EBUSY&&session.stop_requested);
+    dst_vq.last_buffer_dequeued=true;
+    assert(!vdec_decoder_cmd(&f,0,&cmd)&&!session.stop_requested);
+    assert(!dst_vq.last_buffer_dequeued&&eos_calls==pending_calls);
+    cmd.cmd=V4L2_DEC_CMD_STOP;
     /* A failed codec seal must never submit a synthetic terminator to DMA. */
     int prior_eos_calls=eos_calls,prior_bad_sequence_aborted=aborted;
     prior_waited=waited;

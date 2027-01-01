@@ -157,6 +157,41 @@ static int vdec_recycle_thread(void *data)
 	return 0;
 }
 
+/*
+ * Hardkernel 5aed95d35d25 aml_sdhc_m8.c, DMC_URGENT_PERIPH. The SDHC
+ * requests urgent DMA, but the peripheral port can still be starved by
+ * concurrent video traffic. Cover startup and the gaps between GE2D jobs.
+ * session_lock serializes power transitions on the single decoder.
+ */
+#define DMC_AM7_URGENT BIT(18)
+
+static void vdec_periph_get(struct amvdec_session *sess)
+{
+	struct amvdec_core *core = sess->core;
+	u32 val;
+
+	if (!core->periph_ctrl || !sess->ge2d_capture)
+		return;
+	val = readl(core->periph_ctrl);
+	if (val & DMC_AM7_URGENT)
+		return;
+	writel(val | DMC_AM7_URGENT, core->periph_ctrl);
+	readl(core->periph_ctrl);
+	core->periph_boosted = true;
+}
+
+static void vdec_periph_put(struct amvdec_core *core)
+{
+	u32 val;
+
+	if (!core->periph_boosted)
+		return;
+	val = readl(core->periph_ctrl);
+	writel(val & ~DMC_AM7_URGENT, core->periph_ctrl);
+	readl(core->periph_ctrl);
+	core->periph_boosted = false;
+}
+
 static int vdec_poweron(struct amvdec_session *sess)
 {
 	int ret;
@@ -170,6 +205,7 @@ static int vdec_poweron(struct amvdec_session *sess)
 	if (ret)
 		goto disable_dos_parser;
 
+	vdec_periph_get(sess);
 	ret = vdec_ops->start(sess);
 	if (ret) {
 		vb2_queue_error(v4l2_m2m_get_src_vq(sess->m2m_ctx));
@@ -186,6 +222,7 @@ static int vdec_poweron(struct amvdec_session *sess)
 	return 0;
 
 disable_dos:
+	vdec_periph_put(sess->core);
 	clk_disable_unprepare(sess->core->dos_clk);
 disable_dos_parser:
 	clk_disable_unprepare(sess->core->dos_parser_clk);
@@ -216,6 +253,7 @@ static void vdec_poweroff(struct amvdec_session *sess)
 	vdec_wait_inactive(sess);
 
 	vdec_ops->stop(sess);
+	vdec_periph_put(sess->core);
 	clk_disable_unprepare(sess->core->dos_clk);
 	clk_disable_unprepare(sess->core->dos_parser_clk);
 }
@@ -1381,6 +1419,18 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 	}
 	codec_ops = sess->fmt_out->codec_ops;
 
+	/* Firmware drain is asynchronous. Do not submit a second terminator
+	 * or clear stop_requested before the client receives the final LAST.
+	 * A resolution-change LAST still uses the resume path below.
+	 */
+	if (codec_ops->firmware_eos && READ_ONCE(sess->stop_requested) &&
+	    (cmd->cmd == V4L2_DEC_CMD_STOP ||
+	     (cmd->cmd == V4L2_DEC_CMD_START && sess->status != STATUS_NEEDS_RESUME &&
+	      !dst_vq->last_buffer_dequeued))) {
+		ret = -EBUSY;
+		goto unlock;
+	}
+
 	if (cmd->cmd == V4L2_DEC_CMD_START) {
 		bool stopped = v4l2_m2m_has_stopped(sess->m2m_ctx) ||
 			       READ_ONCE(sess->stop_requested) ||
@@ -1470,10 +1520,13 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
 		u32 len = 0;
 		const u8 *data = codec_ops->eos_sequence(sess, &len);
 
-		ret = data && len ? esparser_queue_eos(sess->core, data, len) : -EINVAL;
+		ret = data && len ? esparser_drain_locked(sess, data, len) : -EINVAL;
 		if (ret) {
 			amvdec_abort(sess);
-		} else {
+		} else if (!codec_ops->firmware_eos) {
+			/* HEVC signals EOS from the firmware IRQ and queues LAST
+			 * after the reorder tail. Let CAPTURE dequeue immediately.
+			 */
 			ret = vdec_wait_inactive(sess);
 			if (ret)
 				amvdec_abort(sess);
@@ -2156,9 +2209,19 @@ static int vdec_probe(struct platform_device *pdev)
 	    !meson8b_runtime_ready())
 		return -EPROBE_DEFER;
 	if (core->platform->revision == VDEC_REVISION_MESON8B) {
+		/* The OneCloud runtime owns only this DMC word, outside canvas. */
+		static const struct resource am7 =
+			DEFINE_RES_MEM_NAMED(0xc8006000 + (0xa6 << 2), 4,
+					     "meson8b-peripheral-qos");
+
 		ret = vdec_acquire_ge2d(core);
 		if (ret)
 			return ret;
+		if (core->ge2d_dev) {
+			core->periph_ctrl = devm_ioremap_resource(dev, &am7);
+			if (IS_ERR(core->periph_ctrl))
+				return PTR_ERR(core->periph_ctrl);
+		}
 	}
 
 	r = platform_get_resource_byname(pdev, IORESOURCE_MEM, "dos");

@@ -5,6 +5,20 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.62
+
+- Protect peripheral DMA during GE2D capture and restore the previous priority
+  when the decoder stops. Keep the boot kernel unchanged.
+- Tile the encoder's private 720p reference buffers, reuse HEVC drain staging
+  and trace the wait for the next decoded picture.
+- Temporarily request a 1008 MHz CPU minimum during 1080p HEVC to 720p
+  scaling. Release the request on idle and decoder shutdown.
+
+- Replace the streaming producer and independent source checksum worker with
+  the static ARMv7 Rust executable `scripts/shared-transcode`. Update the
+  OpenList backend and driver package together. The legacy Python batch tool
+  remains in the source tree. Device administration still uses Python.
+
 ## v0.6.61
 
 - Reduce shared startup work by overlapping packet and audio validation

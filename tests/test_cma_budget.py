@@ -14,6 +14,16 @@ SPEC.loader.exec_module(CMA)
 
 
 class CmaBudgetTests(unittest.TestCase):
+    def test_scan_diagnostics_keep_word_boundaries_and_unicode_case_matching(self):
+        for line in ('ERROR: truncated NAL', 'Invalid data', 'decode FAILED', 'İnvalid',
+                     '路径/帧.mp4: invalid', 'x\rerror\n'):
+            with self.subTest(line=line):
+                self.assertTrue(CMA._scan_has_errors('frame=1\n' * 4096 + line))
+        for line in ('', 'Sequence Parameter Set', 'error_count=0', 'unfailed',
+                     'errors=0', 'invalidated', '字幕error'):
+            with self.subTest(line=line):
+                self.assertFalse(CMA._scan_has_errors(line))
+
     @staticmethod
     def trace(fields):
         return '[trace_headers @ 0x123] Sequence Parameter Set\n' + ''.join(
@@ -55,10 +65,12 @@ class CmaBudgetTests(unittest.TestCase):
         with patch.object(CMA.subprocess, 'run', side_effect=scan):
             fast = CMA.input_budget('ffmpeg', 'h264', source, (160, 120))
         self.assertEqual(commands[0][commands[0].index('-hash') + 1], 'adler32')
+        self.assertEqual(commands[0][commands[0].index('-flush_packets') + 1], '0')
 
         def sha256_scan(command, **options):
             command = list(command)
             command[command.index('-hash') + 1] = 'sha256'
+            command[command.index('-flush_packets') + 1] = '1'
             return run(command, **options)
 
         with patch.object(CMA.subprocess, 'run', side_effect=sha256_scan):
@@ -265,6 +277,7 @@ class CmaBudgetTests(unittest.TestCase):
         self.assertEqual(allocations['decoder_reference_surfaces'], 18 * CMA.MIB)
         self.assertEqual(allocations['decoder_capture'], 5 * 1474560)
         self.assertEqual(allocations['encoder_input_staging'], 1384448)
+        self.assertEqual(allocations['encoder_reference_surfaces'], 2 * 1280 * (736 + 384))
         self.assertEqual(overlap['total_bytes'] - base['total_bytes'],
                          allocations['retained_capture'] + allocations['encoder_input_staging'])
         self.assertEqual(overlap['headroom_bytes'], 64 * CMA.MIB - overlap['total_bytes'])
@@ -332,6 +345,7 @@ enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_FROM_DEVICE = 2 };
 #define GFP_KERNEL 0
 #define __GFP_NOWARN 1
 #define V4L2_PIX_FMT_JPEG 2
+#define V4L2_PIX_FMT_H264 1
 #define SZ_1K 1024
 #include "codec_hevc.h"
 ''' + '\n'.join((buffer_ids, bitstream, work_sizes, workspace)) + r'''
@@ -343,7 +357,7 @@ static int venc_sw_dma_range(uint64_t addr,u32 alloc,u32 used,u32 *end,u32 *writ
 struct venc_ctx {unsigned sw_mix,sw_prev_y_ready;struct {u32 ring_bytes;} sw_layout;
  struct venc_core *core;
  void *sw_prev_y;
- u32 width,height,coded_width,dst_fmt;
+ u32 width,height,coded_width,dst_fmt;bool require_direct_input;
  struct {void *vaddr;uintptr_t paddr;u32 size;enum dma_data_direction dir;bool noncoherent;} buffers[VENC_BUFFER_COUNT];
 };
 static void vfree(void *p){assert(!p);}
@@ -359,7 +373,7 @@ static void dma_free_noncoherent(void *dev,u32 size,void *ptr,uintptr_t address,
 static void dma_sync_single_for_device(void *dev,uintptr_t address,u32 size,int dir)
 { assert(0); }
 #define dev_err(...) ((void)0)
-''' + ''.join(function(venc, signature) for signature in (
+''' + venc[venc.index('struct venc_reference_layout {'):venc.index('/* Vendor avc_canvas_init')] + ''.join(function(venc, signature) for signature in (
             'static u32 venc_coded_width(', 'static int venc_alloc_buffer(', 'static void venc_free_buffers(',
             'static int venc_alloc_buffers(')) + r'''
 int main(void)
@@ -368,7 +382,8 @@ int main(void)
  unsigned width,height;
  printf("%u %u\n",SIZE_WORKSPACE,MPRED_MV_BUF_SIZE);
  while(scanf("%u %u",&width,&height)==2){
-  struct venc_ctx ctx={.core=&core,.width=width,.height=height};
+  struct venc_ctx ctx={.core=&core,.width=width,.height=height,
+                       .dst_fmt=V4L2_PIX_FMT_H264,.require_direct_input=true};
   ctx.coded_width=venc_coded_width(&ctx);
   assert(!venc_alloc_buffers(&ctx));
   u32 refs=ctx.buffers[VENC_REF0].size+ctx.buffers[VENC_REF1].size;
@@ -379,7 +394,7 @@ int main(void)
  return 0;
 }
 '''
-        dimensions = [(32, 32), (642, 362), (1040, 720), (1920, 1080)]
+        dimensions = [(32, 32), (642, 362), (1040, 720), (1278, 720), (1280, 720), (1920, 1080)]
         inputs = ''.join(f'{width} {height}\n' for width, height in dimensions)
         with tempfile.TemporaryDirectory() as directory:
             source, binary = Path(directory) / 'layout.c', Path(directory) / 'layout'

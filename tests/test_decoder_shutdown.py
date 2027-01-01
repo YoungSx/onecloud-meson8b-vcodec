@@ -135,9 +135,14 @@ int main(void){
 typedef uintptr_t dma_addr_t;
 #define SIZE_WORKSPACE 4096
 struct amvdec_core {void *dev;};
-struct codec_hevc {int watchdog,lock;void *workspace_vaddr;dma_addr_t workspace_paddr;};
+struct codec_hevc {int watchdog,lock,cpu_idle;void *workspace_vaddr;dma_addr_t workspace_paddr;};
 struct amvdec_session {struct amvdec_core *core;void *priv;};
-static int locked,freed,forgotten,queued;
+static int locked,freed,forgotten,queued,released;
+static void cancel_delayed_work_sync(int *work){assert(locked && *work); *work=0;}
+static void codec_hevc_cpu_put(struct codec_hevc *h){
+ assert(locked && !h->cpu_idle && !freed && !forgotten);
+ released++;
+}
 static void mutex_lock(int *p){(void)p;assert(!locked);locked=1;}
 static void mutex_unlock(int *p){(void)p;assert(locked);locked=0;}
 static void mutex_destroy(int *p){(void)p;assert(!locked);}
@@ -149,7 +154,13 @@ static void codec_hevc_free_mv(struct amvdec_session *s,unsigned keep){(void)s;a
 '''
         code += source[start:end]
         code += r'''
-int main(void){struct amvdec_core c={0};struct codec_hevc h={.workspace_vaddr=malloc(4096)};struct amvdec_session s={&c,&h};assert(!codec_hevc_stop(&s));assert(freed==1 && forgotten==1 && !queued && !locked);return 0;}
+int main(void){
+ struct amvdec_core c={0};struct codec_hevc h={.cpu_idle=1,.workspace_vaddr=malloc(4096)};
+ struct amvdec_session s={&c,&h};
+ assert(!codec_hevc_stop(&s));
+ assert(released==1 && freed==1 && forgotten==1 && !queued && !locked);
+ return 0;
+}
 '''
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)

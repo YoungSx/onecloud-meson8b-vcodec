@@ -92,7 +92,12 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
     if width_mbs == 65:
         width_mbs = 66
     rows = align(height, 16)
-    luma = align(width_mbs * 16, 32) * rows
+    stride = align(width_mbs * 16, 32)
+    luma = stride * rows
+    # Reserve the larger direct FULL layout even if a caller allows staging.
+    # Padding applies to private references only, never to the MFDIN input.
+    ref_rows = (align(rows, 32) + align(rows // 2, 32)
+                if (width, height) == (1280, 720) else rows * 3 // 2)
     analysis_bits = align(align(width_mbs * 4, 64) * (rows // 16), PAGE)
     retained_bytes = 0
     for count, size in retained:
@@ -112,7 +117,7 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
         'retained_capture': 0 if raw_be64 else retained_bytes,
         'encoder_mmap_output': encoder_mmap_buffers * (align(luma, PAGE) + align(luma // 2, PAGE)),
         'encoder_input_staging': align(luma * 3 // 2, PAGE) if encoder_staging else 0,
-        'encoder_reference_surfaces': 2 * align(luma * 3 // 2, PAGE),
+        'encoder_reference_surfaces': 2 * align(stride * ref_rows, PAGE),
         'encoder_workspace': 0xc0000 + MIB + 0x80000 + PAGE + analysis_bits,
     }
     total = sum(allocations.values())
@@ -253,6 +258,16 @@ def capture_budget(plan, capture, *, encoder_staging, raw_be64, hevc_compact=Fal
             'admissible': total + plan['reserve_bytes'] <= capacity}
 
 
+def _scan_has_errors(trace):
+    # Fast negative check for large ASCII traces. Keep Unicode case folding
+    # and word boundaries for all possible matches, including file names.
+    if trace.isascii():
+        lower = trace.lower()
+        if 'error' not in lower and 'invalid' not in lower and 'failed' not in lower:
+            return False
+    return re.search(r'\b(error|invalid|failed)\b', trace, re.IGNORECASE) is not None
+
+
 def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib=8,
                  encoder_staging=True, identity=None, verify_end=True,
                  h264_extra_buffers=2, raw_be64=False):
@@ -267,14 +282,14 @@ def input_budget(ffmpeg, decoder, path, capture=None, *, cma_mib=64, reserve_mib
     before = input_sha256(path) if identity is None else identity
     annexb = decoder + '_mp4toannexb'
     sps_type = 7 if decoder == 'h264' else 33
-    command = [ffmpeg, '-nostdin', '-v', 'verbose', '-i', str(path),
+    command = [ffmpeg, '-nostdin', '-nostats', '-hide_banner', '-v', 'verbose', '-i', str(path),
                '-map', '0:v:0', '-c:v', 'copy', '-bsf:v', annexb,
-               # Only packet sizes are used; full-file SHA-256 binds the input.
-               '-hash', 'adler32', '-f', 'framehash', 'pipe:1',
+               # Read the complete size trace after exit, without a flush per packet.
+               '-hash', 'adler32', '-f', 'framehash', '-flush_packets', '0', 'pipe:1',
                '-map', '0:v:0', '-c:v', 'copy', '-bsf:v',
                f'{annexb},filter_units=pass_types={sps_type},trace_headers', '-f', 'null', '-']
     scan = subprocess.run(command, check=True, capture_output=True, text=True, timeout=60)
-    if re.search(r'\b(error|invalid|failed)\b', scan.stderr, re.IGNORECASE):
+    if _scan_has_errors(scan.stderr):
         raise ValueError('upstream SPS scan reported errors')
     parameters = parameter_sets(scan.stderr, decoder, h264_extra_buffers=h264_extra_buffers)
     sizes = []

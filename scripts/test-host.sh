@@ -9,6 +9,7 @@ for tool in ffmpeg ffprobe; do
     }
 done
 mkdir -p build/host-tests
+cargo test --locked --manifest-path launcher/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-build/cargo}"
 python3 scripts/extract-firmware.py --fetch
 bash scripts/fetch-ffmpeg-source.sh
 python3 -m unittest discover -s tests -v

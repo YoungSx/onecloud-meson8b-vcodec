@@ -112,6 +112,7 @@ static int codec_hevc_update_col_frame(struct codec_hevc *h){h->col_frame=h->cur
 static void codec_hevc_update_ldc_flag(struct codec_hevc *h){(void)h;}
 static int codec_hevc_set_mc(struct amvdec_session *s,struct hevc_frame *f){(void)s;(void)f;mc++;return 0;}
 static void codec_hevc_set_mcrcc(struct amvdec_session *s){(void)s;stages++;}
+static void codec_hevc_cpu_update(struct amvdec_session *s){(void)s;}
 static void codec_hevc_set_mpred(struct amvdec_session *s,struct hevc_frame *f,struct hevc_frame *c){(void)s;(void)f;(void)c;stages++;}
 static void codec_hevc_set_sao(struct amvdec_session *s,struct hevc_frame *f){(void)s;(void)f;stages++;}
 static void amvdec_abort(struct amvdec_session *s){(void)s;aborts++;}

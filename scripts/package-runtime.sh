@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Collect already built modules; never compiles on the production target.
+# Assemble on the build host. Kernel modules must already have been built.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 dest=${1:?Usage: package-runtime.sh NEW_PACKAGE_DIRECTORY}
@@ -17,13 +17,14 @@ else
     source_commit=$(git -C "$root" rev-parse HEAD)
 fi
 [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid source commit' >&2; exit 1; }
+bash "$root/scripts/build-shared.sh"
 mkdir -p "$dest/modules" "$dest/firmware" "$dest/scripts"
 for module in "${modules[@]}"; do
     install -m 644 "$root/$module" "$dest/modules/"
 done
 cp -a "$root/firmware/meson" "$dest/firmware/"
 install -m 755 "$root/scripts/runtime-device.py" "$root/scripts/install-autoload.sh" "$root/scripts/remove-autoload.sh" "$dest/scripts/"
-install -m 755 "$root/scripts/shared-transcode.py" "$root/scripts/cma-budget.py" "$dest/scripts/"
+install -m 755 "$root/build/shared-transcode" "$dest/scripts/"
 install -m 755 "$root/scripts/verify-audio-sync.py" "$root/scripts/analyze-encoder-trace.py" "$dest/scripts/"
 cp -a "$root/systemd" "$dest/systemd"
 install -m 644 "$root/README.md" "$root/README.zh-CN.md" "$root/CHANGELOG.md" "$dest/"

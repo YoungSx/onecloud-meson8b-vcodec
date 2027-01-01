@@ -172,6 +172,15 @@ python3 scripts/analyze-encoder-trace.py build/reports/shared.trace \
 因此调用者仍须确认原始帧到编码源入队的一一对应关系；多会话、重开、
 跳帧或重编码不能使用此模式。
 
+若要判断缩放器为什么等下一帧，再启用 `meson_vdec:pool_picture_ready`。
+这个事件记录解码后的画面进入待交付队列的时刻。联合分析按入队顺序核对
+minor、槽和时间戳，拒绝缺失或错配的记录。旧追踪完全没有此事件时仍可分析。
+`capture_supply.steady_state.capture_gaps` 将上一次转换完成到下一次成功
+选取 CAPTURE 缓冲的间隔拆成两段。画面入队前的时间记入
+`waiting_for_picture`，其余记入 `ready_to_selection`，后者包含等空闲缓冲
+和调度的时间。提前入队的画面只计上次转换结束之后的等待。两段之和为
+`total`，与下述编码器空闲可能重叠，不能相加。
+
 `capture_supply.steady_state` 默认排除前 30 幅，按 IDR/P 统计硬件等待。
 每个空闲区间分成 CAPTURE 选择、剩余转换、完成后至源入队、随后等待编码
 CAPTURE、就绪后派发，五项互不重叠且完整覆盖交还至下次派发。源与编码
@@ -399,8 +408,8 @@ python3 scripts/cma-budget.py hevc 1920x1080 --coded 1920x1088 \
 共享链若另有三个旧 1080p 缓冲仍被持有，总额为 64.95 MiB。预算为指定配置的
 稳定分配合计，实际余量还取决于瞬时 DMA、CMA 碎片和系统其他分配。
 
-运行包的 `scripts/shared-transcode.py` 将共享链编码后的视频和原 AAC 音轨
-封装为 MPEG-TS 管道，再交给官方原版 FFmpeg 编码音频和生成 HLS。入口
+开发版的 `scripts/shared-transcode` 将共享链编码后的视频送入 MPEG-TS 管道。
+OpenList 让官方 FFmpeg 从原 MP4 读取 AAC 并生成 HLS。入口
 接受本地 MP4 的单路 H.264/HEVC 及可选单路 AAC。设置 `--size` 时，
 GE2D 将解码参考面的可见图像写入缩小后的 NV12M CAPTURE 池，编码器直接
 导入同一组缓冲。1080p→720p 的单个 CAPTURE 缓冲从 3 MiB 降到 1.41 MiB，
@@ -443,6 +452,15 @@ BT.601 输入在解码前将 BT.709/SMPTE170M transfer 的等价 8-bit 标签
 参考槽最大值、最大 Annex-B 图像的取数跨度，以及源变化时可能仍被持有的
 五个旧 CAPTURE 缓冲。默认留出 8 MiB 余量，超预算时拒绝启动；输出帧数
 和初始尺寸还须与 ffprobe 的独立元数据匹配。该检查不替代实际分配与回收。
+
+启动器用 ffprobe 的 `-o pipe:1` 成批接收 JSON，FFmpeg 的 `framehash`
+输出用 `-flush_packets 0` 合并小块写入。缓冲只作用于启动前的两份报告，
+不改变转码媒体流的刷新方式。两次完整文件校验、每包时序和音频检查均保留。
+实测首帧时，分别记录启动生产进程、执行正式 GStreamer 命令和首次
+`pool_capture_done` 的时刻。启动器能力查询也会执行一次 GStreamer 客户端，
+不能把它当作开始转码。用 `docker exec` 测试时，另列调用至进程启动的
+耗时。OpenList 在容器内直接启动生产进程，应用首段还包括消费端和 HLS 分片。
+
 工作机可先生成同一预算：
 
 ```sh
@@ -455,9 +473,9 @@ python3 scripts/cma-budget.py hevc --input input.mp4 --capture 1280x720
 显示图像，用于验证另一个 DMA 消费者存在时的资源余量。测试结束或收到
 退出信号后销毁句柄，不能仅由预算通过推断持续共享链验收完成。
 
-流式入口 `shared-transcode.py INPUT --stream-ts` 只输出 MPEG-TS，供应用的
+流式入口 `shared-transcode INPUT --stream-ts` 只输出 MPEG-TS，供应用的
 官方 FFmpeg 继续处理音频与 HLS。它要求完整本地 MP4、可保持的 CFR、
-H.264/HEVC 和可选 AAC；原批量目录发布入口保持原行为。流式入口检查
+H.264/HEVC 和可选 AAC；批量目录发布工具仅保留在源码树。流式入口检查
 `Meson8b direct input` 控制及原生启动器契约，在准入后向 stderr 发出
 `MESON8B_SHARED_READY frames=N`。原生启动器在同一编码 fd 上读回直通、
 码率和 GOP，确认请求已生效后才进入 PLAYING，避免上游忽略控制错误。

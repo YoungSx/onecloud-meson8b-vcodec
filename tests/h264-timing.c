@@ -41,6 +41,8 @@ typedef int irqreturn_t;
 #define STATUS_NEEDS_RESUME 2
 #define VB2_BUF_STATE_DONE 1
 #define trace_pool_capture_enabled() false
+#define trace_pool_picture_ready_enabled() false
+#define trace_pool_picture_ready(...) ((void)0)
 #define trace_pool_capture(...) ((void)0)
 #define trace_pool_capture_done_enabled() false
 #define trace_pool_capture_done(...) ((void)0)

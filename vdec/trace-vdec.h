@@ -35,6 +35,23 @@ TRACE_EVENT(h264_picture_ready,
 		  (unsigned long long)__entry->timestamp)
 );
 
+TRACE_EVENT(pool_picture_ready,
+	TP_PROTO(int minor, int slot, u64 timestamp),
+	TP_ARGS(minor, slot, timestamp),
+	TP_STRUCT__entry(
+		__field(int, minor)
+		__field(int, slot)
+		__field(u64, timestamp)
+	),
+	TP_fast_assign(
+		__entry->minor = minor;
+		__entry->slot = slot;
+		__entry->timestamp = timestamp;
+	),
+	TP_printk("minor=%d slot=%d timestamp_ns=%llu", __entry->minor,
+		  __entry->slot, (unsigned long long)__entry->timestamp)
+);
+
 TRACE_EVENT(pool_capture,
 	TP_PROTO(int minor, int slot, u32 pending, int index, u64 timestamp),
 	TP_ARGS(minor, slot, pending, index, timestamp),

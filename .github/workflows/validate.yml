@@ -56,6 +56,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir -p build/logs
+          rustup target add armv7-unknown-linux-musleabihf
           set -o pipefail
           python3 scripts/extract-firmware.py --fetch 2>&1 | tee build/logs/firmware.log
           bash scripts/build-kernel.sh 2>&1 | tee build/logs/kernel.log

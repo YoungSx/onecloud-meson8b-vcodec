@@ -127,6 +127,7 @@ static int esparser_queue(struct amvdec_session *s,struct vb2_v4l2_buffer *buf){
 static void codec_vc1_forget_inputs(struct codec_vc1 *p){(void)p;}
 static bool codec_vc1_has_two_tail_references(struct codec_vc1 *p){(void)p;return false;}
 static void mutex_destroy(pthread_mutex_t *m){assert(!pthread_mutex_destroy(m));}
+static void vdec_periph_put(struct amvdec_core *core){(void)core;assert(!powered);}
 #include "shutdown-paths.inc"
 
 static void *run_worker(void *unused){(void)unused;if(mode==TAIL)codec_vc1_drain_work(&codec.drain_work.work);else esparser_queue_all(&session);

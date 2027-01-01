@@ -8,36 +8,46 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class EncoderSessionTests(unittest.TestCase):
-    def test_private_reference_tiles_are_confined_to_direct_full_hd(self):
+    def test_private_reference_tiles_are_confined_to_direct_hd_modes(self):
         source = (ROOT / "venc/venc.c").read_text()
-        body = source[source.index("static void venc_canvas_init("):
+        body = source[source.index("struct venc_reference_layout {"):
                       source.index("/* Vendor avc_init_encoder")]
+        body += source[source.index("static void venc_buffspec_init("):
+                       source.index("/* Vendor amvenc_avc_start:")]
         self.compile_run(r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 typedef uint32_t u32;
+typedef uint32_t dma_addr_t;
 #define ALIGN(n, a) (((n) + (a) - 1) & ~((a) - 1))
 #define MESON_CANVAS_BLKMODE_LINEAR 0
 #define MESON_CANVAS_BLKMODE_32x32 1
 #define MESON_CANVAS_WRAP_NONE 0
 #define V4L2_PIX_FMT_H264 1
+#define V4L2_PIX_FMT_JPEG 2
+#define VENC_BITSTREAM_SIZE 0x100000
+enum { VENC_REF0, VENC_REF1, VENC_WORKSPACE, VENC_QDCT, VENC_STREAM, COUNT };
 struct venc_core { void *canvas; };
 struct venc_ctx {
     struct venc_core *core;
     u32 width, coded_width, height, dst_fmt;
     bool require_direct_input, sw_mix;
-    struct { u32 dec0_y, dec0_uv, dec1_y, dec1_uv; } mem;
+    struct { u32 dec0_y, dec0_uv, dec1_y, dec1_uv, assit, bitstream_start,
+                 bitstream_end, dct_start, dct_end; } mem;
+    struct { u32 paddr, size; } buffers[COUNT];
+    u32 dblk_canvas, ref_canvas;
     unsigned char canvas[9];
 };
-static unsigned calls, expected_mode, stride, rows;
+static unsigned calls, expected_mode, stride, rows, uv_rows;
 static void meson_canvas_config(void *dev, unsigned id, u32 addr, u32 w, u32 h,
                                 unsigned wrap, unsigned mode, unsigned endian)
 {
     unsigned i = calls++;
     u32 base = i < 3 ? 0x1000000 : 0x2000000;
     assert(dev && i < 6 && id == i + 7);
-    assert(w == stride && h == (i % 3 ? rows / 2 : rows));
+    assert(w == stride && h == (i % 3 ? uv_rows : rows));
     assert(addr == base + (i % 3 ? stride * rows : 0));
     assert(mode == expected_mode && !wrap && !endian);
     if (mode == MESON_CANVAS_BLKMODE_32x32)
@@ -50,10 +60,19 @@ static void check(struct venc_ctx ctx, unsigned mode)
     expected_mode = mode;
     stride = ALIGN(ctx.coded_width, 32);
     rows = ALIGN(ctx.height, 16);
-    ctx.mem.dec0_y = 0x1000000;
-    ctx.mem.dec1_y = 0x2000000;
-    ctx.mem.dec0_uv = ctx.mem.dec0_y + stride * rows;
-    ctx.mem.dec1_uv = ctx.mem.dec1_y + stride * rows;
+    uv_rows = rows / 2;
+    if (mode && ctx.height == 720) {
+        rows = 736;
+        uv_rows = 384;
+    }
+    ctx.buffers[VENC_REF0].paddr = 0x1000000;
+    ctx.buffers[VENC_REF1].paddr = 0x2000000;
+    ctx.buffers[VENC_QDCT].size = 4096;
+    venc_buffspec_init(&ctx);
+    if (ctx.dst_fmt == V4L2_PIX_FMT_JPEG) {
+        assert(!ctx.mem.dec0_y && !ctx.mem.dec1_y && !venc_references(&ctx).tiled);
+        return;
+    }
     venc_canvas_init(&ctx);
     assert(calls == 6);
 }
@@ -87,6 +106,17 @@ int main(void)
     check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
     ctx.dst_fmt = V4L2_PIX_FMT_H264;
     check(ctx, MESON_CANVAS_BLKMODE_32x32);
+    ctx.width = ctx.coded_width = 1280;
+    ctx.height = 720;
+    check(ctx, MESON_CANVAS_BLKMODE_32x32);
+    ctx.require_direct_input = false;
+    check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
+    ctx.require_direct_input = true;
+    ctx.width = 1278;
+    check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
+    ctx.width = 1280;
+    ctx.height = 718;
+    check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
     return 0;
 }
 ''')

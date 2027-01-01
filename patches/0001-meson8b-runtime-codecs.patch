@@ -1432,7 +1432,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_hevc.c
-@@ -0,0 +1,2000 @@
+@@ -0,0 +1,2065 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 Maxime Jourdan <mjourdan@baylibre.com>
@@ -1441,6 +1441,7 @@
 +
 +#include <media/v4l2-mem2mem.h>
 +#include <media/v4l2-event.h>
++#include <linux/cpufreq.h>
 +#include <linux/workqueue.h>
 +#include <media/videobuf2-dma-contig.h>
 +
@@ -1684,6 +1685,9 @@
 +	struct mutex lock;
 +	struct amvdec_session *sess;
 +	struct delayed_work watchdog;
++	struct delayed_work cpu_idle;
++	struct cpufreq_policy *cpu_policy;
++	struct freq_qos_request cpu_min;
 +
 +	/* Buffer for the HEVC Workspace */
 +	void      *workspace_vaddr;
@@ -2136,6 +2140,62 @@
 +	amvdec_abort(sess);
 +}
 +
++/*
++ * S805 runs all four cores on one policy. During a frequency transition
++ * they temporarily run from the crystal, delaying the decoder IRQ thread.
++ * A minimum request leaves the governor and thermal ceiling in control.
++ */
++#define HEVC_SCALE_MIN_KHZ	1008000
++#define HEVC_SCALE_IDLE_MS	250
++
++static void codec_hevc_cpu_put(struct codec_hevc *hevc)
++{
++	if (!hevc->cpu_policy)
++		return;
++	freq_qos_remove_request(&hevc->cpu_min);
++	cpufreq_cpu_put(hevc->cpu_policy);
++	hevc->cpu_policy = NULL;
++}
++
++static void codec_hevc_cpu_idle(struct work_struct *work)
++{
++	struct codec_hevc *hevc = container_of(to_delayed_work(work),
++						struct codec_hevc, cpu_idle);
++
++	codec_hevc_cpu_put(hevc);
++}
++
++/* Picture submission and stop hold hevc->lock. The timer takes no locks
++ * in the decoder, so joining it also serializes access to the request.
++ */
++static void codec_hevc_cpu_update(struct amvdec_session *sess)
++{
++	struct codec_hevc *hevc = sess->priv;
++	struct meson_capture_size output;
++	struct cpufreq_policy *policy;
++
++	if (!sess->ge2d_capture || sess->core->platform->revision != VDEC_REVISION_MESON8B ||
++	    sess->width != 1920 || sess->height != 1080)
++		return;
++	output = meson_compose_resolve(&sess->capture, sess->width, sess->height);
++	if (output.width != 1280 || output.height != 720)
++		return;
++
++	cancel_delayed_work_sync(&hevc->cpu_idle);
++	if (!hevc->cpu_policy) {
++		policy = cpufreq_cpu_get(0);
++		if (!policy)
++			return;
++		if (freq_qos_add_request(&policy->constraints, &hevc->cpu_min,
++					 FREQ_QOS_MIN, HEVC_SCALE_MIN_KHZ) < 0) {
++			cpufreq_cpu_put(policy);
++			return;
++		}
++		hevc->cpu_policy = policy;
++	}
++	schedule_delayed_work(&hevc->cpu_idle, msecs_to_jiffies(HEVC_SCALE_IDLE_MS));
++}
++
 +static int codec_hevc_start(struct amvdec_session *sess)
 +{
 +	struct amvdec_core *core = sess->core;
@@ -2151,6 +2211,7 @@
 +	INIT_LIST_HEAD(&hevc->ref_frames_list);
 +	INIT_LIST_HEAD(&hevc->input_pictures);
 +	INIT_DELAYED_WORK(&hevc->watchdog, codec_hevc_watchdog);
++	INIT_DELAYED_WORK(&hevc->cpu_idle, codec_hevc_cpu_idle);
 +	hevc->sess = sess;
 +	hevc->curr_poc = INVALID_POC;
 +
@@ -2345,6 +2406,8 @@
 +	struct amvdec_core *core = sess->core;
 +
 +	mutex_lock(&hevc->lock);
++	cancel_delayed_work_sync(&hevc->cpu_idle);
++	codec_hevc_cpu_put(hevc);
 +	/* STREAMOFF discards pictures; do not requeue work after it was cancelled. */
 +	codec_hevc_forget_frames(hevc);
 +	codec_hevc_clear_inputs(hevc);
@@ -2998,6 +3061,8 @@
 +
 +	/* Interrupt the firmware's processor */
 +	amvdec_write_dos(core, HEVC_MCPU_INTR_REQ, AMRISC_MAIN_REQ);
++	if (!slice_segment_address)
++		codec_hevc_cpu_update(sess);
 +
 +	return 0;
 +}
@@ -14421,7 +14486,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/esparser.c
-@@ -0,0 +1,721 @@
+@@ -0,0 +1,748 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -14682,9 +14747,11 @@
 +	return sess->vififo_size - vififo_usage;
 +}
 +
-+int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len)
++static int esparser_send_eos(struct amvdec_core *core, const u8 *data, u32 len,
++			     struct amvdec_session *idle)
 +{
 +	struct device *dev = core->dev;
++	bool borrowed;
 +	u32 span;
 +	void *eos_vaddr;
 +	dma_addr_t eos_paddr;
@@ -14697,15 +14764,21 @@
 +			       (u32)SEARCH_PATTERN_LEN, &span))
 +		return -EOVERFLOW;
 +
-+	eos_vaddr = dma_alloc_coherent(dev, span, &eos_paddr, GFP_KERNEL);
-+	if (!eos_vaddr)
-+		return -ENOMEM;
++	borrowed = idle && idle->input_staging_vaddr && idle->input_staging_size >= span;
++	if (borrowed) {
++		eos_vaddr = idle->input_staging_vaddr;
++		eos_paddr = idle->input_staging_paddr;
++	} else {
++		eos_vaddr = dma_alloc_coherent(dev, span, &eos_paddr, GFP_KERNEL);
++		if (!eos_vaddr)
++			return -ENOMEM;
++	}
 +
 +	memcpy(eos_vaddr, data, len);
 +	pad_size = esparser_pad_buffer(eos_vaddr, len, span);
 +	if (pad_size < 0) {
-+		dma_free_coherent(dev, span, eos_vaddr, eos_paddr);
-+		return -EINVAL;
++		ret = -EINVAL;
++		goto out;
 +	}
 +	dma_wmb();
 +	/* Write the padding too: the 000001ff terminator has to reach the
@@ -14713,7 +14786,6 @@
 +	 * never sees the sequence end.
 +	 */
 +	ret = esparser_write_data(core, eos_paddr, len + pad_size);
-+	dma_free_coherent(dev, span, eos_vaddr, eos_paddr);
 +
 +	/* A timed-out write used to return 0, hiding a drain terminator that
 +	 * never reached the parser; the final picture then stays in the
@@ -14723,10 +14795,30 @@
 +	if (ret <= 0) {
 +		dev_err(dev, "esparser: EOS write %s, drain terminator not delivered\n",
 +			ret ? "was interrupted" : "timed out");
-+		return ret ? : -ETIMEDOUT;
++		ret = ret ? : -ETIMEDOUT;
++	} else {
++		ret = 0;
 +	}
++out:
++	if (!borrowed)
++		dma_free_coherent(dev, span, eos_vaddr, eos_paddr);
++	return ret;
++}
 +
-+	return 0;
++int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len)
++{
++	return esparser_send_eos(core, data, len, NULL);
++}
++
++int esparser_drain_locked(struct amvdec_session *sess, const u8 *data, u32 len)
++{
++	/* STOP has waited for the last fetch. Holding the queue lock keeps
++	 * the staging allocation alive and excludes another input submission.
++	 */
++	lockdep_assert_held(&sess->lock);
++	if (WARN_ON_ONCE(READ_ONCE(sess->input_active) || !READ_ONCE(sess->stop_requested)))
++		return -EBUSY;
++	return esparser_send_eos(sess->core, data, len, sess);
 +}
 +
 +u32 esparser_peek_offset(struct amvdec_session *sess)
@@ -15145,7 +15237,7 @@
 +}
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/esparser.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,45 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -15170,6 +15262,8 @@
 + * @core vdec core struct
 + */
 +int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len);
++/* STOP only, after esparser_wait_idle() and while holding sess->lock. */
++int esparser_drain_locked(struct amvdec_session *sess, const u8 *data, u32 len);
 +
 +/**
 + * esparser_queue_all_src() - work handler that writes as many src buffers
@@ -19292,7 +19386,7 @@
 +};
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/meson8b-capture.c
-@@ -0,0 +1,1069 @@
+@@ -0,0 +1,1072 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +#include <linux/dma-mapping.h>
 +#include <linux/dma-buf.h>
@@ -20235,6 +20329,9 @@
 +		return;
 +	}
 +	pool->picture[slot] = *pic;
++	/* Record publication before unlocking lets a running worker select it. */
++	if (trace_pool_picture_ready_enabled())
++		trace_pool_picture_ready(sess->core->vdev_dec->minor, slot, pic->timestamp);
 +	sess->core->pool_waiting_peak = max(sess->core->pool_waiting_peak,
 +					    pool->state.len);
 +	mutex_unlock(&pool->lock);
@@ -20980,7 +21077,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/trace-vdec.h
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,107 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#undef TRACE_SYSTEM
 +#define TRACE_SYSTEM meson_vdec
@@ -21016,6 +21113,23 @@
 +		  __entry->minor, __entry->batch_index, __entry->slot,
 +		  __entry->offset, __entry->status, __entry->has_timestamp,
 +		  (unsigned long long)__entry->timestamp)
++);
++
++TRACE_EVENT(pool_picture_ready,
++	TP_PROTO(int minor, int slot, u64 timestamp),
++	TP_ARGS(minor, slot, timestamp),
++	TP_STRUCT__entry(
++		__field(int, minor)
++		__field(int, slot)
++		__field(u64, timestamp)
++	),
++	TP_fast_assign(
++		__entry->minor = minor;
++		__entry->slot = slot;
++		__entry->timestamp = timestamp;
++	),
++	TP_printk("minor=%d slot=%d timestamp_ns=%llu", __entry->minor,
++		  __entry->slot, (unsigned long long)__entry->timestamp)
 +);
 +
 +TRACE_EVENT(pool_capture,
@@ -21225,7 +21339,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,2342 @@
+@@ -0,0 +1,2405 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -21385,6 +21499,41 @@
 +	return 0;
 +}
 +
++/*
++ * Hardkernel 5aed95d35d25 aml_sdhc_m8.c, DMC_URGENT_PERIPH. The SDHC
++ * requests urgent DMA, but the peripheral port can still be starved by
++ * concurrent video traffic. Cover startup and the gaps between GE2D jobs.
++ * session_lock serializes power transitions on the single decoder.
++ */
++#define DMC_AM7_URGENT BIT(18)
++
++static void vdec_periph_get(struct amvdec_session *sess)
++{
++	struct amvdec_core *core = sess->core;
++	u32 val;
++
++	if (!core->periph_ctrl || !sess->ge2d_capture)
++		return;
++	val = readl(core->periph_ctrl);
++	if (val & DMC_AM7_URGENT)
++		return;
++	writel(val | DMC_AM7_URGENT, core->periph_ctrl);
++	readl(core->periph_ctrl);
++	core->periph_boosted = true;
++}
++
++static void vdec_periph_put(struct amvdec_core *core)
++{
++	u32 val;
++
++	if (!core->periph_boosted)
++		return;
++	val = readl(core->periph_ctrl);
++	writel(val & ~DMC_AM7_URGENT, core->periph_ctrl);
++	readl(core->periph_ctrl);
++	core->periph_boosted = false;
++}
++
 +static int vdec_poweron(struct amvdec_session *sess)
 +{
 +	int ret;
@@ -21398,6 +21547,7 @@
 +	if (ret)
 +		goto disable_dos_parser;
 +
++	vdec_periph_get(sess);
 +	ret = vdec_ops->start(sess);
 +	if (ret) {
 +		vb2_queue_error(v4l2_m2m_get_src_vq(sess->m2m_ctx));
@@ -21414,6 +21564,7 @@
 +	return 0;
 +
 +disable_dos:
++	vdec_periph_put(sess->core);
 +	clk_disable_unprepare(sess->core->dos_clk);
 +disable_dos_parser:
 +	clk_disable_unprepare(sess->core->dos_parser_clk);
@@ -21444,6 +21595,7 @@
 +	vdec_wait_inactive(sess);
 +
 +	vdec_ops->stop(sess);
++	vdec_periph_put(sess->core);
 +	clk_disable_unprepare(sess->core->dos_clk);
 +	clk_disable_unprepare(sess->core->dos_parser_clk);
 +}
@@ -22609,6 +22761,18 @@
 +	}
 +	codec_ops = sess->fmt_out->codec_ops;
 +
++	/* Firmware drain is asynchronous. Do not submit a second terminator
++	 * or clear stop_requested before the client receives the final LAST.
++	 * A resolution-change LAST still uses the resume path below.
++	 */
++	if (codec_ops->firmware_eos && READ_ONCE(sess->stop_requested) &&
++	    (cmd->cmd == V4L2_DEC_CMD_STOP ||
++	     (cmd->cmd == V4L2_DEC_CMD_START && sess->status != STATUS_NEEDS_RESUME &&
++	      !dst_vq->last_buffer_dequeued))) {
++		ret = -EBUSY;
++		goto unlock;
++	}
++
 +	if (cmd->cmd == V4L2_DEC_CMD_START) {
 +		bool stopped = v4l2_m2m_has_stopped(sess->m2m_ctx) ||
 +			       READ_ONCE(sess->stop_requested) ||
@@ -22698,10 +22862,13 @@
 +		u32 len = 0;
 +		const u8 *data = codec_ops->eos_sequence(sess, &len);
 +
-+		ret = data && len ? esparser_queue_eos(sess->core, data, len) : -EINVAL;
++		ret = data && len ? esparser_drain_locked(sess, data, len) : -EINVAL;
 +		if (ret) {
 +			amvdec_abort(sess);
-+		} else {
++		} else if (!codec_ops->firmware_eos) {
++			/* HEVC signals EOS from the firmware IRQ and queues LAST
++			 * after the reorder tail. Let CAPTURE dequeue immediately.
++			 */
 +			ret = vdec_wait_inactive(sess);
 +			if (ret)
 +				amvdec_abort(sess);
@@ -23384,9 +23551,19 @@
 +	    !meson8b_runtime_ready())
 +		return -EPROBE_DEFER;
 +	if (core->platform->revision == VDEC_REVISION_MESON8B) {
++		/* The OneCloud runtime owns only this DMC word, outside canvas. */
++		static const struct resource am7 =
++			DEFINE_RES_MEM_NAMED(0xc8006000 + (0xa6 << 2), 4,
++					     "meson8b-peripheral-qos");
++
 +		ret = vdec_acquire_ge2d(core);
 +		if (ret)
 +			return ret;
++		if (core->ge2d_dev) {
++			core->periph_ctrl = devm_ioremap_resource(dev, &am7);
++			if (IS_ERR(core->periph_ctrl))
++				return PTR_ERR(core->periph_ctrl);
++		}
 +	}
 +
 +	r = platform_get_resource_byname(pdev, IORESOURCE_MEM, "dos");
@@ -23570,7 +23747,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,483 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -23736,6 +23913,8 @@
 + *
 + * @dos_base: DOS memory base address
 + * @esparser_base: PARSER memory base address
++ * @periph_ctrl: Meson8b DMC peripheral channel control for GE2D sessions
++ * @periph_boosted: the current session owns the temporary urgent bit
 + * @regmap_ao: regmap for the AO bus
 + * @dev: core device
 + * @dev_dec: decoder device
@@ -23755,6 +23934,8 @@
 +struct amvdec_core {
 +	void __iomem *dos_base;
 +	void __iomem *esparser_base;
++	void __iomem *periph_ctrl;
++	bool periph_boosted;
 +	struct regmap *regmap_ao;
 +	int vdec_irq;
 +
@@ -30180,7 +30361,7 @@
 +#include <trace/define_trace.h>
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/venc/venc.c
-@@ -0,0 +1,3406 @@
+@@ -0,0 +1,3419 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * H.264 hardware encoder for Amlogic Meson8b (S805) HCODEC block,
@@ -30540,38 +30721,53 @@
 +	return 0;
 +}
 +
++struct venc_reference_layout {
++	u32 stride, y_rows, uv_rows;
++	bool tiled;
++};
++
++/*
++ * FULL reads and reconstructs the same two private NV12 references. Keep
++ * the input, coded picture and CPU-visible SW_MIX planes unchanged. Round
++ * the two canvas heights independently: 720 Y and 360 UV need 736 and 384
++ * rows respectively, while 1088 and 544 already contain whole tiles.
++ */
++static struct venc_reference_layout venc_references(const struct venc_ctx *ctx)
++{
++	u32 rows = ALIGN(ctx->height, 16);
++	bool tiled = ctx->require_direct_input && !ctx->sw_mix &&
++		     ctx->dst_fmt == V4L2_PIX_FMT_H264 && ctx->width == ctx->coded_width &&
++		     ((ctx->width == 1920 && ctx->height == 1080) ||
++		      (ctx->width == 1280 && ctx->height == 720));
++
++	return (struct venc_reference_layout) {
++		.stride = ALIGN(ctx->coded_width, 32),
++		.y_rows = tiled ? ALIGN(rows, 32) : rows,
++		.uv_rows = tiled ? ALIGN(rows / 2, 32) : rows / 2,
++		.tiled = tiled,
++	};
++}
++
 +/* Vendor avc_canvas_init: reference (dec0/dec1) canvases, re-done per frame */
 +static void venc_canvas_init(struct venc_ctx *ctx)
 +{
 +	struct venc_core *core = ctx->core;
-+	u32 cw = ALIGN(ctx->coded_width, 32);	/* references are always NV12 */
-+	u32 ch = ALIGN(ctx->height, 16);
-+	unsigned int mode = MESON_CANVAS_BLKMODE_LINEAR;
-+
-+	/*
-+	 * FULL reads and reconstructs both private references through Canvas.
-+	 * Group nearby motion-search samples in 32x32 tiles to reduce contention
-+	 * with VDEC. At 1080p the 1920x1088 Y and 1920x544 UV planes contain
-+	 * whole tiles. Keep MFDIN input and CPU-visible SW_MIX references linear.
-+	 */
-+	if (ctx->require_direct_input && !ctx->sw_mix &&
-+	    ctx->dst_fmt == V4L2_PIX_FMT_H264 && ctx->width == 1920 &&
-+	    ctx->coded_width == 1920 && ctx->height == 1080)
-+		mode = MESON_CANVAS_BLKMODE_32x32;
++	struct venc_reference_layout ref = venc_references(ctx);
++	unsigned int mode = ref.tiled ? MESON_CANVAS_BLKMODE_32x32 : MESON_CANVAS_BLKMODE_LINEAR;
 +
 +	/* ctx->mem holds bus addresses (see venc_buffspec_init) */
 +	meson_canvas_config(core->canvas, ctx->canvas[0], ctx->mem.dec0_y,
-+			    cw, ch, MESON_CANVAS_WRAP_NONE, mode, 0);
++			    ref.stride, ref.y_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 +	meson_canvas_config(core->canvas, ctx->canvas[1], ctx->mem.dec0_uv,
-+			    cw, ch / 2, MESON_CANVAS_WRAP_NONE, mode, 0);
++			    ref.stride, ref.uv_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 +	meson_canvas_config(core->canvas, ctx->canvas[2], ctx->mem.dec0_uv,
-+			    cw, ch / 2, MESON_CANVAS_WRAP_NONE, mode, 0);
++			    ref.stride, ref.uv_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 +	meson_canvas_config(core->canvas, ctx->canvas[3], ctx->mem.dec1_y,
-+			    cw, ch, MESON_CANVAS_WRAP_NONE, mode, 0);
++			    ref.stride, ref.y_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 +	meson_canvas_config(core->canvas, ctx->canvas[4], ctx->mem.dec1_uv,
-+			    cw, ch / 2, MESON_CANVAS_WRAP_NONE, mode, 0);
++			    ref.stride, ref.uv_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 +	meson_canvas_config(core->canvas, ctx->canvas[5], ctx->mem.dec1_uv,
-+			    cw, ch / 2, MESON_CANVAS_WRAP_NONE, mode, 0);
++			    ref.stride, ref.uv_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 +}
 +
 +/* Vendor avc_init_encoder: per-frame encoder state, idr = next picture type */
@@ -31132,8 +31328,7 @@
 +static void venc_buffspec_init(struct venc_ctx *ctx)
 +{
 +	dma_addr_t base = ctx->buffers[VENC_WORKSPACE].paddr;
-+	u32 cw = ALIGN(ctx->coded_width, 32);	/* references are always NV12 */
-+	u32 ch = ALIGN(ctx->height, 16);
++	struct venc_reference_layout ref = venc_references(ctx);
 +
 +	memset(&ctx->mem, 0, sizeof(ctx->mem));
 +	ctx->mem.assit = base;
@@ -31145,9 +31340,9 @@
 +	ctx->mem.dct_start = ctx->buffers[VENC_QDCT].paddr;
 +	ctx->mem.dct_end = ctx->mem.dct_start + ctx->buffers[VENC_QDCT].size - 1;
 +	ctx->mem.dec0_y = ctx->buffers[VENC_REF0].paddr;
-+	ctx->mem.dec0_uv = ctx->mem.dec0_y + cw * ch;
++	ctx->mem.dec0_uv = ctx->mem.dec0_y + ref.stride * ref.y_rows;
 +	ctx->mem.dec1_y = ctx->buffers[VENC_REF1].paddr;
-+	ctx->mem.dec1_uv = ctx->mem.dec1_y + cw * ch;
++	ctx->mem.dec1_uv = ctx->mem.dec1_y + ref.stride * ref.y_rows;
 +	ctx->dblk_canvas = (ctx->canvas[2] << 16) | (ctx->canvas[1] << 8) |
 +			   ctx->canvas[0];
 +	ctx->ref_canvas = (ctx->canvas[5] << 16) | (ctx->canvas[4] << 8) |
@@ -31291,6 +31486,7 @@
 +
 +static int venc_alloc_buffers(struct venc_ctx *ctx)
 +{
++	struct venc_reference_layout ref = venc_references(ctx);
 +	static const u32 sizes[VENC_BUFFER_COUNT] = {
 +		[VENC_WORKSPACE] = 0xc0000,
 +		[VENC_STREAM] = VENC_BITSTREAM_SIZE,
@@ -31314,9 +31510,7 @@
 +		if (i == VENC_QDCT && ctx->sw_mix)
 +			size = PAGE_ALIGN(ctx->sw_layout.ring_bytes + VENC_SW_RING_ALIGN);
 +		if (i == VENC_REF0 || i == VENC_REF1)
-+			/* Reference canvases are NV12, independent of input format. */
-+			size = PAGE_ALIGN(ALIGN(ctx->coded_width, 32) *
-+					  ALIGN(ctx->height, 16) * 3 / 2);
++			size = PAGE_ALIGN(ref.stride * (ref.y_rows + ref.uv_rows));
 +		else if (i == VENC_BITS_INFO)
 +			/* LMEM DMA writes 4 bytes/MB with each row aligned to 64 bytes. */
 +			size = PAGE_ALIGN(ALIGN(ctx->coded_width / 16 * 4, 64) *

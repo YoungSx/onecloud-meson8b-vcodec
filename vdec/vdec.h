@@ -163,6 +163,8 @@ struct amvdec_frame_pool {
  *
  * @dos_base: DOS memory base address
  * @esparser_base: PARSER memory base address
+ * @periph_ctrl: Meson8b DMC peripheral channel control for GE2D sessions
+ * @periph_boosted: the current session owns the temporary urgent bit
  * @regmap_ao: regmap for the AO bus
  * @dev: core device
  * @dev_dec: decoder device
@@ -182,6 +184,8 @@ struct meson8b_ge2d_api;
 struct amvdec_core {
 	void __iomem *dos_base;
 	void __iomem *esparser_base;
+	void __iomem *periph_ctrl;
+	bool periph_boosted;
 	struct regmap *regmap_ao;
 	int vdec_irq;
 

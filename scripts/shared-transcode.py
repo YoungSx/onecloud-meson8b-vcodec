@@ -139,11 +139,13 @@ def _speculative_budget(args, codec_hint, extra_slots):
 
 
 def probe(ffprobe, path):
+    # ffprobe flushes stdio for every packet. Its AVIO writer buffers the
+    # same JSON on stdout, avoiding thousands of small reads in the parent.
     result = subprocess.run(
         [ffprobe, '-v', 'error', '-count_packets', '-show_streams',
          '-show_format', '-show_packets',
          '-show_entries', 'packet=stream_index,pts,duration,size,side_data_list',
-         '-of', 'json=compact=1', str(path)],
+         '-of', 'json=compact=1', '-o', 'pipe:1', str(path)],
         check=True, capture_output=True, text=True, timeout=60)
     if result.stderr.strip():
         raise ValueError('media probe reported errors: ' + result.stderr[-2000:])

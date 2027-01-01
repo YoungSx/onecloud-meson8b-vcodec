@@ -22,6 +22,8 @@ u32 esparser_peek_offset(struct amvdec_session *sess);
  * @core vdec core struct
  */
 int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len);
+/* STOP only, after esparser_wait_idle() and while holding sess->lock. */
+int esparser_drain_locked(struct amvdec_session *sess, const u8 *data, u32 len);
 
 /**
  * esparser_queue_all_src() - work handler that writes as many src buffers

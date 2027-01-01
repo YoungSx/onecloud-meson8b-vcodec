@@ -357,38 +357,53 @@ static int venc_loadmc(struct venc_ctx *ctx)
 	return 0;
 }
 
+struct venc_reference_layout {
+	u32 stride, y_rows, uv_rows;
+	bool tiled;
+};
+
+/*
+ * FULL reads and reconstructs the same two private NV12 references. Keep
+ * the input, coded picture and CPU-visible SW_MIX planes unchanged. Round
+ * the two canvas heights independently: 720 Y and 360 UV need 736 and 384
+ * rows respectively, while 1088 and 544 already contain whole tiles.
+ */
+static struct venc_reference_layout venc_references(const struct venc_ctx *ctx)
+{
+	u32 rows = ALIGN(ctx->height, 16);
+	bool tiled = ctx->require_direct_input && !ctx->sw_mix &&
+		     ctx->dst_fmt == V4L2_PIX_FMT_H264 && ctx->width == ctx->coded_width &&
+		     ((ctx->width == 1920 && ctx->height == 1080) ||
+		      (ctx->width == 1280 && ctx->height == 720));
+
+	return (struct venc_reference_layout) {
+		.stride = ALIGN(ctx->coded_width, 32),
+		.y_rows = tiled ? ALIGN(rows, 32) : rows,
+		.uv_rows = tiled ? ALIGN(rows / 2, 32) : rows / 2,
+		.tiled = tiled,
+	};
+}
+
 /* Vendor avc_canvas_init: reference (dec0/dec1) canvases, re-done per frame */
 static void venc_canvas_init(struct venc_ctx *ctx)
 {
 	struct venc_core *core = ctx->core;
-	u32 cw = ALIGN(ctx->coded_width, 32);	/* references are always NV12 */
-	u32 ch = ALIGN(ctx->height, 16);
-	unsigned int mode = MESON_CANVAS_BLKMODE_LINEAR;
-
-	/*
-	 * FULL reads and reconstructs both private references through Canvas.
-	 * Group nearby motion-search samples in 32x32 tiles to reduce contention
-	 * with VDEC. At 1080p the 1920x1088 Y and 1920x544 UV planes contain
-	 * whole tiles. Keep MFDIN input and CPU-visible SW_MIX references linear.
-	 */
-	if (ctx->require_direct_input && !ctx->sw_mix &&
-	    ctx->dst_fmt == V4L2_PIX_FMT_H264 && ctx->width == 1920 &&
-	    ctx->coded_width == 1920 && ctx->height == 1080)
-		mode = MESON_CANVAS_BLKMODE_32x32;
+	struct venc_reference_layout ref = venc_references(ctx);
+	unsigned int mode = ref.tiled ? MESON_CANVAS_BLKMODE_32x32 : MESON_CANVAS_BLKMODE_LINEAR;
 
 	/* ctx->mem holds bus addresses (see venc_buffspec_init) */
 	meson_canvas_config(core->canvas, ctx->canvas[0], ctx->mem.dec0_y,
-			    cw, ch, MESON_CANVAS_WRAP_NONE, mode, 0);
+			    ref.stride, ref.y_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 	meson_canvas_config(core->canvas, ctx->canvas[1], ctx->mem.dec0_uv,
-			    cw, ch / 2, MESON_CANVAS_WRAP_NONE, mode, 0);
+			    ref.stride, ref.uv_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 	meson_canvas_config(core->canvas, ctx->canvas[2], ctx->mem.dec0_uv,
-			    cw, ch / 2, MESON_CANVAS_WRAP_NONE, mode, 0);
+			    ref.stride, ref.uv_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 	meson_canvas_config(core->canvas, ctx->canvas[3], ctx->mem.dec1_y,
-			    cw, ch, MESON_CANVAS_WRAP_NONE, mode, 0);
+			    ref.stride, ref.y_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 	meson_canvas_config(core->canvas, ctx->canvas[4], ctx->mem.dec1_uv,
-			    cw, ch / 2, MESON_CANVAS_WRAP_NONE, mode, 0);
+			    ref.stride, ref.uv_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 	meson_canvas_config(core->canvas, ctx->canvas[5], ctx->mem.dec1_uv,
-			    cw, ch / 2, MESON_CANVAS_WRAP_NONE, mode, 0);
+			    ref.stride, ref.uv_rows, MESON_CANVAS_WRAP_NONE, mode, 0);
 }
 
 /* Vendor avc_init_encoder: per-frame encoder state, idr = next picture type */
@@ -949,8 +964,7 @@ static irqreturn_t venc_isr(int irq, void *data)
 static void venc_buffspec_init(struct venc_ctx *ctx)
 {
 	dma_addr_t base = ctx->buffers[VENC_WORKSPACE].paddr;
-	u32 cw = ALIGN(ctx->coded_width, 32);	/* references are always NV12 */
-	u32 ch = ALIGN(ctx->height, 16);
+	struct venc_reference_layout ref = venc_references(ctx);
 
 	memset(&ctx->mem, 0, sizeof(ctx->mem));
 	ctx->mem.assit = base;
@@ -962,9 +976,9 @@ static void venc_buffspec_init(struct venc_ctx *ctx)
 	ctx->mem.dct_start = ctx->buffers[VENC_QDCT].paddr;
 	ctx->mem.dct_end = ctx->mem.dct_start + ctx->buffers[VENC_QDCT].size - 1;
 	ctx->mem.dec0_y = ctx->buffers[VENC_REF0].paddr;
-	ctx->mem.dec0_uv = ctx->mem.dec0_y + cw * ch;
+	ctx->mem.dec0_uv = ctx->mem.dec0_y + ref.stride * ref.y_rows;
 	ctx->mem.dec1_y = ctx->buffers[VENC_REF1].paddr;
-	ctx->mem.dec1_uv = ctx->mem.dec1_y + cw * ch;
+	ctx->mem.dec1_uv = ctx->mem.dec1_y + ref.stride * ref.y_rows;
 	ctx->dblk_canvas = (ctx->canvas[2] << 16) | (ctx->canvas[1] << 8) |
 			   ctx->canvas[0];
 	ctx->ref_canvas = (ctx->canvas[5] << 16) | (ctx->canvas[4] << 8) |
@@ -1108,6 +1122,7 @@ static void venc_free_buffers(struct venc_ctx *ctx)
 
 static int venc_alloc_buffers(struct venc_ctx *ctx)
 {
+	struct venc_reference_layout ref = venc_references(ctx);
 	static const u32 sizes[VENC_BUFFER_COUNT] = {
 		[VENC_WORKSPACE] = 0xc0000,
 		[VENC_STREAM] = VENC_BITSTREAM_SIZE,
@@ -1131,9 +1146,7 @@ static int venc_alloc_buffers(struct venc_ctx *ctx)
 		if (i == VENC_QDCT && ctx->sw_mix)
 			size = PAGE_ALIGN(ctx->sw_layout.ring_bytes + VENC_SW_RING_ALIGN);
 		if (i == VENC_REF0 || i == VENC_REF1)
-			/* Reference canvases are NV12, independent of input format. */
-			size = PAGE_ALIGN(ALIGN(ctx->coded_width, 32) *
-					  ALIGN(ctx->height, 16) * 3 / 2);
+			size = PAGE_ALIGN(ref.stride * (ref.y_rows + ref.uv_rows));
 		else if (i == VENC_BITS_INFO)
 			/* LMEM DMA writes 4 bytes/MB with each row aligned to 64 bytes. */
 			size = PAGE_ALIGN(ALIGN(ctx->coded_width / 16 * 4, 64) *

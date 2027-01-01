@@ -903,6 +903,27 @@ int main(void) {
                 device.assert_not_called();pipeline.assert_not_called()
             self.assertEqual(list(Path(directory).iterdir()),[source])
 
+    def test_buffered_probe_keeps_all_packets_and_aac_side_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'buffered.mp4'
+            subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                            'color=size=64x48:rate=30:duration=8', '-f', 'lavfi', '-i',
+                            'sine=sample_rate=48000:duration=8', '-c:v', 'libx264',
+                            '-threads', '1', '-bf', '2', '-c:a', 'aac', str(source)],
+                           check=True, capture_output=True, timeout=20)
+            reference = subprocess.run(
+                ['ffprobe', '-v', 'error', '-count_packets', '-show_streams', '-show_format',
+                 '-show_packets', '-show_entries', 'packet=stream_index,pts,duration,size,side_data_list',
+                 '-of', 'json=compact=1', str(source)],
+                check=True, capture_output=True, timeout=15)
+            self.assertGreater(len(reference.stdout), 32768)
+            with patch.object(shared.subprocess, 'run', wraps=subprocess.run) as runner:
+                data = shared.probe('ffprobe', source)
+            self.assertEqual(runner.call_args.args[0][-3:], ['-o', 'pipe:1', str(source)])
+            self.assertEqual(data, shared.json.loads(reference.stdout))
+            self.assertEqual(shared.source_info(data)[3], 240)
+            self.assertEqual(shared.source_audio_manifest(data)['decoded_samples'], 8 * 48000)
+
     def test_probe_rejects_reported_errors_even_with_a_zero_exit_status(self):
         data = {'streams': [], 'format': {}}
         for stderr in ['', 'invalid NAL unit size\n']:

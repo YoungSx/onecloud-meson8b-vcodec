@@ -6,6 +6,7 @@
 
 #include <media/v4l2-mem2mem.h>
 #include <media/v4l2-event.h>
+#include <linux/cpufreq.h>
 #include <linux/workqueue.h>
 #include <media/videobuf2-dma-contig.h>
 
@@ -249,6 +250,9 @@ struct codec_hevc {
 	struct mutex lock;
 	struct amvdec_session *sess;
 	struct delayed_work watchdog;
+	struct delayed_work cpu_idle;
+	struct cpufreq_policy *cpu_policy;
+	struct freq_qos_request cpu_min;
 
 	/* Buffer for the HEVC Workspace */
 	void      *workspace_vaddr;
@@ -701,6 +705,62 @@ static void codec_hevc_watchdog(struct work_struct *work)
 	amvdec_abort(sess);
 }
 
+/*
+ * S805 runs all four cores on one policy. During a frequency transition
+ * they temporarily run from the crystal, delaying the decoder IRQ thread.
+ * A minimum request leaves the governor and thermal ceiling in control.
+ */
+#define HEVC_SCALE_MIN_KHZ	1008000
+#define HEVC_SCALE_IDLE_MS	250
+
+static void codec_hevc_cpu_put(struct codec_hevc *hevc)
+{
+	if (!hevc->cpu_policy)
+		return;
+	freq_qos_remove_request(&hevc->cpu_min);
+	cpufreq_cpu_put(hevc->cpu_policy);
+	hevc->cpu_policy = NULL;
+}
+
+static void codec_hevc_cpu_idle(struct work_struct *work)
+{
+	struct codec_hevc *hevc = container_of(to_delayed_work(work),
+						struct codec_hevc, cpu_idle);
+
+	codec_hevc_cpu_put(hevc);
+}
+
+/* Picture submission and stop hold hevc->lock. The timer takes no locks
+ * in the decoder, so joining it also serializes access to the request.
+ */
+static void codec_hevc_cpu_update(struct amvdec_session *sess)
+{
+	struct codec_hevc *hevc = sess->priv;
+	struct meson_capture_size output;
+	struct cpufreq_policy *policy;
+
+	if (!sess->ge2d_capture || sess->core->platform->revision != VDEC_REVISION_MESON8B ||
+	    sess->width != 1920 || sess->height != 1080)
+		return;
+	output = meson_compose_resolve(&sess->capture, sess->width, sess->height);
+	if (output.width != 1280 || output.height != 720)
+		return;
+
+	cancel_delayed_work_sync(&hevc->cpu_idle);
+	if (!hevc->cpu_policy) {
+		policy = cpufreq_cpu_get(0);
+		if (!policy)
+			return;
+		if (freq_qos_add_request(&policy->constraints, &hevc->cpu_min,
+					 FREQ_QOS_MIN, HEVC_SCALE_MIN_KHZ) < 0) {
+			cpufreq_cpu_put(policy);
+			return;
+		}
+		hevc->cpu_policy = policy;
+	}
+	schedule_delayed_work(&hevc->cpu_idle, msecs_to_jiffies(HEVC_SCALE_IDLE_MS));
+}
+
 static int codec_hevc_start(struct amvdec_session *sess)
 {
 	struct amvdec_core *core = sess->core;
@@ -716,6 +776,7 @@ static int codec_hevc_start(struct amvdec_session *sess)
 	INIT_LIST_HEAD(&hevc->ref_frames_list);
 	INIT_LIST_HEAD(&hevc->input_pictures);
 	INIT_DELAYED_WORK(&hevc->watchdog, codec_hevc_watchdog);
+	INIT_DELAYED_WORK(&hevc->cpu_idle, codec_hevc_cpu_idle);
 	hevc->sess = sess;
 	hevc->curr_poc = INVALID_POC;
 
@@ -910,6 +971,8 @@ static int codec_hevc_stop(struct amvdec_session *sess)
 	struct amvdec_core *core = sess->core;
 
 	mutex_lock(&hevc->lock);
+	cancel_delayed_work_sync(&hevc->cpu_idle);
+	codec_hevc_cpu_put(hevc);
 	/* STREAMOFF discards pictures; do not requeue work after it was cancelled. */
 	codec_hevc_forget_frames(hevc);
 	codec_hevc_clear_inputs(hevc);
@@ -1563,6 +1626,8 @@ static int codec_hevc_process_segment(struct amvdec_session *sess)
 
 	/* Interrupt the firmware's processor */
 	amvdec_write_dos(core, HEVC_MCPU_INTR_REQ, AMRISC_MAIN_REQ);
+	if (!slice_segment_address)
+		codec_hevc_cpu_update(sess);
 
 	return 0;
 }

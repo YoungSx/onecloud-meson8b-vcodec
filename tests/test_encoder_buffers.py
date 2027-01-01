@@ -47,8 +47,10 @@ class EncoderBufferTests(unittest.TestCase):
             cases.append(f'{{{width},{height},{row_bytes * ((height + 15) // 16)}}}')
         self.assertEqual(cases[-1], '{1920,1088,34816}')
         source = (ROOT / 'venc/venc.c').read_text()
-        body = source[source.index('static int venc_alloc_buffer('):
-                      source.index('/*\n * FIXED_SLICE_CFG')]
+        body = (source[source.index('struct venc_reference_layout {'):
+                       source.index('/* Vendor avc_canvas_init')] +
+                source[source.index('static int venc_alloc_buffer('):
+                       source.index('/*\n * FIXED_SLICE_CFG')])
         header = (ROOT / 'venc/venc.h').read_text()
         start = header.index('enum venc_buffer_id {')
         ids = header[start:header.index('};', start) + 2]
@@ -73,6 +75,7 @@ typedef uint32_t u32;typedef uint64_t u64;typedef uintptr_t dma_addr_t;
 #define DMA_ATTR_WRITE_COMBINE 1
 enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_FROM_DEVICE = 2 };
 #define V4L2_PIX_FMT_JPEG 1
+#define V4L2_PIX_FMT_H264 2
 #define dev_err(...) ((void)0)
 #define vfree free
 ''' + ids + r'''
@@ -82,7 +85,7 @@ struct core {struct device *dev;};
 static int venc_sw_dma_range(uint64_t addr,u32 alloc,u32 used,u32 *end,u32 *write){
  (void)addr;(void)alloc;(void)used;(void)end;(void)write;assert(0);return -EINVAL;
 }
-struct venc_ctx {unsigned sw_mix,sw_prev_y_ready;struct {u32 ring_bytes;} sw_layout;struct core *core;void *src,*sw_prev_y;u32 coded_width,height,dst_fmt;struct buffer buffers[VENC_BUFFER_COUNT];};
+struct venc_ctx {unsigned sw_mix,sw_prev_y_ready;struct {u32 ring_bytes;} sw_layout;struct core *core;void *src,*sw_prev_y;u32 width,coded_width,height,dst_fmt;bool require_direct_input;struct buffer buffers[VENC_BUFFER_COUNT];};
 static unsigned allocated,freed,live,attempts,fail_at,nc_calls,nc_syncs;
 static int nc_mode; /* 0: ok, 1: fail, 2: unaligned, 3: >32-bit (all fallback) */
 static u32 sizes[VENC_BUFFER_COUNT];
@@ -155,6 +158,17 @@ int main(void){
   assert(!venc_alloc_staging(&c)&&c.buffers[VENC_INPUT].size==PAGE_ALIGN(bytes));
   assert(!venc_alloc_staging(&c)&&allocated==8);
   venc_free_buffers(&c);assert(!live&&allocated==freed);
+  if(c.coded_width==1280 && c.height==720){
+   c.width=1280;c.require_direct_input=true;c.dst_fmt=V4L2_PIX_FMT_H264;
+   attempts=allocated=freed=nc_calls=nc_syncs=0;
+   assert(!venc_alloc_buffers(&c));
+   for(unsigned i=VENC_REF0;i<=VENC_REF1;i++){
+    unsigned char *p=c.buffers[i].vaddr;
+    assert(c.buffers[i].size==1280*(736+384));
+    p[1280*736-1]=0x11;p[1280*(736+384)-1]=0x22;
+   }
+   venc_free_buffers(&c);assert(!live&&allocated==freed);
+  }
   for(unsigned i=0;i<VENC_BUFFER_COUNT;i++)assert(!c.buffers[i].vaddr&&!c.buffers[i].paddr&&!c.buffers[i].size&&!c.buffers[i].noncoherent);
 
   /* JPEG encodes intra-only and skips reference/analysis CMA allocations.

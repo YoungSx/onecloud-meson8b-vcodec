@@ -258,9 +258,11 @@ static u32 esparser_vififo_get_free_space(struct amvdec_session *sess)
 	return sess->vififo_size - vififo_usage;
 }
 
-int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len)
+static int esparser_send_eos(struct amvdec_core *core, const u8 *data, u32 len,
+			     struct amvdec_session *idle)
 {
 	struct device *dev = core->dev;
+	bool borrowed;
 	u32 span;
 	void *eos_vaddr;
 	dma_addr_t eos_paddr;
@@ -273,15 +275,21 @@ int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len)
 			       (u32)SEARCH_PATTERN_LEN, &span))
 		return -EOVERFLOW;
 
-	eos_vaddr = dma_alloc_coherent(dev, span, &eos_paddr, GFP_KERNEL);
-	if (!eos_vaddr)
-		return -ENOMEM;
+	borrowed = idle && idle->input_staging_vaddr && idle->input_staging_size >= span;
+	if (borrowed) {
+		eos_vaddr = idle->input_staging_vaddr;
+		eos_paddr = idle->input_staging_paddr;
+	} else {
+		eos_vaddr = dma_alloc_coherent(dev, span, &eos_paddr, GFP_KERNEL);
+		if (!eos_vaddr)
+			return -ENOMEM;
+	}
 
 	memcpy(eos_vaddr, data, len);
 	pad_size = esparser_pad_buffer(eos_vaddr, len, span);
 	if (pad_size < 0) {
-		dma_free_coherent(dev, span, eos_vaddr, eos_paddr);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out;
 	}
 	dma_wmb();
 	/* Write the padding too: the 000001ff terminator has to reach the
@@ -289,7 +297,6 @@ int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len)
 	 * never sees the sequence end.
 	 */
 	ret = esparser_write_data(core, eos_paddr, len + pad_size);
-	dma_free_coherent(dev, span, eos_vaddr, eos_paddr);
 
 	/* A timed-out write used to return 0, hiding a drain terminator that
 	 * never reached the parser; the final picture then stays in the
@@ -299,10 +306,30 @@ int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len)
 	if (ret <= 0) {
 		dev_err(dev, "esparser: EOS write %s, drain terminator not delivered\n",
 			ret ? "was interrupted" : "timed out");
-		return ret ? : -ETIMEDOUT;
+		ret = ret ? : -ETIMEDOUT;
+	} else {
+		ret = 0;
 	}
+out:
+	if (!borrowed)
+		dma_free_coherent(dev, span, eos_vaddr, eos_paddr);
+	return ret;
+}
 
-	return 0;
+int esparser_queue_eos(struct amvdec_core *core, const u8 *data, u32 len)
+{
+	return esparser_send_eos(core, data, len, NULL);
+}
+
+int esparser_drain_locked(struct amvdec_session *sess, const u8 *data, u32 len)
+{
+	/* STOP has waited for the last fetch. Holding the queue lock keeps
+	 * the staging allocation alive and excludes another input submission.
+	 */
+	lockdep_assert_held(&sess->lock);
+	if (WARN_ON_ONCE(READ_ONCE(sess->input_active) || !READ_ONCE(sess->stop_requested)))
+		return -EBUSY;
+	return esparser_send_eos(sess->core, data, len, sess);
 }
 
 u32 esparser_peek_offset(struct amvdec_session *sess)

@@ -25,6 +25,18 @@ sudo apt-get install -y gcc-11-arm-linux-gnueabihf g++-11-arm-linux-gnueabihf \
   pkg-config shellcheck ffmpeg libgstreamer1.0-dev libglib2.0-dev
 ```
 
+主机还需通过 rustup 安装稳定版 Rust、Cargo 和 ARMv7 musl 标准库。
+锁定的依赖见 [Cargo.lock](../launcher/Cargo.lock)。从 Git 构建时首次运行
+Cargo 需要联网。使用源码包离线重建时，先将包内的 `sources/` 复制到
+`source/` 下，保留 `source/.cargo/config.toml`。在 `source/` 下运行
+`CARGO_NET_OFFLINE=true bash scripts/build-shared.sh`。工具链和上述目标
+标准库须提前安装。运行包打包脚本会构建静态启动器。
+
+```sh
+rustup target add armv7-unknown-linux-musleabihf
+bash scripts/build-shared.sh
+```
+
 主机的 FFmpeg/ffprobe 用于生成测试输入和独立软解参考；与运行包中的
 ARM FFmpeg 测试构建分别安装和验证。
 主机 GStreamer 库用于验证共享入口文件名属性的真实解析，不需要硬件设备。
@@ -44,7 +56,8 @@ Linux 官方 5.15.79 tarball SHA-256 为
 单次 DMA 映射失败不影响后续请求；新请求先清除旧 pending 状态再启用中断，
 避免尚未 SEND 就被旧事件完成并释放 DMA。原 Armbian 基线补丁保持不变。
 `make test` 使用固定 Linux 源码中的实际 SDHC 与 MMC block 函数验证
-22 个完成场景及两种 pending 中断竞争，无需下载内核或读取本机报告；有 ARM 交叉工具链和
+25 个完成场景及两种 pending 中断竞争，包括接收 FIFO 满后重试成功和
+耗尽重试的处理。测试无需下载内核或读取本机报告。有 ARM 交叉工具链和
 `qemu-arm` 时同时运行 ARM32 检查。这不证明硬件读取内容或缓存一致性。
 SDHC 在原配置中为内建驱动，使用该修复需要重新构建并启动内核；
 运行包的模块安装不能应用它。该构建已于 12-26 正式部署，但启动失败

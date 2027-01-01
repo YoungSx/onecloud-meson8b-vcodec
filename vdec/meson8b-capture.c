@@ -940,6 +940,9 @@ void amvdec_pool_push(struct amvdec_session *sess, u32 slot,
 		return;
 	}
 	pool->picture[slot] = *pic;
+	/* Record publication before unlocking lets a running worker select it. */
+	if (trace_pool_picture_ready_enabled())
+		trace_pool_picture_ready(sess->core->vdev_dec->minor, slot, pic->timestamp);
 	sess->core->pool_waiting_peak = max(sess->core->pool_waiting_peak,
 					    pool->state.len);
 	mutex_unlock(&pool->lock);

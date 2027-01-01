@@ -10,7 +10,8 @@ from pathlib import Path
 import re
 import statistics
 
-EVENT = re.compile(r'\s(\d+)\.(\d+): (meson8b_venc_(?:command|job)|pool_capture(?:_done)?): (.*)')
+EVENT = re.compile(r'\s(\d+)\.(\d+): '
+                   r'(meson8b_venc_(?:command|job)|pool_picture_ready|pool_capture(?:_done)?): (.*)')
 DONE = {1: 7, 2: 8, 3: 9, 4: 10}
 
 
@@ -100,6 +101,29 @@ def contention_summary(conversions, pictures, warmup_frames):
                 'regression': regression(p_pairs)}}
 
 
+def capture_gaps(published, selected, completed, warmup_frames):
+    """Partition the gap between conversions, including any CAPTURE backpressure."""
+    if len(published) != len(selected):
+        raise ValueError('capture join requires one published picture per selection')
+    waiting, queued = [], []
+    for index, ((ready, picture), (start, buffer)) in enumerate(zip(published, selected)):
+        if ready > start or any(picture.get(key) != buffer[key] for key in ('minor', 'slot', 'timestamp_ns')):
+            raise ValueError('published picture does not match CAPTURE selection')
+        if not index:
+            continue
+        previous = completed[index - 1][0]
+        if start < previous:
+            raise ValueError('overlapping CAPTURE conversions')
+        if index >= warmup_frames:
+            # A picture already queued during the last conversion adds no wait.
+            boundary = max(previous, ready)
+            waiting.append(boundary - previous)
+            queued.append(start - boundary)
+    return {'waiting_for_picture': summary(waiting),
+            'ready_to_selection': summary(queued),
+            'total': summary([a + b for a, b in zip(waiting, queued)])}
+
+
 def capture_supply(events, pictures, buffer_gaps, warmup_frames):
     """Join one uninterrupted, ordered, one-to-one shared-buffer stream.
 
@@ -112,9 +136,12 @@ def capture_supply(events, pictures, buffer_gaps, warmup_frames):
     contexts = {fields['ctx'] for _, event, fields in events if event.startswith('meson8b_venc_')}
     if len(minors) != 1 or len(contexts) != 1:
         raise ValueError('capture join requires one decoder and one encoder context')
+    published = []
     selected, completed, sources, dispatched, workers, handoffs = [], [], [], [], [], []
     for timestamp, event, fields in events:
-        if event == 'pool_capture' and int(fields['capture_index']) >= 0:
+        if event == 'pool_picture_ready':
+            published.append((timestamp, fields))
+        elif event == 'pool_capture' and int(fields['capture_index']) >= 0:
             selected.append((timestamp, fields))
         elif event == 'pool_capture_done':
             completed.append((timestamp, fields))
@@ -171,16 +198,19 @@ def capture_supply(events, pictures, buffer_gaps, warmup_frames):
     kinds = {'idr': [], 'p': []}
     for start, irq, command, _ in pictures[warmup_frames:]:
         kinds['idr' if command == 3 else 'p'].append(irq - start)
+    steady = {'frames': max(0, count - warmup_frames),
+              'command_to_irq_by_type': {key: summary(value) for key, value in kinds.items()},
+              'handoff_to_device_run': summary(idle),
+              'idle_components': {key: summary(value) for key, value in components.items()},
+              'contention': contention_summary(conv_intervals, pictures, warmup_frames),
+              'gaps': rows}
+    if published:
+        steady['capture_gaps'] = capture_gaps(published, selected, completed, warmup_frames)
     return {'decoder_minor': int(next(iter(minors))), 'encoder_context': next(iter(contexts)),
             'frames': count, 'warmup_frames': warmup_frames,
             'selection_to_completion': summary(conversions),
             'completion_to_source_enqueue': summary(to_source),
-            'steady_state': {'frames': max(0, count - warmup_frames),
-                             'command_to_irq_by_type': {key: summary(value) for key, value in kinds.items()},
-                             'handoff_to_device_run': summary(idle),
-                             'idle_components': {key: summary(value) for key, value in components.items()},
-                             'contention': contention_summary(conv_intervals, pictures, warmup_frames),
-                             'gaps': rows}}
+            'steady_state': steady}
 
 
 def analyze(trace, stats, *, join_capture=False, warmup_frames=30):

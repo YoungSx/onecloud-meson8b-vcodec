@@ -13,6 +13,18 @@ git -C "$root" archive "$payload_commit" -- . ':!evidence' ':!private' ':!build'
   | tar -xf - -C "$dest/source"
 printf '%s\n' "$payload_commit" > "$dest/source/SOURCE_COMMIT"
 printf '%s\n' "$payload_commit" > "$dest/SOURCE_COMMIT"
+if [[ -f "$dest/source/launcher/Cargo.toml" ]]; then
+    # Export dependencies from the requested commit, not the working tree.
+    cargo vendor --locked --versioned-dirs --manifest-path "$dest/source/launcher/Cargo.toml" \
+        "$dest/sources/rust" >/dev/null
+    mkdir -p "$dest/source/.cargo"
+    cat > "$dest/source/.cargo/config.toml" <<'CONFIG'
+[source.crates-io]
+replace-with = "vendored-sources"
+[source.vendored-sources]
+directory = "sources/rust"
+CONFIG
+fi
 cp "$root/sources/linux-5.15.79.tar.xz" "$dest/sources/"
 cp "$root/sources/ffmpeg/ffmpeg-7.0.2.tar.xz" "$dest/sources/ffmpeg/"
 cp "$root/sources/v4l-utils/v4l-utils-1.22.1.tar.bz2" "$dest/sources/v4l-utils/"
@@ -45,8 +57,9 @@ PYCODE
 cat > "$dest/README.txt" <<'DOC'
 source/ contains committed sources identified by SOURCE_COMMIT, excluding
 retired report, private and generated directories.
-sources/ contains original Linux, FFmpeg and v4l-utils archives and the
-pinned vendor microcode sources. Copy sources/ into source/ for offline
+sources/ contains original Linux, FFmpeg and v4l-utils archives, the pinned
+vendor microcode sources and locked Rust dependencies. Install the Rust
+ARMv7 musl target in advance. Copy sources/ into source/ for offline
 builds, then follow source/docs/build.md. Source archives need no Git
 checkout to build and package a runtime. docs/ contains concise,
 version-specific validation records. Raw reports and private archives

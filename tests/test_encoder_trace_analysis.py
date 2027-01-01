@@ -22,6 +22,11 @@ def capture(time, sequence, done=False, minor=1, slot=0, index=0, cookie=0, resu
             f'capture_index={index} timestamp_ns={cookie} {tail}')
 
 
+def picture(time, cookie=0, slot=0, minor=1):
+    return (f' task [001] ..... 1.{time:06d}: pool_picture_ready: '
+            f'minor={minor} slot={slot} timestamp_ns={cookie}')
+
+
 class EncoderTraceAnalysisTests(unittest.TestCase):
     def trace(self, src=1, dst=2):
         return '\n'.join([
@@ -113,6 +118,28 @@ class CaptureSupplyAnalysisTests(unittest.TestCase):
                          steady['handoff_to_device_run']['total_ms'])
         self.assertEqual(report['frames'], 2)
         self.assertEqual(steady['command_to_irq_by_type']['p']['mean_us'], 1000)
+        self.assertNotIn('capture_gaps', steady)
+
+    def test_capture_gaps_clip_overlapping_publication_and_preserve_encoder_idle(self):
+        old = self.analyze()['steady_state']
+        for ready, waiting in ((5, 0), (10, 0), (1000, 990), (1130, 1120)):
+            with self.subTest(ready=ready):
+                trace = '\n'.join([picture(0), picture(ready, cookie=-1), self.trace()])
+                steady = self.analyze(trace, warmup=1)['steady_state']
+                gaps = steady['capture_gaps']
+                self.assertEqual(gaps['waiting_for_picture']['mean_us'], waiting)
+                self.assertEqual(gaps['ready_to_selection']['mean_us'], 1120 - waiting)
+                self.assertEqual(gaps['total']['mean_us'], 1120)
+                self.assertEqual(steady['idle_components'], old['idle_components'])
+                excluded = self.analyze(trace, warmup=2)['steady_state']['capture_gaps']
+                self.assertEqual(excluded['total'], {'samples': 0})
+
+    def test_incomplete_late_or_mismatched_publications_fail_even_during_warmup(self):
+        for second in ('', picture(1131, cookie=-1), picture(11, slot=1, cookie=-1),
+                       picture(11, minor=2, cookie=-1), picture(11, cookie=0),
+                       picture(11, cookie=-1) + '\n' + picture(12, cookie=-1)):
+            with self.subTest(second=second), self.assertRaises(ValueError):
+                self.analyze('\n'.join([picture(0), second, self.trace()]), warmup=2)
 
     def test_work_overlapping_previous_encoding_is_not_idle(self):
         cases = [(900, 1100, 1230, 0, 70, 130),

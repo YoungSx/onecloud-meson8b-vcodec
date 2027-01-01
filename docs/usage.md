@@ -312,40 +312,32 @@ HLS 带宽；接入边界见[通用性说明](portability.md)。故障、空输�
 `python3 scripts/cma-budget.py hevc --input input.mp4 --capture 1280x720`
 检查预算，再按下面流程做有界实机验收。
 
-运行包附带 `scripts/shared-transcode.py`，使用标准 GStreamer V4L2 元素共享
-视频 DMA-BUF，官方原版 FFmpeg 编码音频并封装 HLS。输入为本地 MP4 的
-单路 H.264/HEVC 和可选单路 AAC，默认输出同尺寸 H.264。该入口需要原版
-GStreamer 1.16.3 或兼容版本及 `qtdemux`、H.264/HEVC parser、V4L2 和
-MPEG-TS mux 插件。Ubuntu 对应 `gstreamer1.0-tools`、
-`gstreamer1.0-plugins-good` 和 `gstreamer1.0-plugins-bad`。
+开发版的 `scripts/shared-transcode` 是静态 ARMv7 Rust 程序。它读取本地
+MP4 的单路 H.264/HEVC 和可选单路 AAC，检查分辨率、时间戳、SPS、
+CMA 和输入文件一致性。通过检查后原进程执行协议 3 的 GStreamer 客户端。
+标准输出只包含视频 MPEG-TS。OpenList 从原文件读取音频，由官方 FFmpeg
+完成音频处理和 HLS 封装。Python 不参与此路径。
 
-目标机的 v0.6.45 运行包默认 `config/autoload-mode=shared`，开机服务已
-加载 GE2D 连续 CAPTURE 和固定五缓冲共享池；更早的包或 `neon` 包需要在
-专用会话中显式加载。手动切换时使用
-[临时测试的独立恢复计时器](installation.md#临时测试后恢复已安装服务)，
-并先确认本项目设备没有活动客户端。
+必须配套更新 OpenList 后端与驱动运行包，挂载整个 `scripts/` 目录并允许
+执行。新版后端直接调用 `/opt/meson8b-vcodec/current/scripts/shared-transcode`。
+自定义 `OPENLIST_MESON8B_SHARED_HELPER` 时请指定可信的可执行文件绝对路径。
+它还需支持 `--sha256-stdin`，供 OpenList 对独立打开的文件做完整校验。
+旧后端仍调用 Python，回退时须同时恢复旧镜像和对应运行包。
+
+在已加载 shared 模式、装有官方工具和 SDK 的空闲测试环境中，可单独验证视频：
 
 ```sh
-package=/opt/meson8b-vcodec/current
-systemctl stop meson8b-vcodec.service
-# 旧包/neon 包临时加载；shared 包可直接用默认开机配置
-python3 "$package/scripts/runtime-device.py" load "$package" --shared-capture
-python3 "$package/scripts/shared-transcode.py" input.mp4 output-hls \
-  --ffmpeg "$package/tools/ffmpeg" --ffprobe "$package/tools/ffprobe"
-python3 "$package/scripts/runtime-device.py" restore-autoload
+helper=/opt/meson8b-vcodec/current/scripts/shared-transcode
+"$helper" --check-launcher --gst-launch openlist-meson8b-gst-stream
+"$helper" input.mp4 --stream-ts --gst-launch openlist-meson8b-gst-stream \
+  --ffmpeg ffmpeg --ffprobe ffprobe --size 1280x720 > video.ts
 ```
 
-`load --neon` 可在不换包的情况下强制旧 NEON 路径做对照；共享服务模式下
-普通官方 FFmpeg 的硬解路径不适用，应由 OpenList 的共享 GStreamer producer
-或直接 `shared-transcode.py` 使用。OpenList 容器需要映射 `/dev/video0`、
-`/dev/video1`、`/dev/video2`，只读挂载运行包（提供 `scripts/shared-transcode.py`）
-和已校验的 `/opt/meson8b-gst-sdk`。该 SDK 由 `scripts/build-gstreamer.sh`
-的 `GST_BUILD_STREAM=1` 在隔离 sysroot 中构建，附带 `SHA256SUMS` 和
-`BUILD_INFO.json`；安装到设备前先在主机 `sha256sum -c`，不得用未校验的
-试装包替代。设置 `OPENLIST_MESON8B_SHARED=true` 后，OpenList 仅在文件名、
-容器元数据、码率和 GOP 都满足共享准入时启用 producer，否则回退普通
-FFmpeg。容器以 root 运行以访问 `video` 组设备；不要用 `--user 1001` 挂载
-这些节点。
+容器需要按节点名称映射解码器和编码器，提供相应访问权限以及只读的
+`/opt/meson8b-gst-sdk`。SDK 由 `scripts/build-gstreamer.sh` 设置
+`GST_BUILD_STREAM=1` 在隔离 sysroot 中构建，附带 `SHA256SUMS` 和
+`BUILD_INFO.json`。启用 `OPENLIST_MESON8B_SHARED=true` 后，无法在
+READY 前通过检查的任务沿用应用的普通 FFmpeg 路径。
 
 使用 `--size 1280x720` 时，解码器通过 GE2D 直接写入缩小后的 CAPTURE
 缓冲，编码器导入同一组 DMA-BUF。解码参考帧保持源尺寸。输出尺寸需为偶数，
@@ -353,8 +345,8 @@ FFmpeg。容器以 root 运行以访问 `video` 组设备；不要用 `--user 10
 未标注矩阵时，按输入高度选择常用的标清或高清色彩属性。标注 SMPTE 170M
 传递特性的输入使用 GStreamer `capssetter` 统一解码协商。
 
-输出目录须为新目录。两个媒体进程退出成功并核对视频包数后发布 HLS 目录。
-失败媒体保留在独立的 `-failed` 目录，取消会清理本次临时输出。
+源码树保留 Python 版批量目录工具与对照测试，运行包不再安装该启动器。
+安装、恢复及离线诊断脚本仍使用 Python。
 完整像素、PTS 和音轨质量继续通过
 [独立内容验收入口](performance.md)验证。v0.6.44 及更早包的 systemd
 服务默认加载 NEON，原版 FFmpeg 的普通硬解和硬编码命令使用原有入口；

@@ -165,6 +165,8 @@ union rpm_param {struct {u32 slice_type,sps_num_reorder_pics_0,slice_segment_add
 struct codec_hevc {union rpm_param rpm_param;u32 curr_poc,frames_num,pending_eos,col_poc,slice_addr,slice_segment_addr,random_access_poc;struct list_head ref_frames_list;bool picture_output,picture_no_prior,skip_rasl,new_tile,have_picture,after_eos,drain_pending,eos_seen;struct hevc_frame *cur_frame,*col_frame;struct hevc_tile_grid tiles;struct hevc_tile tile;};
 struct amvdec_core {void *dev;};struct amvdec_session {void *priv;struct amvdec_core *core;u32 width,height,reference_width,reference_height,crop_left,crop_top;bool stop_requested;int esparser_queue_work;};
 static u32 held,offset,output_offsets[64],discarded_offsets[16];static int delivered,discarded;
+static int cpu_updates;
+static void codec_hevc_cpu_update(struct amvdec_session *s){(void)s;cpu_updates++;}
 static int amvdec_pool_take(struct amvdec_session *s){(void)s;for(int i=0;i<16;i++)if(!(held&(1u<<i))){held|=1u<<i;return i;}return -1;}
 static void amvdec_pool_release(struct amvdec_session *s,u32 slot){(void)s;assert(held&(1u<<slot));held&=~(1u<<slot);}
 static u32 amvdec_read_dos(struct amvdec_core *c,u32 r){(void)c;assert(r==HEVC_SHIFT_BYTE_COUNT);return offset;}
@@ -197,6 +199,7 @@ int main(void){struct codec_hevc h={.picture_output=true};struct amvdec_core c={
  }
  codec_hevc_flush_output(&s);
  assert(delivered==47&&discarded==3&&!held&&!h.frames_num&&!h.cur_frame&&!h.col_frame);
+ assert(cpu_updates==50);
  for(u32 i=0;i<22;i++)assert(output_offsets[i]==100+i*100);
  for(u32 i=0;i<3;i++)assert(discarded_offsets[i]==100+(22+i)*100);
  for(u32 i=22;i<47;i++)assert(output_offsets[i]==100+(i+3)*100);
@@ -214,6 +217,7 @@ int main(void){struct codec_hevc h={.picture_output=true};struct amvdec_core c={
  }
  codec_hevc_flush_output(&s);
  assert(delivered==40&&discarded==10&&!held&&!h.frames_num&&!h.cur_frame&&!h.col_frame);
+ assert(cpu_updates==50+43); /* Seven skipped RASLs never kicked the hardware. */
  return 0;}
 '''
         self.run_c(code)

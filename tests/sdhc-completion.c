@@ -283,7 +283,24 @@ struct io_case {
 	unsigned int failed_poll;
 	bool no_send, failed_after_flush, retry_dma_map;
 	int host_error;
+	u32 prior_rx_full[MMC_MAX_RETRIES];
 };
+
+static void complete_attempt(struct meson_mx_sdhc_host *host, struct mmc_request *mrq,
+			     struct mmc_queue *queue, struct request *request, u32 irq)
+{
+	meson_mx_sdhc_request(host->mmc, mrq);
+	if (host->regmap->sent) {
+		host->regmap->status = irq;
+		assert(meson_mx_sdhc_irq(0, host) == IRQ_WAKE_THREAD);
+		assert(meson_mx_sdhc_irq_thread(0, host) == IRQ_HANDLED);
+	}
+	assert(!host->mrq && !host->cmd);
+	if (mrq->data) {
+		mmc_blk_mq_poll_completion(queue, request);
+		mmc_blk_mq_complete_rq(queue, request);
+	}
+}
 
 static bool run_case(const struct io_case *test)
 {
@@ -341,18 +358,27 @@ static bool run_case(const struct io_case *test)
 		block->cmd.error = 0;
 		expected_attempts++;
 	}
-	meson_mx_sdhc_request(&mmc, &mrq);
-	if (registers.sent) {
-		registers.status = test->irq;
-		assert(meson_mx_sdhc_irq(0, &host) == IRQ_WAKE_THREAD);
-		assert(meson_mx_sdhc_irq_thread(0, &host) == IRQ_HANDLED);
+	/* Keep the same block request and retry budget across CMD18 attempts. */
+	for (unsigned int i = 0; i < MMC_MAX_RETRIES && test->prior_rx_full[i]; i++) {
+		assert(data && block->cmd.opcode == 18 && !test->exhaust);
+		assert(test->prior_rx_full[i] & MESON_SDHC_ISTA_RXFIFO_FULL);
+		complete_attempt(&host, &mrq, &queue, &request, test->prior_rx_full[i]);
+		if (!registers.sent || block->cmd.error != -EIO || data->error || data->bytes_xfered ||
+		    mapped || !strchr(events, 'U') || strchr(events, 'F') ||
+		    request.accepted || request.remaining != 4096 || !request.retry ||
+		    request.mqrq.retries != i + 1 || request.final_status != -1) {
+			printf("%-23s FAIL attempt=%u reported=%u accepted=%u order=%s\n",
+			       test->name, i + 1, data->bytes_xfered, request.accepted, events);
+			return false;
+		}
+		block->cmd.error = 0;
+		registers.sent = false;
+		request.retry = false;
+		nevents = 0;
+		expected_attempts++;
 	}
-	assert(!host.mrq && !host.cmd);
-
-	if (data) {
-		mmc_blk_mq_poll_completion(&queue, &request);
-		mmc_blk_mq_complete_rq(&queue, &request);
-	}
+	bool exhausted = request.mqrq.retries == MMC_MAX_RETRIES;
+	complete_attempt(&host, &mrq, &queue, &request, test->irq);
 	const char *unmap = strchr(events, 'U');
 	const char *reset = strchr(events, 'R');
 	bool passed = !mapped && request.accepted == expected &&
@@ -363,9 +389,9 @@ static bool run_case(const struct io_case *test)
 		      (unmap != NULL) == (data && !test->no_send) &&
 		      (strchr(events, 'F') != NULL) == flush &&
 		      (!reset || !unmap || reset < unmap) &&
-		      request.retry == (data && !ok && !test->exhaust) &&
+		      request.retry == (data && !ok && !exhausted) &&
 		      request.final_status ==
-			      (data && ok ? BLK_STS_OK : test->exhaust ? BLK_STS_IOERR : -1);
+			      (data && ok ? BLK_STS_OK : exhausted ? BLK_STS_IOERR : -1);
 	printf("%-23s %-4s cmd=%4d data=%4d reported=%4u accepted=%4u "
 	       "mapped=%d retry=%d final=%d order=%s\n",
 	       test->name, passed ? "PASS" : "FAIL", block->cmd.error,
@@ -386,6 +412,12 @@ int main(void)
 		  .command_error = -EIO },
 		{ "rx_full_final_attempt", MESON_SDHC_ISTA_RXFIFO_FULL, .command_error = -EIO,
 		  .exhaust = true },
+		/* Observed ISTA sequences, including RXFIFO_FULL with DMA_DONE. */
+		{ "rx_full_direct_retry", 0x0999, .prior_rx_full = { 0x1199 } },
+		{ "rx_full_readahead_retry", 0x0999, .prior_rx_full = { 0x1119, 0x5119, 0x1999 } },
+		/* Synthetic persistent failure through the last allowed retry. */
+		{ "rx_full_retry_limit", 0x1999, .command_error = -EIO,
+		  .prior_rx_full = { 0x1119, 0x5119, 0x1999, 0x1119, 0x5119 } },
 		{ "tx_fifo_empty", MESON_SDHC_ISTA_TXFIFO_EMPTY, .command_error = -EIO, .write = true },
 		{ "response_timeout", MESON_SDHC_ISTA_RESP_TIMEOUT, .command_error = -ETIMEDOUT },
 		{ "response_crc", MESON_SDHC_ISTA_RESP_ERR_CRC, .command_error = -EILSEQ },

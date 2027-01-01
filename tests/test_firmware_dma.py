@@ -9,7 +9,7 @@ class FirmwareDMATests(unittest.TestCase):
     def test_encoder_orders_dma_and_cancels_before_error_cleanup(self):
         source = (ROOT / 'venc/venc.c').read_text()
         start = source.index('static int venc_loadmc(')
-        end = source.index('\n/* Vendor avc_canvas_init', start)
+        end = source.index('\n}', start) + 2
         code = r'''
 #include <assert.h>
 #include <errno.h>

@@ -16,3 +16,5 @@ sources/
 res-switch-test
 /firmware/meson/vdec/meson8b-runtime.dtbo
 /tests/ctrl-probe
+
+/launcher/target/

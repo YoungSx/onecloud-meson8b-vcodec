@@ -36,6 +36,7 @@ dest, version, commit = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 data = {
     'version': version, 'source_commit': commit, 'kernel_release': '5.15.79-meson',
     'compiler': subprocess.check_output(['arm-linux-gnueabihf-gcc-11', '--version'], text=True).splitlines()[0],
+    'rustc': subprocess.check_output(['rustc', '--version'], text=True).strip(),
     'hardware_validation': 'Hardware acceptance is version-specific. See '
                            'docs/validation.md and docs/validation-records.md '
                            'for tested module identities and unresolved gates. '

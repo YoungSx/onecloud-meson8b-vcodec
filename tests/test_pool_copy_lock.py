@@ -33,6 +33,8 @@ typedef uint8_t u8;typedef uint32_t u32;typedef uint64_t u64;
 #define dev_warn(...) ((void)0)
 #define dev_err(...) ((void)0)
 #define trace_pool_capture_enabled() false
+#define trace_pool_picture_ready_enabled() false
+#define trace_pool_picture_ready(...) ((void)0)
 #define trace_pool_capture(...) ((void)0)
 #define trace_pool_capture_done_enabled() false
 #define trace_pool_capture_done(...) ((void)0)

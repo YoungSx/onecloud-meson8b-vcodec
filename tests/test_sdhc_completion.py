@@ -29,6 +29,7 @@ BLOCK_FUNCTIONS = (
 )
 BASELINE_FAILURES = {
     'rx_fifo_full', 'rx_full_and_done', 'rx_full_final_attempt',
+    'rx_full_direct_retry', 'rx_full_readahead_retry', 'rx_full_retry_limit',
     'tx_fifo_empty', 'response_timeout', 'response_crc',
     'data_crc', 'data_timeout', 'data_crc_stale_count',
     'start_cmd_busy', 'start_esta_busy', 'before_flush_cmd_busy',
@@ -116,7 +117,7 @@ class SdhcCompletionTests(unittest.TestCase):
                                         capture_output=True, timeout=15)
                 self.assertEqual(result.stderr, '', result.stdout + result.stderr)
                 lines = [line.split()[:2] for line in result.stdout.splitlines()]
-                self.assertEqual(len(lines), 22, result.stdout)
+                self.assertEqual(len(lines), len(SCENARIOS), result.stdout)
                 states = dict(lines)
                 self.assertEqual(set(states), SCENARIOS, result.stdout)
                 self.assertTrue(set(states.values()) <= {'PASS', 'FAIL'}, result.stdout)
