@@ -12,6 +12,7 @@ KIB = 1024
 MIB = 1024 * KIB
 PAGE = 4 * KIB
 SHARED_CAPTURE_BUFFERS = 5
+HEVC_COMPACT_HOLDS = 3  # two encoder inputs and one picture in handoff
 HEVC_MAX_POOL_SLOTS = 16
 HEVC_DIRECT_1080P_SIZE = (1920, 1080)
 
@@ -50,7 +51,7 @@ def check_size(size):
 def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
            capture_buffers=SHARED_CAPTURE_BUFFERS, decoder_input_buffers=2, decoder_input_kib=1024,
            encoder_mmap_buffers=0, encoder_staging=False, retained=(), cma_mib=64,
-           staged_output_bytes=None, raw_be64=False):
+           staged_output_bytes=None, raw_be64=False, hevc_compact=False):
     coded = source if coded is None else coded
     for size in (source, capture, coded):
         check_size(size)
@@ -65,6 +66,8 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
     if staged_output_bytes is not None and staged_output_bytes <= 0:
         raise ValueError('staged OUTPUT fetch size must be positive')
 
+    if hevc_compact and (decoder != 'hevc' or source != HEVC_DIRECT_1080P_SIZE or not raw_be64):
+        raise ValueError('compact pool requires direct 1080p HEVC')
     # Reference canvases use coded geometry; CAPTURE keeps its independent size.
     if decoder == 'h264' and 1 <= h264_mv_refs <= dpb_slots <= 24:
         decoder_workspace = 0x1ee000 + 20 * KIB  # workspace and extended firmware
@@ -77,7 +80,7 @@ def budget(decoder, source, capture, *, dpb_slots, h264_mv_refs=0, coded=None,
                     dpb_slots + capture_buffers > HEVC_MAX_POOL_SLOTS or retained or
                     capture_buffers != SHARED_CAPTURE_BUFFERS):
                 raise ValueError('unsupported HEVC direct geometry or pool size')
-            dpb_slots += capture_buffers
+            dpb_slots += HEVC_COMPACT_HOLDS if hevc_compact else capture_buffers
         decoder_workspace = 0x170000  # codec_hevc.c SIZE_WORKSPACE
         decoder_motion = 0x40000 * dpb_slots  # MPRED_MV_BUF_SIZE per slot
         decoder_frames = surface_bytes(coded, 64) * dpb_slots
@@ -143,6 +146,10 @@ def parameter_sets(trace, decoder, *, h264_extra_buffers=2):
     """Use upstream trace_headers fields without implementing another SPS parser."""
     sets, current = [], None
     for line in trace.splitlines():
+        # HEVC extradata may include thousands of per-byte SEI trace lines.
+        # Outside an SPS only the exact start marker can change parser state.
+        if current is None and not line.endswith('Sequence Parameter Set'):
+            continue
         match = re.match(r'\[trace_headers @ [^]]+\]\s*(.*)', line)
         if not match:
             continue
@@ -223,7 +230,7 @@ def parameter_sets(trace, decoder, *, h264_extra_buffers=2):
     return result
 
 
-def capture_budget(plan, capture, *, encoder_staging, raw_be64):
+def capture_budget(plan, capture, *, encoder_staging, raw_be64, hevc_compact=False):
     """Calculate allocations from a completed input scan without rereading it."""
     parameters = plan['parameter_sets']
     retained = ()
@@ -236,7 +243,8 @@ def capture_budget(plan, capture, *, encoder_staging, raw_be64):
         coded=item['coded'], dpb_slots=max(p['dpb_slots'] for p in parameters),
         h264_mv_refs=max(p['h264_mv_refs'] for p in parameters),
         staged_output_bytes=plan['staged_output_bytes'], encoder_staging=encoder_staging,
-        retained=retained, cma_mib=plan['cma_bytes'] // MIB, raw_be64=raw_be64)
+        retained=retained, cma_mib=plan['cma_bytes'] // MIB, raw_be64=raw_be64,
+        hevc_compact=hevc_compact)
         for item in parameters]
     total = max(p['total_bytes'] for p in plans) + 2 * PAGE  # transient drain buffer
     capacity = plan['cma_bytes']

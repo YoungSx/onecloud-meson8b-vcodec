@@ -28,6 +28,9 @@ Installation and rollback use complete, checksum-verified packages. In
 The 1080p path also accepts 1088 coded rows with an eight-row bottom crop
 when the decoder advertises support. With matching decoder and encoder
 controls the 1080p path uses 64×32 tiles, otherwise it keeps linear sharing.
+With the optional compact decoder control, tiled 1080p keeps all five CAPTURE
+buffers but reserves only three extra physical slots for direct handoff.
+This saves 6.5 MiB without reducing the stream's reference requirements.
 Other admitted HEVC streams use GE2D.
 Ordinary FFmpeg sessions retain NEON.
 See the [deployment snapshot](docs/rollout-status.md) for the version actually

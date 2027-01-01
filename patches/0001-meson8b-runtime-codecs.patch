@@ -1432,7 +1432,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_hevc.c
-@@ -0,0 +1,1995 @@
+@@ -0,0 +1,2000 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 Maxime Jourdan <mjourdan@baylibre.com>
@@ -3119,15 +3119,20 @@
 +		 * The encoder's 1080p canvas reads 1088 rows at the same stride.
 +		 * A bottom-only 8-row conformance crop needs no address offset.
 +		 * Do not renegotiate that layout while hardware can still read it.
-+		 * Each dequeued CAPTURE buffer can hold one slot outside the DPB.
-+		 * Include those slots in the initial allocation and all DPB growth.
++		 * Keep the same SPS admission limit for both pool sizes.
 +		 */
 +		if ((!layout_1080p && (!layout_720p || sess->hevc_64x32)) ||
++		    (sess->hevc_compact && !sess->hevc_64x32) ||
 +		    sess->crop_left || sess->crop_top || sess->rotation ||
 +		    (hevc->lcu_size && src_changed) ||
 +		    hevc->dpb_size + sess->capture_buffers > HEVC_MAX_DPB_SIZE)
 +			return -EOPNOTSUPP;
-+		hevc->dpb_size += sess->capture_buffers;
++		/*
++		 * The compact client passes pictures straight to two encoder
++		 * inputs, with one more in handoff. Keep all five CAPTURE
++		 * descriptors. A held slot still blocks reuse until requeue.
++		 */
++		hevc->dpb_size += sess->hevc_compact ? 3 : sess->capture_buffers;
 +	}
 +
 +	hevc->dst_width = dst_width;
@@ -21220,7 +21225,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.c
-@@ -0,0 +1,2328 @@
+@@ -0,0 +1,2342 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -21257,6 +21262,7 @@
 +#define V4L2_CID_MESON8B_SHARED_CAPTURE (V4L2_CID_USER_BASE + 0x2002)
 +#define V4L2_CID_MESON8B_HEVC_DIRECT (V4L2_CID_USER_BASE + 0x2003)
 +#define V4L2_CID_MESON8B_HEVC_DIRECT_1080P (V4L2_CID_USER_BASE + 0x2004)
++#define V4L2_CID_MESON8B_HEVC_COMPACT (V4L2_CID_USER_BASE + 0x2006)
 +
 +static bool capture_ge2d;
 +module_param(capture_ge2d, bool, 0444);
@@ -22996,6 +23002,7 @@
 +	}
 +	case V4L2_CID_MESON8B_SHARED_CAPTURE:
 +	case V4L2_CID_MESON8B_HEVC_DIRECT:
++	case V4L2_CID_MESON8B_HEVC_COMPACT:
 +	case V4L2_CID_MESON8B_HEVC_64X32: {
 +		struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
 +		struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
@@ -23015,6 +23022,8 @@
 +			enable = ctrl->val;
 +		else if (ctrl->id == V4L2_CID_MESON8B_HEVC_DIRECT)
 +			sess->hevc_direct = ctrl->val;
++		else if (ctrl->id == V4L2_CID_MESON8B_HEVC_COMPACT)
++			sess->hevc_compact = ctrl->val;
 +		else
 +			sess->hevc_64x32 = ctrl->val;
 +		vdec_apply_shared_capture(sess, src, dst, enable,
@@ -23078,6 +23087,15 @@
 +	.step = 1,
 +};
 +
++static const struct v4l2_ctrl_config vdec_hevc_compact_ctrl = {
++	.ops = &vdec_ctrl_ops,
++	.id = V4L2_CID_MESON8B_HEVC_COMPACT,
++	.name = "Meson8b HEVC compact",
++	.type = V4L2_CTRL_TYPE_BOOLEAN,
++	.max = 1,
++	.step = 1,
++};
++
 +static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 +			  struct vb2_queue *dst_vq)
 +{
@@ -23127,7 +23145,7 @@
 +	struct v4l2_ctrl_handler *ctrl_handler = &sess->ctrl_handler;
 +	int ret;
 +
-+	ret = v4l2_ctrl_handler_init(ctrl_handler, 7);
++	ret = v4l2_ctrl_handler_init(ctrl_handler, 8);
 +	if (ret)
 +		return ret;
 +
@@ -23148,6 +23166,7 @@
 +		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_ctrl, NULL);
 +		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_1080p_ctrl, NULL);
 +		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_64x32_ctrl, NULL);
++		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_compact_ctrl, NULL);
 +	}
 +
 +	ret = ctrl_handler->error;
@@ -23551,7 +23570,7 @@
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/vdec.h
-@@ -0,0 +1,478 @@
+@@ -0,0 +1,479 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Copyright (C) 2018 BayLibre, SAS
@@ -23956,6 +23975,7 @@
 +	bool raw_be64;
 +	bool hevc_direct;
 +	bool hevc_64x32;
++	bool hevc_compact;
 +	bool capture_contiguous;
 +	u32 capture_buffers;
 +	struct mutex lock; /* cap & out queues lock */

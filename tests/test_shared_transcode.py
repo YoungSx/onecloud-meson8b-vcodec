@@ -25,6 +25,25 @@ spec.loader.exec_module(shared)
 
 
 class SharedTranscodeTests(unittest.TestCase):
+    def test_scan_joins_on_failure_and_surfaces_only_requested_results(self):
+        completed = []
+
+        def fail():
+            time.sleep(0.01)
+            completed.append(True)
+            raise OSError('background scan failed')
+
+        with self.assertRaisesRegex(ValueError, 'probe failed'):
+            with shared._scan_in_background(fail):
+                raise ValueError('probe failed')
+        self.assertEqual(completed, [True])
+        with shared._scan_in_background(fail) as result:
+            pass
+        with self.assertRaisesRegex(OSError, 'background scan failed'):
+            result()
+        with shared._scan_in_background(str, 42) as result:
+            self.assertEqual(result(), '42')
+
     def test_source_replacement_during_probe_never_publishes_admission(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'source.mp4'
@@ -345,7 +364,7 @@ class SharedTranscodeTests(unittest.TestCase):
                                      if failure.startswith('control_') else None), \
                         patch.object(shared.os, 'execvp') as execute, \
                         patch.object(shared, 'run_pipeline') as pipeline, \
-                        patch.object(shared.tempfile, 'TemporaryDirectory') as staging:
+                        patch.object(tempfile, 'TemporaryDirectory') as staging:
                     with self.assertRaises((ValueError, SystemExit)):
                         shared.main()
                     self.assertEqual(stdout.getvalue(), '')
@@ -632,23 +651,28 @@ class SharedTranscodeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             device = Path(directory) / 'video'
             device.touch()
-            for decoder, encoder in ((False, False), (True, False), (False, True), (True, True)):
-                with self.subTest(decoder=decoder, encoder=encoder), \
+            for decoder, encoder, compact in ((False, True, True), (True, False, True),
+                                               (True, True, False), (True, True, True)):
+                with self.subTest(decoder=decoder, encoder=encoder, compact=compact), \
                         patch.object(shared, '_query_hevc_direct_control',
-                                     side_effect=[decoder, encoder]) as query:
-                    selected = shared.supports_hevc_64x32(device, device)
+                                     side_effect=[decoder, encoder, compact]) as query:
+                    selected, reduced = shared.hevc_tiled_options(device, device)
                     self.assertEqual(selected, decoder and encoder)
-                    self.assertEqual(query.call_count, 1 + decoder)
-                    for index, call in enumerate(query.call_args_list):
+                    self.assertEqual(reduced, selected and compact)
+                    self.assertEqual(query.call_count, 1 + decoder + selected)
+                    for index, call in enumerate(query.call_args_list[:2]):
                         self.assertEqual(call.args[1:], (0x00982905, b'Meson8b HEVC 64x32'))
                         self.assertEqual(call.kwargs.get('read_only', False), bool(index))
+                    if selected:
+                        self.assertEqual(query.call_args.args[1:], (0x00982906, b'Meson8b HEVC compact'))
                     args = SimpleNamespace(gst_launch='gst-launch-1.0', input=device,
                                            bitrate=4000000, hevc_direct=True,
-                                           session_capture=True, hevc_64x32=selected)
+                                           session_capture=True, hevc_64x32=selected, hevc_compact=reduced)
                     command = shared.gst_command(args, {'codec_name': 'hevc'}, [], rate=30)
                     controls, = (v for v in command if 'meson8b_shared_capture=1' in v)
                     self.assertIn('meson8b_hevc_direct=1', controls)
                     self.assertEqual('meson8b_hevc_64x32=1' in controls, selected)
+                    self.assertEqual('meson8b_hevc_compact=1' in controls, reduced)
 
     def test_explicit_gop_overrides_the_existing_two_second_default(self):
         args = SimpleNamespace(gst_launch='gst-launch-1.0', input=Path('/input.mp4'),

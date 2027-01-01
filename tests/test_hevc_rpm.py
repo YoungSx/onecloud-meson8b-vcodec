@@ -45,7 +45,7 @@ struct codec_hevc {union rpm_param rpm_param;u32 width,height,dst_width,dst_heig
  u32 curr_poc,prev_tid0_poc,slice_segment_addr,slice_addr,random_access_poc;bool have_picture,skip_rasl,picture_output,picture_no_prior,after_eos;};
 struct format {u32 max_width,max_height;};
 struct core {void *dev;};
-struct amvdec_session {void *priv;struct core *core;struct format *fmt_out;u32 reference_width,reference_height,crop_left,crop_top,rotation,capture_buffers;bool raw_be64,hevc_64x32;};
+struct amvdec_session {void *priv;struct core *core;struct format *fmt_out;u32 reference_width,reference_height,crop_left,crop_top,rotation,capture_buffers;bool raw_be64,hevc_64x32,hevc_compact;};
 static struct hevc_sps_geometry queued_geometry;
 static u32 amvdec_read_dos(struct core *c,u32 r){(void)c;(void)r;return 0;}
 static bool codec_hevc_picture_for_offset(struct codec_hevc *h,u32 o,struct hevc_picture_info *info){(void)h;(void)o;*info=(struct hevc_picture_info){.geometry=queued_geometry,.output=true};return true;}
@@ -148,6 +148,18 @@ int main(void){
   queued_geometry=(struct hevc_sps_geometry){.coded_width=1920,.coded_height=rows,.width=1920,.height=1080,.dpb=5};
   assert(codec_hevc_process_rpm(&s)>0&&h.dpb_size==11&&h.dst_height==1080);
   assert(!codec_hevc_process_rpm(&s)&&h.dpb_size==11);
+  s.hevc_compact=true;
+  assert(!codec_hevc_process_rpm(&s)&&h.dpb_size==9&&s.capture_buffers==5);
+  queued_geometry.dpb=10;
+  assert(!codec_hevc_process_rpm(&s)&&h.dpb_size==14);
+  queued_geometry.dpb=11;
+  assert(codec_hevc_process_rpm(&s)==-EOPNOTSUPP);
+  queued_geometry.dpb=5;
+  s.hevc_64x32=false;
+  assert(codec_hevc_process_rpm(&s)==-EOPNOTSUPP);
+  s.hevc_compact=false;
+  assert(!codec_hevc_process_rpm(&s)&&h.dpb_size==11);
+  s.hevc_64x32=true;
   if(rows==1088){
    queued_geometry.top=8;
    assert(codec_hevc_process_rpm(&s)==-EOPNOTSUPP);

@@ -402,6 +402,7 @@ struct amvdec_session {
 	bool raw_be64;
 	bool hevc_direct;
 	bool hevc_64x32;
+	bool hevc_compact;
 	bool capture_contiguous;
 	u32 capture_buffers;
 	struct mutex lock; /* cap & out queues lock */

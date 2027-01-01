@@ -195,6 +195,30 @@ class CmaBudgetTests(unittest.TestCase):
         self.assertTrue(ge2d['admissible'])
         self.assertFalse(raw['admissible'])
 
+    def test_compact_pool_keeps_dpb_and_capture_limits(self):
+        size = (1920, 1080)
+        for height in (1080, 1088):
+            args = dict(dpb_slots=6, coded=(1920, height), raw_be64=True)
+            full = CMA.budget('hevc', size, size, **args)
+            small = CMA.budget('hevc', size, size, **args, hevc_compact=True)
+            self.assertEqual(full['total_bytes'] - small['total_bytes'], 2 * (3 * CMA.MIB + 0x40000))
+            self.assertEqual(small['allocations_bytes']['decoder_reference_surfaces'], 27 * CMA.MIB)
+            self.assertEqual(small['allocations_bytes']['decoder_motion_vectors'], 9 * 0x40000)
+        for geometry, changes in (((1280, 720), {}), (size, {'dpb_slots': 12}),
+                                  (size, {'capture_buffers': 3}), (size, {'raw_be64': False})):
+            with self.assertRaises(ValueError):
+                CMA.budget('hevc', geometry, geometry, hevc_compact=True,
+                           **({'dpb_slots': 6, 'raw_be64': True} | changes))
+
+    def test_sps_scan_reenters_after_non_sps_extradata(self):
+        fields = self.hevc_fields(general_profile_idc=1)
+        other = '[trace_headers @ 0x123] Picture Parameter Set\n' + (
+            '[trace_headers @ 0x123] 8 user_data_payload_byte[0] 1 = 1\n' * 100)
+        trace = other + self.trace(fields) + other
+        self.assertTrue(CMA.parameter_sets(trace * 2, 'hevc')[0]['hevc_direct'])
+        changed = self.trace(fields | {'log2_diff_max_min_luma_coding_block_size': 3})
+        self.assertFalse(CMA.parameter_sets(trace + changed, 'hevc')[0]['hevc_direct'])
+
     def test_bad_sps_probe_errors_and_changed_input_are_rejected(self):
         fields = self.hevc_fields()
         for broken in [fields | {'chroma_format_idc': 2},

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Transcode MP4 H.264/HEVC through shared V4L2 planes and upstream FFmpeg."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
-import ctypes
+from contextlib import contextmanager, nullcontext, suppress
 import errno
 import fcntl
 from fractions import Fraction
@@ -18,7 +16,7 @@ import signal
 import struct
 import subprocess
 import sys
-import tempfile
+from threading import Thread
 import time
 
 CMA = runpy.run_path(str(Path(__file__).with_name('cma-budget.py')))
@@ -26,6 +24,7 @@ DIRECT_INPUT_ID = 0x00982901
 HEVC_DIRECT_ID = 0x00982903
 HEVC_DIRECT_1080P_ID = 0x00982904
 HEVC_64X32_ID = 0x00982905
+HEVC_COMPACT_ID = 0x00982906
 
 
 def _stat_identity(path):
@@ -103,12 +102,48 @@ def _mp4_video_codec_hint(path):
         return None
 
 
+@contextmanager
+def _scan_in_background(scan, *args):
+    """Run one bounded admission scan and join it even if the foreground fails."""
+    def worker():
+        nonlocal result, failure
+        try:
+            result = scan(*args)
+        except BaseException as error:
+            failure = error
+
+    def finish():
+        thread.join()
+        if failure is not None:
+            raise failure
+        return result
+
+    result = failure = None
+    thread = Thread(target=worker)
+    thread.start()
+    try:
+        yield finish
+    finally:
+        thread.join()
+
+
+def _speculative_budget(args, codec_hint, extra_slots):
+    options = {}
+    if codec_hint == 'h264':
+        if extra_slots not in (None, 2):
+            options['h264_extra_buffers'] = extra_slots
+        if args.raw_be64:
+            options['raw_be64'] = True
+    return CMA['input_budget'](args.ffmpeg, codec_hint, args.input, args.size,
+                               identity='', verify_end=False, encoder_staging=False, **options)
+
+
 def probe(ffprobe, path):
     result = subprocess.run(
         [ffprobe, '-v', 'error', '-count_packets', '-show_streams',
          '-show_format', '-show_packets',
          '-show_entries', 'packet=stream_index,pts,duration,size,side_data_list',
-         '-of', 'json', str(path)],
+         '-of', 'json=compact=1', str(path)],
         check=True, capture_output=True, text=True, timeout=60)
     if result.stderr.strip():
         raise ValueError('media probe reported errors: ' + result.stderr[-2000:])
@@ -389,14 +424,17 @@ def supports_hevc_direct(device, size):
                                                 b'Meson8b HEVC direct 1080p', read_only=True)))
 
 
-def supports_hevc_64x32(decoder_device, encoder_device):
+def hevc_tiled_options(decoder_device, encoder_device):
     # Older drivers share linear BE64 planes. Both ends must know the new layout.
     with open(decoder_device, 'rb+', buffering=0) as decoder:
-        if not _query_hevc_direct_control(decoder.fileno(), HEVC_64X32_ID, b'Meson8b HEVC 64x32'):
-            return False
-    with open(encoder_device, 'rb+', buffering=0) as encoder:
-        return _query_hevc_direct_control(encoder.fileno(), HEVC_64X32_ID,
-                                          b'Meson8b HEVC 64x32', read_only=True)
+        fd = decoder.fileno()
+        if not _query_hevc_direct_control(fd, HEVC_64X32_ID, b'Meson8b HEVC 64x32'):
+            return False, False
+        with open(encoder_device, 'rb+', buffering=0) as encoder:
+            if not _query_hevc_direct_control(encoder.fileno(), HEVC_64X32_ID,
+                                              b'Meson8b HEVC 64x32', read_only=True):
+                return False, False
+        return True, _query_hevc_direct_control(fd, HEVC_COMPACT_ID, b'Meson8b HEVC compact')
 
 
 def validate_stream_launcher(launcher):
@@ -477,6 +515,8 @@ def gst_command(args, video, audio, rate, output_size=None):
         decoder_controls.append('meson8b_hevc_direct=1')
         if getattr(args, 'hevc_64x32', False):
             decoder_controls.append('meson8b_hevc_64x32=1')
+            if getattr(args, 'hevc_compact', False):
+                decoder_controls.append('meson8b_hevc_compact=1')
     if output_size:
         width, height = output_size
         # Set the CAPTURE preference before GStreamer reads the source-change format.
@@ -648,6 +688,8 @@ def validate_stream_timestamps(data, video, rate, frames):
 
 
 def publish(staging, output):
+    import ctypes
+
     # Linux renameat2 closes the destination-exists race without overwriting.
     libc = ctypes.CDLL(None, use_errno=True)
     try:
@@ -733,49 +775,30 @@ def main():
     if args.stream_ts:
         input_stat = _stat_identity(args.input)
         codec_hint = _mp4_video_codec_hint(args.input)
-        if codec_hint is not None:
-            def run_speculative_budget():
-                try:
-                    spec_extra = {'h264_extra_buffers': extra_slots} if (
-                        codec_hint == 'h264' and extra_slots not in (None, 2)) else {}
-                    if args.raw_be64 and codec_hint == 'h264':
-                        spec_extra['raw_be64'] = True
-                    return (CMA['input_budget'](args.ffmpeg, codec_hint, args.input, args.size,
-                                                identity='', verify_end=False, encoder_staging=False,
-                                                **spec_extra),
-                            None)
-                except Exception as error:
-                    return None, error
-
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                digest_future = pool.submit(CMA['input_sha256'], args.input)
-                budget_future = pool.submit(run_speculative_budget)
-                input_data = probe(args.ffprobe, args.input)
-                input_identity = digest_future.result()
-                budget_result = budget_future.result()
-        else:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                digest_future = pool.submit(CMA['input_sha256'], args.input)
-                input_data = probe(args.ffprobe, args.input)
-                input_identity = digest_future.result()
+        scan = (_scan_in_background(_speculative_budget, args, codec_hint, extra_slots)
+                if codec_hint is not None else nullcontext())
+        with scan as budget_result, _scan_in_background(CMA['input_sha256'], args.input) as digest:
+            input_data = probe(args.ffprobe, args.input)
+            input_identity = digest()
+            try:
+                video, audio, rate, frames, duration = source_info(input_data)
+                validate_stream_timestamps(input_data, video, rate, frames)
+                manifest = source_audio_manifest(input_data)
+            except (KeyError, TypeError, ValueError):
+                if (_stat_identity(args.input) != input_stat or
+                        CMA['input_sha256'](args.input) != input_identity):
+                    raise ValueError('source changed during shared admission probe') from None
+                raise
         if _stat_identity(args.input) != input_stat:
             raise ValueError('source changed during shared admission probe')
+        if manifest is not None:
+            manifest['source_sha256'] = input_identity
+            args.direct_audio = True
     else:
         input_stat = None
         input_identity = None
         input_data = probe(args.ffprobe, args.input)
-    try:
         video, audio, rate, frames, duration = source_info(input_data)
-    except (KeyError, TypeError, ValueError):
-        if args.stream_ts and CMA['input_sha256'](args.input) != input_identity:
-            raise ValueError('source changed during shared admission probe') from None
-        raise
-    if args.stream_ts:
-        validate_stream_timestamps(input_data, video, rate, frames)
-        manifest = source_audio_manifest(input_data)
-        if manifest is not None:
-            manifest['source_sha256'] = input_identity
-            args.direct_audio = True
     if video['codec_name'] == 'h264' and extra_buffers not in allowed_extras:
         raise ValueError('shared budgeting requires the default two H.264 extra reference slots')
     source_size = video['width'], video['height']
@@ -808,9 +831,7 @@ def main():
         budget_options['h264_extra_buffers'] = extra_slots
     plan_options = {'identity': input_identity, 'verify_end': False} if input_identity is not None else {}
     if args.stream_ts and codec_hint == video['codec_name'] and budget_result is not None:
-        plan, budget_error = budget_result
-        if budget_error is not None:
-            raise budget_error
+        plan = budget_result()
         plan['input_sha256'] = input_identity
         if spec_raw_be64 != args.raw_be64 or output_size != args.size:
             plan = CMA['capture_budget'](plan, output_size,
@@ -832,7 +853,13 @@ def main():
             if supports_hevc_direct(args.decoder_device, source_size):
                 args.hevc_direct, plan = True, direct
                 if source_size == CMA['HEVC_DIRECT_1080P_SIZE']:
-                    args.hevc_64x32 = supports_hevc_64x32(args.decoder_device, args.encoder_device)
+                    args.hevc_64x32, args.hevc_compact = hevc_tiled_options(
+                        args.decoder_device, args.encoder_device)
+                    # Retain five-hold admission even if a launcher ignores the
+                    # optional control. Only the negotiated estimate is smaller.
+                    if args.hevc_compact:
+                        plan = CMA['capture_budget'](plan, None, encoder_staging=False,
+                                                     raw_be64=True, hevc_compact=True)
     if not plan['admissible']:
         raise ValueError('shared chain exceeds its CMA budget with the reserved margin')
     if args.stream_ts and not hasattr(args, 'decoder_device'):
@@ -854,6 +881,8 @@ def main():
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         os.execvp(gst[0], gst)
         return
+    import tempfile
+
     signal.signal(signal.SIGTERM, interrupted)
     with tempfile.TemporaryDirectory(prefix='.shared-transcode-',
                                      dir=args.output.parent) as temporary:

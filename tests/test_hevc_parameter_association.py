@@ -68,7 +68,7 @@ struct codec_hevc {
  struct hevc_parameter_sets parameters;struct list_head input_pictures;
 };
 struct core {void *dev;};struct format {u32 max_width,max_height;};
-struct amvdec_session {void *priv;struct core *core;struct format *fmt_out;u32 reference_width,reference_height,crop_left,crop_top,rotation,capture_buffers;bool raw_be64,hevc_64x32;};
+struct amvdec_session {void *priv;struct core *core;struct format *fmt_out;u32 reference_width,reference_height,crop_left,crop_top,rotation,capture_buffers;bool raw_be64,hevc_64x32,hevc_compact;};
 struct vb2_buffer {u8 *data;u32 size;struct {u32 data_offset;}planes[1];};
 static void *vb2_plane_vaddr(struct vb2_buffer *b,int p){(void)p;return b->data;}
 static u32 vb2_get_plane_payload(struct vb2_buffer *b,int p){(void)p;return b->size;}

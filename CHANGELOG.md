@@ -5,6 +5,16 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.61
+
+- Reduce shared startup work by overlapping packet and audio validation
+  with the SPS scan, using compact ffprobe JSON and loading batch-only
+  dependencies on demand. Both full input hashes and all packet checks remain.
+- Let a tiled 1080p HEVC session opt into three extra decoder slots for the
+  two direct encoder inputs and one handoff. This saves two surfaces and
+  their motion vectors (6.5 MiB). Keep the five CAPTURE descriptors, stream
+  reference requirements and conservative admission limit unchanged.
+
 ## v0.6.60
 
 - Use the S805 64×32 memory layout for negotiated direct 1080p HEVC input.

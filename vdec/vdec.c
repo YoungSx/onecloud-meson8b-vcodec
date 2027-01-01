@@ -34,6 +34,7 @@
 #define V4L2_CID_MESON8B_SHARED_CAPTURE (V4L2_CID_USER_BASE + 0x2002)
 #define V4L2_CID_MESON8B_HEVC_DIRECT (V4L2_CID_USER_BASE + 0x2003)
 #define V4L2_CID_MESON8B_HEVC_DIRECT_1080P (V4L2_CID_USER_BASE + 0x2004)
+#define V4L2_CID_MESON8B_HEVC_COMPACT (V4L2_CID_USER_BASE + 0x2006)
 
 static bool capture_ge2d;
 module_param(capture_ge2d, bool, 0444);
@@ -1773,6 +1774,7 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 	}
 	case V4L2_CID_MESON8B_SHARED_CAPTURE:
 	case V4L2_CID_MESON8B_HEVC_DIRECT:
+	case V4L2_CID_MESON8B_HEVC_COMPACT:
 	case V4L2_CID_MESON8B_HEVC_64X32: {
 		struct vb2_queue *src = v4l2_m2m_get_src_vq(sess->m2m_ctx);
 		struct vb2_queue *dst = v4l2_m2m_get_dst_vq(sess->m2m_ctx);
@@ -1792,6 +1794,8 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 			enable = ctrl->val;
 		else if (ctrl->id == V4L2_CID_MESON8B_HEVC_DIRECT)
 			sess->hevc_direct = ctrl->val;
+		else if (ctrl->id == V4L2_CID_MESON8B_HEVC_COMPACT)
+			sess->hevc_compact = ctrl->val;
 		else
 			sess->hevc_64x32 = ctrl->val;
 		vdec_apply_shared_capture(sess, src, dst, enable,
@@ -1855,6 +1859,15 @@ static const struct v4l2_ctrl_config vdec_hevc_64x32_ctrl = {
 	.step = 1,
 };
 
+static const struct v4l2_ctrl_config vdec_hevc_compact_ctrl = {
+	.ops = &vdec_ctrl_ops,
+	.id = V4L2_CID_MESON8B_HEVC_COMPACT,
+	.name = "Meson8b HEVC compact",
+	.type = V4L2_CTRL_TYPE_BOOLEAN,
+	.max = 1,
+	.step = 1,
+};
+
 static int m2m_queue_init(void *priv, struct vb2_queue *src_vq,
 			  struct vb2_queue *dst_vq)
 {
@@ -1904,7 +1917,7 @@ static int vdec_init_ctrls(struct amvdec_session *sess)
 	struct v4l2_ctrl_handler *ctrl_handler = &sess->ctrl_handler;
 	int ret;
 
-	ret = v4l2_ctrl_handler_init(ctrl_handler, 7);
+	ret = v4l2_ctrl_handler_init(ctrl_handler, 8);
 	if (ret)
 		return ret;
 
@@ -1925,6 +1938,7 @@ static int vdec_init_ctrls(struct amvdec_session *sess)
 		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_ctrl, NULL);
 		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_direct_1080p_ctrl, NULL);
 		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_64x32_ctrl, NULL);
+		v4l2_ctrl_new_custom(ctrl_handler, &vdec_hevc_compact_ctrl, NULL);
 	}
 
 	ret = ctrl_handler->error;

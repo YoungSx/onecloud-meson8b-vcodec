@@ -1684,15 +1684,20 @@ static int codec_hevc_process_rpm(struct amvdec_session *sess)
 		 * The encoder's 1080p canvas reads 1088 rows at the same stride.
 		 * A bottom-only 8-row conformance crop needs no address offset.
 		 * Do not renegotiate that layout while hardware can still read it.
-		 * Each dequeued CAPTURE buffer can hold one slot outside the DPB.
-		 * Include those slots in the initial allocation and all DPB growth.
+		 * Keep the same SPS admission limit for both pool sizes.
 		 */
 		if ((!layout_1080p && (!layout_720p || sess->hevc_64x32)) ||
+		    (sess->hevc_compact && !sess->hevc_64x32) ||
 		    sess->crop_left || sess->crop_top || sess->rotation ||
 		    (hevc->lcu_size && src_changed) ||
 		    hevc->dpb_size + sess->capture_buffers > HEVC_MAX_DPB_SIZE)
 			return -EOPNOTSUPP;
-		hevc->dpb_size += sess->capture_buffers;
+		/*
+		 * The compact client passes pictures straight to two encoder
+		 * inputs, with one more in handoff. Keep all five CAPTURE
+		 * descriptors. A held slot still blocks reuse until requeue.
+		 */
+		hevc->dpb_size += sess->hevc_compact ? 3 : sess->capture_buffers;
 	}
 
 	hevc->dst_width = dst_width;
