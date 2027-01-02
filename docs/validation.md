@@ -201,6 +201,10 @@ GE2D 导入缓冲在硬件访问后调用 finish，真实预留 fence 56 组通�
 | 加载与回滚 | 当前包安装时enabled/active、切换内容通过，诊断后恢复命令成功；旧安装外部校验备份 | 用户重启后旧包自动加载通过；最新Tailnet故障时本地网页正常。新包冷启动/异常重启、整包降级及长期稳定性未验收。 |
 
 [验证记录](validation-records.md)按主题保留实测版本、方法、结果和失败边界。
+2027-01-02 新测的 CTU16 三 slice HEVC 样片在 v0.6.63 和开发候选上均有
+相同 P 帧像素误差，尚未修复，不能据此扩大多 slice 支持范围。CTU32/64
+三 slice 及 small、crop、1080p、顶部裁剪的内容对照见
+[输入扫描与工作区验收](validation-records.md#2027-01-02-hevc-输入扫描与-s805-工作区缩减)。
 [重启后验收](validation-records.md#11-25-重启后格式修正与-ge2d-验收)与最新
 [MJPEG记录](validation-records.md#11-25-mjpeg-滤波与输入边界)保留各自二进制的内容与失败范围；不把成功退出当完整验收。
 原始附件按[仓库规则](repository-policy.md)独立归档，不随源码仓库提交。
