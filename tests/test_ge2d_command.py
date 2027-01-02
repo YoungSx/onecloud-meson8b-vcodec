@@ -465,6 +465,40 @@ int main(void) {
  crop.blend=MESON8B_GE2D_BLEND_OVER+1;
  output=(struct meson8b_ge2d_image){.width=512,.height=32,.stride=2048,.address={0x200000},.little_endian=true,.format=MESON8B_GE2D_FMT_XRGB32};
  assert(ge2d_blit(&c,&input,&output,&crop)==-EINVAL&&starts==starts_before);
+ /* The decoder exposes 1080 visible rows in a 1088-row BE64 surface. */
+ input=(struct meson8b_ge2d_image){.width=1920,.height=1088,.stride=1920,
+  .nv12=true,.address={0x1000000,0x1200000}};
+ output=(struct meson8b_ge2d_image){.width=1280,.height=720,.stride=1280,
+  .nv12=true,.little_endian=true,.address={0x2000000,0x2100000}};
+ crop=(struct meson8b_ge2d_crop){.width=1920,.height=1080};
+ assert(!ge2d_blit_one_cmd(&c,&input,&output,&crop,true,GE2D_PASS_LUMA));
+ assert(!registers[MATRIX_PRE_OFFSET/4] && !registers[MATRIX_OFFSET/4]);
+ assert(!registers[MATRIX_COEF00_01/4] && !registers[MATRIX_COEF02_10/4]);
+ assert(registers[MATRIX_COEF11_12/4]==1024 && registers[MATRIX_COEF20_21/4]==((512u<<16)|512u));
+ starts_before=starts;
+ assert(!ge2d_blit(&c,&input,&output,&crop)&&starts==starts_before+2);
+ struct command_snapshot pairs=history[starts_before%6],uv=history[(starts_before+1)%6];
+ assert(pairs.src_x==639 && pairs.src_y==1079 && pairs.dst_x==639 && pairs.dst_y==719);
+ assert(pairs.src_stride==1920 && pairs.dst_stride==1280 && pairs.dst_addr==output.address[0]);
+ assert(pairs.gen0==0 && pairs.gen2==(BIT(23)|(15u<<19)|(5u<<3)|2));
+ assert(pairs.gen3==((10u<<19)|BIT(16)|BIT(8)) && pairs.canvas==(4u|(4u<<16)));
+ assert(pairs.hstep==(1u<<24) && pairs.vstep==(3u<<23) && pairs.matrix==BIT(0));
+ assert(!uv.matrix && uv.canvas==(4u|(6u<<16)) && canvas_addr[6]==output.address[1]);
+ assert(uv.src_x==959 && uv.src_y==539 && uv.dst_x==639 && uv.dst_y==359);
+ assert(uv.hstep==(3u<<23) && uv.vstep==(3u<<23));
+ for(unsigned i=0;i<5;i++){
+  struct meson8b_ge2d_image src=input,dst=output;
+  struct meson8b_ge2d_crop region=crop;
+  if(i==0)src.little_endian=true;
+  if(i==1)region.top=8;
+  if(i==2)region.hflip=true;
+  if(i==3)dst.format=MESON8B_GE2D_FMT_NV21;
+  if(i==4)dst.width=1278;
+  unsigned begin=starts;
+  assert(!ge2d_blit(&c,&src,&dst,&region));
+  struct command_snapshot y=history[begin%6];
+  assert(!y.matrix && y.gen3==BIT(0) && y.src_x==1919 && y.dst_x==dst.width-1);
+ }
  /* Fractional and odd chroma sizes keep the original full-frame phase steps. */
  const u32 sizes[][4]={{854,480,320,180},{1280,720,854,480},{1920,1080,1366,768},
   {854,480,426,238},{482,274,240,136},{640,360,638,358},{1920,1080,480,270}};

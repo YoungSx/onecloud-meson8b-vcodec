@@ -490,6 +490,24 @@ static int ge2d_prepare_pass(enum meson8b_ge2d_format src_fmt,
 				  &cfg->vstep, &cfg->prev) ? -EINVAL : 0;
 }
 
+/*
+ * At 3:2 with zero horizontal phase the two outputs from [a,b,c] are
+ * a and (b+c+1)/2. Read triples as RGB24 so the vertical filter still
+ * rounds each column first. In the decoder's BE64 order the three
+ * matrix inputs are c,b,a. Route a and the Q10 average of c,b through
+ * DST2 to the luma canvas. The chroma command keeps its own phase.
+ */
+static void ge2d_write_luma_pair_matrix(struct meson8b_ge2d *core)
+{
+	ge2d_write(core, MATRIX_PRE_OFFSET, 0);
+	ge2d_write(core, MATRIX_COEF00_01, 0);
+	ge2d_write(core, MATRIX_COEF02_10, 0);
+	ge2d_write(core, MATRIX_COEF11_12, 1024);
+	ge2d_write(core, MATRIX_COEF20_21, (512u << 16) | 512u);
+	ge2d_write(core, MATRIX_CTRL, BIT(0));
+	ge2d_write(core, MATRIX_OFFSET, 0);
+}
+
 /* Source and destination remain held until command completion or reset. */
 static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 			     const struct meson8b_ge2d_image *src,
@@ -506,7 +524,7 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 	u32 src_cmap, dst_cmap, cb_canvas = 0, cr_canvas = 0, dst2_canvas = 0;
 	u32 src2_canvas = 0, src2_ctrl = 0, src2_fill = 0;
 	u32 x_start_ex, x_end_ex, y_start_ex, y_end_ex;
-	bool scaled, swap, x_rev, y_rev;
+	bool scaled, swap, x_rev, y_rev, luma_pairs, dst2_only;
 	int ret;
 
 	/* S805 DST1 16-bit cmap=0 writes [0x00, Cr] rather than packed UYVY. */
@@ -524,6 +542,21 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 				pass, &cfg);
 	if (ret)
 		return ret;
+	luma_pairs = pass == GE2D_PASS_LUMA &&
+		     src_fmt == MESON8B_GE2D_FMT_NV12 && dst_fmt == MESON8B_GE2D_FMT_NV12 &&
+		     !src->little_endian && dst->little_endian && !swap && !x_rev && !y_rev &&
+		     !cfg.left && !cfg.top && cfg.width == 1920 && cfg.height == 1080 &&
+		     cfg.scale_w == 1280 && cfg.scale_h == 720;
+	if (luma_pairs) {
+		/* Canvas strides stay in bytes. Only the command counts groups. */
+		cfg.src_hw = *ge2d_find_hw_fmt(MESON8B_GE2D_FMT_RGB24);
+		cfg.dst_hw = *d;
+		cfg.width /= 3;
+		cfg.scale_w /= 2;
+		cfg.out_width /= 2;
+		cfg.hstep = 1u << 24;
+	}
+	dst2_only = luma_pairs || pass == GE2D_PASS_CHROMA;
 	s = &cfg.src_hw;
 	d = &cfg.dst_hw;
 	x = cfg.left + cfg.width - 1;
@@ -572,7 +605,9 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 				cr_canvas = core->src_v_canvas;
 		}
 	}
-	if (d->dst2_en) {
+	if (luma_pairs) {
+		dst2_canvas = core->dst_canvas;
+	} else if (d->dst2_en) {
 		ret = meson_canvas_config(core->canvas, core->dst_uv_canvas, dst->address[1],
 					  meson8b_ge2d_plane_stride(dst, 1),
 					  dst->height / 2, MESON_CANVAS_WRAP_NONE,
@@ -606,9 +641,9 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 	ge2d_write(core, GEN_CTRL2, (dst->little_endian ? BIT(23) : 0) |
 		   (dst_cmap << 19) | ((d->dst2_en ? 0u : (u32)d->hw_fmt) << 16) |
 		   src2_ctrl | (src->little_endian ? BIT(7) : 0) | (src_cmap << 3) | s->hw_fmt);
-	ge2d_write(core, GEN_CTRL3, (pass == GE2D_PASS_CHROMA ? 0 : BIT(0)) |
+	ge2d_write(core, GEN_CTRL3, (dst2_only ? 0 : BIT(0)) |
 		   (d->dst2_en ? ((dst_cmap - 5) << 19) | BIT(16) | BIT(8) |
-		    (pass == GE2D_PASS_CHROMA ? 0 : 15 << 10) : 0));
+		    (dst2_only ? 0 : 15 << 10) : 0));
 	ge2d_write(core, SRC_CANVAS, ((u32)core->src_canvas << 24) |
 		   (cb_canvas << 16) | (cr_canvas << 8));
 	ge2d_write(core, DST_CANVAS, core->dst_canvas | (src2_canvas << 8) | (dst2_canvas << 16));
@@ -635,7 +670,10 @@ static int ge2d_blit_one_cmd(struct meson8b_ge2d *core,
 		   (s->x_yc_ratio ? (BIT(18) | (8u << 8)) : 0) |
 		   (s->y_yc_ratio ? (BIT(16) | 0x4cu) : 0));
 	ge2d_write(core, OUTSIDE_ALPHA, 0);
-	ge2d_write_matrix(core, src_fmt, dst_fmt, src->colorspace, dst->colorspace);
+	if (luma_pairs)
+		ge2d_write_luma_pair_matrix(core);
+	else
+		ge2d_write_matrix(core, src_fmt, dst_fmt, src->colorspace, dst->colorspace);
 	ge2d_write(core, ANTIFLICK, 0);
 	ge2d_write(core, DP_ONOFF, 0);
 	misc = (4 << 4) | 4;

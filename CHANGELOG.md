@@ -5,6 +5,17 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.63
+
+- Process three luma samples at a time on the S805 GE2D when scaling
+  untransformed BE64 NV12 from 1920×1080 to little-endian 1280×720.
+  Keep vertical rounding and the independent chroma pass. Unscaled
+  sharing, encoder settings and the frame pool are unchanged.
+- Four test patterns matched the original output byte for byte. On the
+  eight-second HEVC sample, median conversion time fell from 17.73 to
+  8.86 ms per frame. The isolated video pipeline took 7.125 and 6.593 s
+  respectively. These timings exclude HLS delivery and audio muxing.
+
 ## v0.6.62
 
 - Protect peripheral DMA during GE2D capture and restore the previous priority
