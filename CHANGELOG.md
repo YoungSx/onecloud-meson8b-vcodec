@@ -5,6 +5,17 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.65
+
+- Allocate the encoder's hardware-only tiled reference Y and UV planes from
+  ordinary contiguous pages. Keep both references, canvas geometry, complete
+  initialization and shutdown ownership; fall back to coherent allocation
+  when either plane cannot be mapped.
+- Reduce encoder reference CMA allocations by 5.98 MiB for eligible 1080p
+  direct input and 2.73 MiB for 720p input when page allocation succeeds.
+  Keep the conservative admission budget for fallback and preserve normal
+  input, SW_MIX and JPEG allocation behavior.
+
 ## v0.6.64
 
 - Find HEVC Annex B start codes with the kernel zero-byte scanner. Preserve
