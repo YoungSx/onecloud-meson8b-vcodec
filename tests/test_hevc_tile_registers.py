@@ -52,7 +52,7 @@ union rpm_param {struct {u16 slice_type,log2_parallel_merge_level,collocated_fro
 struct amvdec_core {int unused;};
 struct hevc_frame {unsigned slot,cur_slice_idx;u32 ref_num[2],ref_poc_list[2][16];};
 struct codec_hevc {union rpm_param rpm_param;u32 width,height,lcu_size,lcu_x_num,lcu_y_num,
- curr_poc,col_poc,ldc_flag;dma_addr_t workspace_paddr;struct hevc_tile tile;bool new_tile;};
+ curr_poc,col_poc,ldc_flag;dma_addr_t workspace_paddr;u32 mpred_abv_offset;struct hevc_tile tile;bool new_tile;};
 struct amvdec_shadow {dma_addr_t paddr;u32 luma;};
 struct amvdec_session {struct amvdec_core *core;void *priv;bool raw_be64,hevc_64x32;};
 static u32 regs[65536];
@@ -66,7 +66,7 @@ static void codec_hevc_set_mpred_mv(struct amvdec_core *c,struct codec_hevc *h,s
 int main(void) {
  struct amvdec_core core={0};struct codec_hevc h={.width=1920,.height=1080,.lcu_size=64,
  .lcu_x_num=30,.lcu_y_num=17,.tile={.left=7,.top=8,.width=8,.height=9},.new_tile=true,
- .workspace_paddr=0x800000};struct amvdec_session s={.core=&core,.priv=&h};struct hevc_frame f={0};
+ .workspace_paddr=0x800000,.mpred_abv_offset=0x1000};struct amvdec_session s={.core=&core,.priv=&h};struct hevc_frame f={0};
  h.rpm_param.p.slice_type=I_SLICE;h.rpm_param.p.tiles_flags=3;
  h.rpm_param.p.misc_flag0=1u<<LOOP_FILER_ACROSS_TILES_ENABLED_FLAG_BIT;
  regs[HEVC_MPRED_LT_REF/4]=0xffffffff;

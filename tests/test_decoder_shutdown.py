@@ -135,7 +135,7 @@ int main(void){
 typedef uintptr_t dma_addr_t;
 #define SIZE_WORKSPACE 4096
 struct amvdec_core {void *dev;};
-struct codec_hevc {int watchdog,lock,cpu_idle;void *workspace_vaddr;dma_addr_t workspace_paddr;};
+struct codec_hevc {int watchdog,lock,cpu_idle;void *workspace_vaddr;dma_addr_t workspace_paddr;unsigned workspace_size;};
 struct amvdec_session {struct amvdec_core *core;void *priv;};
 static int locked,freed,forgotten,queued,released;
 static void cancel_delayed_work_sync(int *work){assert(locked && *work); *work=0;}
@@ -155,7 +155,7 @@ static void codec_hevc_free_mv(struct amvdec_session *s,unsigned keep){(void)s;a
         code += source[start:end]
         code += r'''
 int main(void){
- struct amvdec_core c={0};struct codec_hevc h={.cpu_idle=1,.workspace_vaddr=malloc(4096)};
+ struct amvdec_core c={0};struct codec_hevc h={.cpu_idle=1,.workspace_vaddr=malloc(4096),.workspace_size=4096};
  struct amvdec_session s={&c,&h};
  assert(!codec_hevc_stop(&s));
  assert(released==1 && freed==1 && forgotten==1 && !queued && !locked);

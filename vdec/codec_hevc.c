@@ -257,6 +257,9 @@ struct codec_hevc {
 	/* Buffer for the HEVC Workspace */
 	void      *workspace_vaddr;
 	dma_addr_t workspace_paddr;
+	u32 workspace_size;
+	u32 mpred_abv_offset;
+	u32 rpm_offset;
 	struct {
 		void *vaddr;
 		dma_addr_t paddr;
@@ -577,18 +580,29 @@ codec_hevc_setup_workspace(struct amvdec_session *sess,
 {
 	struct amvdec_core *core = sess->core;
 	dma_addr_t wkaddr;
+	u32 unused = core->platform->revision == VDEC_REVISION_MESON8B ?
+		     DBLK_DATA2_SIZE + MMU_VBH_SIZE : 0;
+
+	/*
+	 * The M8B vendor layout places MPRED directly after DBLK_DATA.
+	 * DBLK_DATA2 and MMU_VBH belong to later engines and are not addressed
+	 * by this port. Keep every used region and its original alignment.
+	 */
+	hevc->mpred_abv_offset = MPRED_ABV_OFFSET - unused;
+	hevc->rpm_offset = RPM_OFFSET - unused;
+	hevc->workspace_size = ALIGN(LMEM_OFFSET + LMEM_SIZE - unused, 64 * SZ_1K);
 
 	/* Allocate some memory for the HEVC decoder's state */
-	hevc->workspace_vaddr = dma_alloc_coherent(core->dev, SIZE_WORKSPACE,
+	hevc->workspace_vaddr = dma_alloc_coherent(core->dev, hevc->workspace_size,
 						   &wkaddr, GFP_KERNEL);
 	if (!hevc->workspace_vaddr)
 		return -ENOMEM;
 
 	hevc->workspace_paddr = wkaddr;
-	memset(hevc->workspace_vaddr, 0, SIZE_WORKSPACE);
+	memset(hevc->workspace_vaddr, 0, hevc->workspace_size);
 
 	amvdec_write_dos(core, HEVCD_IPP_LINEBUFF_BASE, wkaddr + IPP_OFFSET);
-	amvdec_write_dos(core, HEVC_RPM_BUFFER, wkaddr + RPM_OFFSET);
+	amvdec_write_dos(core, HEVC_RPM_BUFFER, wkaddr + hevc->rpm_offset);
 	amvdec_write_dos(core, HEVC_SHORT_TERM_RPS, wkaddr + SH_TM_RPS_OFFSET);
 	amvdec_write_dos(core, HEVC_VPS_BUFFER, wkaddr + VPS_OFFSET);
 	amvdec_write_dos(core, HEVC_SPS_BUFFER, wkaddr + SPS_OFFSET);
@@ -844,7 +858,7 @@ static int codec_hevc_start(struct amvdec_session *sess)
 
 free_hevc:
 	if (hevc->workspace_vaddr)
-		dma_free_coherent(core->dev, SIZE_WORKSPACE, hevc->workspace_vaddr,
+		dma_free_coherent(core->dev, hevc->workspace_size, hevc->workspace_vaddr,
 				  hevc->workspace_paddr);
 	kfree(hevc);
 	return ret;
@@ -979,7 +993,7 @@ static int codec_hevc_stop(struct amvdec_session *sess)
 	codec_hevc_free_mv(sess, 0);
 
 	if (hevc->workspace_vaddr)
-		dma_free_coherent(core->dev, SIZE_WORKSPACE,
+		dma_free_coherent(core->dev, hevc->workspace_size,
 				  hevc->workspace_vaddr,
 				  hevc->workspace_paddr);
 
@@ -1261,7 +1275,7 @@ static void codec_hevc_set_mpred_mv(struct amvdec_core *core,
 
 	if (param->p.slice_segment_address == 0) {
 		amvdec_write_dos(core, HEVC_MPRED_ABV_START_ADDR,
-				 hevc->workspace_paddr + MPRED_ABV_OFFSET);
+				 hevc->workspace_paddr + hevc->mpred_abv_offset);
 		amvdec_write_dos(core, HEVC_MPRED_MV_WPTR, mpred_mv_wr_ptr);
 		amvdec_write_dos(core, HEVC_MPRED_MV_RPTR,
 				 col_mv_rd_start_addr);
@@ -1780,7 +1794,7 @@ static int codec_hevc_process_rpm(struct amvdec_session *sess)
 static void codec_hevc_fetch_rpm(struct amvdec_session *sess)
 {
 	struct codec_hevc *hevc = sess->priv;
-	u16 *rpm_vaddr = hevc->workspace_vaddr + RPM_OFFSET;
+	u16 *rpm_vaddr = hevc->workspace_vaddr + hevc->rpm_offset;
 	int i, j;
 
 	for (i = 0; i < RPM_SIZE; i += 4) {

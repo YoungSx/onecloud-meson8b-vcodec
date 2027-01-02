@@ -1432,7 +1432,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/codec_hevc.c
-@@ -0,0 +1,2065 @@
+@@ -0,0 +1,2079 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Copyright (C) 2018 Maxime Jourdan <mjourdan@baylibre.com>
@@ -1692,6 +1692,9 @@
 +	/* Buffer for the HEVC Workspace */
 +	void      *workspace_vaddr;
 +	dma_addr_t workspace_paddr;
++	u32 workspace_size;
++	u32 mpred_abv_offset;
++	u32 rpm_offset;
 +	struct {
 +		void *vaddr;
 +		dma_addr_t paddr;
@@ -2012,18 +2015,29 @@
 +{
 +	struct amvdec_core *core = sess->core;
 +	dma_addr_t wkaddr;
++	u32 unused = core->platform->revision == VDEC_REVISION_MESON8B ?
++		     DBLK_DATA2_SIZE + MMU_VBH_SIZE : 0;
++
++	/*
++	 * The M8B vendor layout places MPRED directly after DBLK_DATA.
++	 * DBLK_DATA2 and MMU_VBH belong to later engines and are not addressed
++	 * by this port. Keep every used region and its original alignment.
++	 */
++	hevc->mpred_abv_offset = MPRED_ABV_OFFSET - unused;
++	hevc->rpm_offset = RPM_OFFSET - unused;
++	hevc->workspace_size = ALIGN(LMEM_OFFSET + LMEM_SIZE - unused, 64 * SZ_1K);
 +
 +	/* Allocate some memory for the HEVC decoder's state */
-+	hevc->workspace_vaddr = dma_alloc_coherent(core->dev, SIZE_WORKSPACE,
++	hevc->workspace_vaddr = dma_alloc_coherent(core->dev, hevc->workspace_size,
 +						   &wkaddr, GFP_KERNEL);
 +	if (!hevc->workspace_vaddr)
 +		return -ENOMEM;
 +
 +	hevc->workspace_paddr = wkaddr;
-+	memset(hevc->workspace_vaddr, 0, SIZE_WORKSPACE);
++	memset(hevc->workspace_vaddr, 0, hevc->workspace_size);
 +
 +	amvdec_write_dos(core, HEVCD_IPP_LINEBUFF_BASE, wkaddr + IPP_OFFSET);
-+	amvdec_write_dos(core, HEVC_RPM_BUFFER, wkaddr + RPM_OFFSET);
++	amvdec_write_dos(core, HEVC_RPM_BUFFER, wkaddr + hevc->rpm_offset);
 +	amvdec_write_dos(core, HEVC_SHORT_TERM_RPS, wkaddr + SH_TM_RPS_OFFSET);
 +	amvdec_write_dos(core, HEVC_VPS_BUFFER, wkaddr + VPS_OFFSET);
 +	amvdec_write_dos(core, HEVC_SPS_BUFFER, wkaddr + SPS_OFFSET);
@@ -2279,7 +2293,7 @@
 +
 +free_hevc:
 +	if (hevc->workspace_vaddr)
-+		dma_free_coherent(core->dev, SIZE_WORKSPACE, hevc->workspace_vaddr,
++		dma_free_coherent(core->dev, hevc->workspace_size, hevc->workspace_vaddr,
 +				  hevc->workspace_paddr);
 +	kfree(hevc);
 +	return ret;
@@ -2414,7 +2428,7 @@
 +	codec_hevc_free_mv(sess, 0);
 +
 +	if (hevc->workspace_vaddr)
-+		dma_free_coherent(core->dev, SIZE_WORKSPACE,
++		dma_free_coherent(core->dev, hevc->workspace_size,
 +				  hevc->workspace_vaddr,
 +				  hevc->workspace_paddr);
 +
@@ -2696,7 +2710,7 @@
 +
 +	if (param->p.slice_segment_address == 0) {
 +		amvdec_write_dos(core, HEVC_MPRED_ABV_START_ADDR,
-+				 hevc->workspace_paddr + MPRED_ABV_OFFSET);
++				 hevc->workspace_paddr + hevc->mpred_abv_offset);
 +		amvdec_write_dos(core, HEVC_MPRED_MV_WPTR, mpred_mv_wr_ptr);
 +		amvdec_write_dos(core, HEVC_MPRED_MV_RPTR,
 +				 col_mv_rd_start_addr);
@@ -3215,7 +3229,7 @@
 +static void codec_hevc_fetch_rpm(struct amvdec_session *sess)
 +{
 +	struct codec_hevc *hevc = sess->priv;
-+	u16 *rpm_vaddr = hevc->workspace_vaddr + RPM_OFFSET;
++	u16 *rpm_vaddr = hevc->workspace_vaddr + hevc->rpm_offset;
 +	int i, j;
 +
 +	for (i = 0; i < RPM_SIZE; i += 4) {
@@ -18297,7 +18311,7 @@
 +#endif
 --- /dev/null
 +++ b/drivers/media/platform/meson/meson8b-vcodec/vdec/hevc-sps.h
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,256 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +#ifndef MESON_HEVC_SPS_H
 +#define MESON_HEVC_SPS_H
@@ -18485,9 +18499,18 @@
 +			continue;
 +		nal = data + i + 1;
 +		type = (nal[0] >> 1) & 63;
-+		for (end = i + 4; end + 2 < length; end++)
-+			if (!data[end] && !data[end + 1] && data[end + 2] == 1)
++		for (end = i + 4; end + 2 < length;) {
++			const u8 *zero = memchr(data + end, 0, length - end - 2);
++
++			if (!zero) {
++				end = length;
 +				break;
++			}
++			end = zero - data;
++			if (!data[end + 1] && data[end + 2] == 1)
++				break;
++			end++;
++		}
 +		if (end + 2 >= length)
 +			end = length;
 +		if (type == 36) {

@@ -210,7 +210,7 @@ typedef uint32_t u32;typedef uint16_t u16;typedef uint64_t dma_addr_t;
 ''' + definition + f'\n#define DECLARED_SLOTS {slots}\n' + r'''
 union rpm_param {struct {u16 slice_segment_address,dependent_slice_segment_flag;}p;};
 struct codec_hevc {
- dma_addr_t workspace_paddr;
+ dma_addr_t workspace_paddr;u32 mpred_abv_offset;
  u32 lcu_size,lcu_total,slice_addr;
  union rpm_param rpm_param;
  struct {dma_addr_t paddr;} mv[HEVC_MAX_DPB_SIZE];
@@ -222,7 +222,7 @@ static void amvdec_write_dos(struct amvdec_core *c,u32 r,u32 v){(void)c;register
 static u32 ilog2(u32 n){return 31-__builtin_clz(n);}
 ''' + base + mv + r'''
 int main(void){
- struct amvdec_core c={0};struct codec_hevc h={.workspace_paddr=0x100000};
+ struct amvdec_core c={0};struct codec_hevc h={.workspace_paddr=0x100000,.mpred_abv_offset=MPRED_ABV_OFFSET};
  for(u32 slot=0;slot<DECLARED_SLOTS;slot++)
   h.mv[slot].paddr=0x800000+slot*2*MPRED_MV_BUF_SIZE;
  for(u32 size=16;size<=64;size*=2){

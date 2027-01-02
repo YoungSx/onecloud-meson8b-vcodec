@@ -185,9 +185,18 @@ static inline int hevc_input_picture_info(struct hevc_parameter_sets *sets,
 			continue;
 		nal = data + i + 1;
 		type = (nal[0] >> 1) & 63;
-		for (end = i + 4; end + 2 < length; end++)
-			if (!data[end] && !data[end + 1] && data[end + 2] == 1)
+		for (end = i + 4; end + 2 < length;) {
+			const u8 *zero = memchr(data + end, 0, length - end - 2);
+
+			if (!zero) {
+				end = length;
 				break;
+			}
+			end = zero - data;
+			if (!data[end + 1] && data[end + 2] == 1)
+				break;
+			end++;
+		}
 		if (end + 2 >= length)
 			end = length;
 		if (type == 36) {
