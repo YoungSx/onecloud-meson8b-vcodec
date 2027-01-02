@@ -36,11 +36,11 @@ struct venc_ctx {
     bool require_direct_input, sw_mix;
     struct { u32 dec0_y, dec0_uv, dec1_y, dec1_uv, assit, bitstream_start,
                  bitstream_end, dct_start, dct_end; } mem;
-    struct { u32 paddr, size; } buffers[COUNT];
+    struct { u32 paddr, size, uv_paddr;void *pages; } buffers[COUNT];
     u32 dblk_canvas, ref_canvas;
     unsigned char canvas[9];
 };
-static unsigned calls, expected_mode, stride, rows, uv_rows;
+static unsigned calls, expected_mode, stride, rows, uv_rows;static u32 expected_uv[2];
 static void meson_canvas_config(void *dev, unsigned id, u32 addr, u32 w, u32 h,
                                 unsigned wrap, unsigned mode, unsigned endian)
 {
@@ -48,7 +48,7 @@ static void meson_canvas_config(void *dev, unsigned id, u32 addr, u32 w, u32 h,
     u32 base = i < 3 ? 0x1000000 : 0x2000000;
     assert(dev && i < 6 && id == i + 7);
     assert(w == stride && h == (i % 3 ? uv_rows : rows));
-    assert(addr == base + (i % 3 ? stride * rows : 0));
+    assert(addr == (i % 3 ? expected_uv[i/3] : base));
     assert(mode == expected_mode && !wrap && !endian);
     if (mode == MESON_CANVAS_BLKMODE_32x32)
         assert(!(addr % 1024) && !(w % 32) && !(h % 32));
@@ -68,6 +68,8 @@ static void check(struct venc_ctx ctx, unsigned mode)
     ctx.buffers[VENC_REF0].paddr = 0x1000000;
     ctx.buffers[VENC_REF1].paddr = 0x2000000;
     ctx.buffers[VENC_QDCT].size = 4096;
+    expected_uv[0]=ctx.buffers[VENC_REF0].pages?ctx.buffers[VENC_REF0].uv_paddr:0x1000000+stride*rows;
+    expected_uv[1]=ctx.buffers[VENC_REF1].pages?ctx.buffers[VENC_REF1].uv_paddr:0x2000000+stride*rows;
     venc_buffspec_init(&ctx);
     if (ctx.dst_fmt == V4L2_PIX_FMT_JPEG) {
         assert(!ctx.mem.dec0_y && !ctx.mem.dec1_y && !venc_references(&ctx).tiled);
@@ -85,6 +87,10 @@ int main(void)
         .canvas = {7, 8, 9, 10, 11, 12, 13, 14, 15},
     };
     check(ctx, MESON_CANVAS_BLKMODE_32x32);
+    ctx.buffers[VENC_REF0].pages=ctx.buffers[VENC_REF1].pages=(void*)1;
+    ctx.buffers[VENC_REF0].uv_paddr=0x4000000;ctx.buffers[VENC_REF1].uv_paddr=0x5000000;
+    check(ctx,MESON_CANVAS_BLKMODE_32x32);
+    ctx.buffers[VENC_REF0].pages=ctx.buffers[VENC_REF1].pages=NULL;
     ctx.sw_mix = true;
     check(ctx, MESON_CANVAS_BLKMODE_LINEAR);
     ctx.sw_mix = false;
@@ -124,7 +130,7 @@ int main(void)
     def test_hardware_restore_keeps_reference_canvas_roles(self):
         source = (ROOT / "venc/venc.c").read_text()
         body = source[source.index("static int venc_hw_init("):
-                      source.index("static int venc_alloc_buffer(")]
+                      source.index("static void venc_free_reference_pages(")]
         code = r'''
 #include <assert.h>
 #include <stdbool.h>

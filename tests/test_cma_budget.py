@@ -358,7 +358,7 @@ struct venc_ctx {unsigned sw_mix,sw_prev_y_ready;struct {u32 ring_bytes;} sw_lay
  struct venc_core *core;
  void *sw_prev_y;
  u32 width,height,coded_width,dst_fmt;bool require_direct_input;
- struct {void *vaddr;uintptr_t paddr;u32 size;enum dma_data_direction dir;bool noncoherent;} buffers[VENC_BUFFER_COUNT];
+ struct {void *vaddr;struct page *pages,*uv_pages;uintptr_t paddr,uv_paddr;u32 size,reference_luma;enum dma_data_direction dir;bool noncoherent;} buffers[VENC_BUFFER_COUNT];
 };
 static void vfree(void *p){assert(!p);}
 static void *dma_alloc_attrs(void *dev,u32 size,uintptr_t *address,int flags,unsigned long attrs)
@@ -373,8 +373,25 @@ static void dma_free_noncoherent(void *dev,u32 size,void *ptr,uintptr_t address,
 static void dma_sync_single_for_device(void *dev,uintptr_t address,u32 size,int dir)
 { assert(0); }
 #define dev_err(...) ((void)0)
+
+#define PAGE_SHIFT 12
+#define __GFP_HIGHMEM 2
+#define __GFP_DIRECT_RECLAIM 4
+#define __GFP_IO 8
+#define __GFP_NORETRY 16
+#define __GFP_ZERO 32
+struct page {int unused;};
+static unsigned get_order(u32 n){unsigned order=0;n=(n-1)/PAGE_SIZE;while(n){n>>=1;order++;}return order;}
+static struct page *alloc_pages(unsigned flags,unsigned order){(void)flags;(void)order;return NULL;}
+static void split_page(struct page *p,unsigned order){(void)p;(void)order;assert(0);}
+static void __free_page(struct page *p){(void)p;assert(0);}
+static void __free_pages(struct page *p,unsigned order){(void)p;(void)order;assert(0);}
+static uintptr_t dma_map_page(struct device *d,struct page *p,unsigned off,u32 size,int dir){(void)d;(void)p;(void)off;(void)size;(void)dir;assert(0);return 0;}
+static bool dma_mapping_error(struct device *d,uintptr_t addr){(void)d;(void)addr;assert(0);return true;}
+static void dma_unmap_page(struct device *d,uintptr_t addr,u32 size,int dir){(void)d;(void)addr;(void)size;(void)dir;assert(0);}
+#define dma_wmb() ((void)0)
 ''' + venc[venc.index('struct venc_reference_layout {'):venc.index('/* Vendor avc_canvas_init')] + ''.join(function(venc, signature) for signature in (
-            'static u32 venc_coded_width(', 'static int venc_alloc_buffer(', 'static void venc_free_buffers(',
+            'static u32 venc_coded_width(', 'static void venc_free_reference_pages(', 'static struct page *venc_alloc_reference_plane(', 'static bool venc_alloc_reference_pages(', 'static int venc_alloc_buffer(', 'static void venc_free_buffers(',
             'static int venc_alloc_buffers(')) + r'''
 int main(void)
 {

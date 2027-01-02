@@ -156,8 +156,12 @@ struct venc_ctx {
 	/* Preserve vendor region sizes without one 17 MiB CMA allocation. */
 	struct {
 		void *vaddr;
+		struct page *pages;
+		struct page *uv_pages;
 		dma_addr_t paddr;
+		dma_addr_t uv_paddr;
 		u32 size;
+		u32 reference_luma;
 		enum dma_data_direction dir;
 		bool noncoherent;
 	} buffers[VENC_BUFFER_COUNT];

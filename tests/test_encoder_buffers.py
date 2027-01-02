@@ -49,7 +49,7 @@ class EncoderBufferTests(unittest.TestCase):
         source = (ROOT / 'venc/venc.c').read_text()
         body = (source[source.index('struct venc_reference_layout {'):
                        source.index('/* Vendor avc_canvas_init')] +
-                source[source.index('static int venc_alloc_buffer('):
+                source[source.index('static void venc_free_reference_pages('):
                        source.index('/*\n * FIXED_SLICE_CFG')])
         header = (ROOT / 'venc/venc.h').read_text()
         start = header.index('enum venc_buffer_id {')
@@ -79,7 +79,7 @@ enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_FROM_DEVICE = 2 };
 #define dev_err(...) ((void)0)
 #define vfree free
 ''' + ids + r'''
-struct buffer {void *vaddr;dma_addr_t paddr;u32 size;enum dma_data_direction dir;bool noncoherent;};
+struct buffer {void *vaddr;struct page *pages,*uv_pages;dma_addr_t paddr,uv_paddr;u32 size,reference_luma;enum dma_data_direction dir;bool noncoherent;};
 struct core {struct device *dev;};
 #define VENC_SW_RING_ALIGN 256
 static int venc_sw_dma_range(uint64_t addr,u32 alloc,u32 used,u32 *end,u32 *write){
@@ -131,6 +131,23 @@ static void dma_free_attrs(void *dev,u32 n,void *p,dma_addr_t dma,unsigned attrs
  assert(i<VENC_BUFFER_COUNT&&!nc_flags[i]&&n==sizes[i]&&dma==(uintptr_t)p&&attrs==flags[i]);
  addresses[i]=NULL;freed++;live--;free(p);
 }
+
+#define PAGE_SHIFT 12
+#define __GFP_HIGHMEM 2
+#define __GFP_DIRECT_RECLAIM 4
+#define __GFP_IO 8
+#define __GFP_NORETRY 16
+#define __GFP_ZERO 32
+struct page {int unused;};
+static unsigned get_order(u32 n){unsigned order=0;n=(n-1)/PAGE_SIZE;while(n){n>>=1;order++;}return order;}
+static struct page *alloc_pages(unsigned flags,unsigned order){(void)flags;(void)order;return NULL;}
+static void split_page(struct page *p,unsigned order){(void)p;(void)order;assert(0);}
+static void __free_page(struct page *p){(void)p;assert(0);}
+static void __free_pages(struct page *p,unsigned order){(void)p;(void)order;assert(0);}
+static dma_addr_t dma_map_page(struct device *d,struct page *p,unsigned off,u32 size,int dir){(void)d;(void)p;(void)off;(void)size;(void)dir;assert(0);return 0;}
+static bool dma_mapping_error(struct device *d,dma_addr_t addr){(void)d;(void)addr;assert(0);return true;}
+static void dma_unmap_page(struct device *d,dma_addr_t addr,u32 size,int dir){(void)d;(void)addr;(void)size;(void)dir;assert(0);}
+#define dma_wmb() ((void)0)
 ''' + body + r'''
 int main(void){
  struct core core={0};u32 geometry[][3]={GEOMETRY};

@@ -15,6 +15,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/math64.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/rational.h>
 #include <linux/seq_file.h>
@@ -976,9 +977,11 @@ static void venc_buffspec_init(struct venc_ctx *ctx)
 	ctx->mem.dct_start = ctx->buffers[VENC_QDCT].paddr;
 	ctx->mem.dct_end = ctx->mem.dct_start + ctx->buffers[VENC_QDCT].size - 1;
 	ctx->mem.dec0_y = ctx->buffers[VENC_REF0].paddr;
-	ctx->mem.dec0_uv = ctx->mem.dec0_y + ref.stride * ref.y_rows;
+	ctx->mem.dec0_uv = ctx->buffers[VENC_REF0].pages ?
+		ctx->buffers[VENC_REF0].uv_paddr : ctx->mem.dec0_y + ref.stride * ref.y_rows;
 	ctx->mem.dec1_y = ctx->buffers[VENC_REF1].paddr;
-	ctx->mem.dec1_uv = ctx->mem.dec1_y + ref.stride * ref.y_rows;
+	ctx->mem.dec1_uv = ctx->buffers[VENC_REF1].pages ?
+		ctx->buffers[VENC_REF1].uv_paddr : ctx->mem.dec1_y + ref.stride * ref.y_rows;
 	ctx->dblk_canvas = (ctx->canvas[2] << 16) | (ctx->canvas[1] << 8) |
 			   ctx->canvas[0];
 	ctx->ref_canvas = (ctx->canvas[5] << 16) | (ctx->canvas[4] << 8) |
@@ -1035,6 +1038,88 @@ static int venc_hw_init(struct venc_ctx *ctx)
 	return 0;
 }
 
+static void venc_free_reference_pages(struct page *pages, u32 size)
+{
+	unsigned int count = PAGE_ALIGN(size) >> PAGE_SHIFT;
+	unsigned int order = get_order(size);
+	unsigned int i;
+
+	if ((1U << order) > count) {
+		for (i = 0; i < count; i++)
+			__free_page(pages + i);
+	} else {
+		__free_pages(pages, order);
+	}
+}
+
+static struct page *venc_alloc_reference_plane(struct venc_ctx *ctx, u32 size,
+					     dma_addr_t *paddr)
+{
+	struct device *dev = ctx->core->dev;
+	struct page *pages;
+	dma_addr_t address;
+	unsigned int count = PAGE_ALIGN(size) >> PAGE_SHIFT;
+	unsigned int order = get_order(size);
+	unsigned int total = 1U << order;
+	unsigned int i;
+
+	/* The tiled FULL references have no CPU reader or persistent alias. */
+	pages = alloc_pages(__GFP_HIGHMEM | __GFP_DIRECT_RECLAIM | __GFP_IO |
+			    __GFP_NORETRY | __GFP_NOWARN | __GFP_ZERO, order);
+	if (!pages)
+		return NULL;
+	if (total > count) {
+		split_page(pages, order);
+		for (i = count; i < total; i++)
+			__free_page(pages + i);
+	}
+	address = dma_map_page(dev, pages, 0, size, DMA_BIDIRECTIONAL);
+	if (dma_mapping_error(dev, address))
+		goto free_pages;
+	if (!IS_ALIGNED(address, PAGE_SIZE) ||
+	    (u64)address > (u64)U32_MAX + 1 - size) {
+		dma_unmap_page(dev, address, size, DMA_BIDIRECTIONAL);
+		goto free_pages;
+	}
+	*paddr = address;
+	return pages;
+
+free_pages:
+	venc_free_reference_pages(pages, size);
+	return NULL;
+}
+
+static bool venc_alloc_reference_pages(struct venc_ctx *ctx,
+				       enum venc_buffer_id id, u32 size)
+{
+	struct venc_reference_layout ref = venc_references(ctx);
+	u32 luma = PAGE_ALIGN(ref.stride * ref.y_rows);
+	struct page *y, *uv;
+	dma_addr_t y_paddr, uv_paddr;
+
+	if (luma >= size)
+		return false;
+	/* Canvas supplies separate Y/UV addresses; each plane stays contiguous. */
+	y = venc_alloc_reference_plane(ctx, luma, &y_paddr);
+	if (!y)
+		return false;
+	uv = venc_alloc_reference_plane(ctx, size - luma, &uv_paddr);
+	if (!uv) {
+		dma_unmap_page(ctx->core->dev, y_paddr, luma, DMA_BIDIRECTIONAL);
+		venc_free_reference_pages(y, luma);
+		return false;
+	}
+	ctx->buffers[id].pages = y;
+	ctx->buffers[id].uv_pages = uv;
+	ctx->buffers[id].paddr = y_paddr;
+	ctx->buffers[id].uv_paddr = uv_paddr;
+	ctx->buffers[id].reference_luma = luma;
+	ctx->buffers[id].size = size;
+	ctx->buffers[id].dir = DMA_BIDIRECTIONAL;
+	dma_wmb();
+	return true;
+}
+
 static int venc_alloc_buffer(struct venc_ctx *ctx, enum venc_buffer_id id, u32 size)
 {
 	struct device *dev = ctx->core->dev;
@@ -1043,6 +1128,11 @@ static int venc_alloc_buffer(struct venc_ctx *ctx, enum venc_buffer_id id, u32 s
 	bool noncoherent = false;
 	dma_addr_t address;
 	void *buffer = NULL;
+
+	if (!ctx->sw_mix && venc_references(ctx).tiled &&
+	    (id == VENC_REF0 || id == VENC_REF1) &&
+	    venc_alloc_reference_pages(ctx, id, size))
+		return 0;
 
 	if (ctx->sw_mix) {
 		/* Use available buddy blocks, with neither reclaim flag set. */
@@ -1099,7 +1189,17 @@ static void venc_free_buffers(struct venc_ctx *ctx)
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_SIZE(ctx->buffers); i++) {
-		if (ctx->buffers[i].vaddr) {
+		if (ctx->buffers[i].pages) {
+			dma_unmap_page(ctx->core->dev, ctx->buffers[i].paddr,
+				       ctx->buffers[i].reference_luma, DMA_BIDIRECTIONAL);
+			venc_free_reference_pages(ctx->buffers[i].pages,
+						  ctx->buffers[i].reference_luma);
+			dma_unmap_page(ctx->core->dev, ctx->buffers[i].uv_paddr,
+				       ctx->buffers[i].size - ctx->buffers[i].reference_luma,
+				       DMA_BIDIRECTIONAL);
+			venc_free_reference_pages(ctx->buffers[i].uv_pages,
+				ctx->buffers[i].size - ctx->buffers[i].reference_luma);
+		} else if (ctx->buffers[i].vaddr) {
 			if (ctx->buffers[i].noncoherent)
 				dma_free_noncoherent(ctx->core->dev, ctx->buffers[i].size,
 						     ctx->buffers[i].vaddr, ctx->buffers[i].paddr,
@@ -1110,6 +1210,10 @@ static void venc_free_buffers(struct venc_ctx *ctx)
 					       i == VENC_INPUT ? DMA_ATTR_WRITE_COMBINE : 0);
 		}
 		ctx->buffers[i].vaddr = NULL;
+		ctx->buffers[i].pages = NULL;
+		ctx->buffers[i].uv_pages = NULL;
+		ctx->buffers[i].uv_paddr = 0;
+		ctx->buffers[i].reference_luma = 0;
 		ctx->buffers[i].paddr = 0;
 		ctx->buffers[i].size = 0;
 		ctx->buffers[i].dir = DMA_BIDIRECTIONAL;
