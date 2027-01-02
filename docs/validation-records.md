@@ -3849,7 +3849,7 @@ OneCloud S805 / Linux 5.15.79-meson 临时加载基于 `a2d5a84` 的工作区候
 当前图像命令运行时将下一幅已排队的 MMAP 图像拷入另一张暂存面，在结束
 当前 M2M 任务前等待拷贝完成。备用面分配失败时回退到单张暂存面。
 
-候选代码提交为 `a1a10a0dd6fa9e057b39d1340e51f50e2c44b943`，解码模块 SHA-256 为
+候选解码模块 SHA-256 为
 `099a72f5658265c5b96ad68e1c5d60bf85868d3de38ba0c1219b23bc73e75c25`，
 编码模块为 `7a02035f92ef7f060ec2e5103967d495ae2b7072a86cce0f9bc260015d2395b9`。
 OpenList 的原版 FFmpeg 8.1.3 使用 1080p H.264/AAC 固定样片的前 10 秒。
@@ -8936,7 +8936,7 @@ GStreamer 参数列表、音频清单内容和帧数相同。文件独立校验�
 在 v0.6.63 上临时替换解码模块，仍使用 `5.15.79-meson`、64 MiB CMA、
 同一发行镜像、官方 FFmpeg 和原生启动器。每批持续保留 8 MiB DRM
 缓冲。没有修改 OpenList、FFmpeg、GStreamer、编码参数或硬件时钟。
-候选解码模块 SHA-256 为
+候选代码提交为 `a1a10a0dd6fa9e057b39d1340e51f50e2c44b943`，解码模块 SHA-256 为
 `6995e4f203b48fc62a9681d866e95551a244461343e0566349f2430f1cdf8970`，
 对应 `codec_hevc.c` 和 `hevc-sps.h` SHA-256 分别为
 `58beb54e88fda66cddbbf46fec88b70a16e74fe4b3cd8040868270fb88973507`、
