@@ -5,6 +5,16 @@ recorded OneCloud kernel and device-tree ABI. A patch release may ship the
 same modules as its predecessor when only documentation, evidence or tooling
 changed.
 
+## v0.6.64
+
+- Find HEVC Annex B start codes with the kernel zero-byte scanner. Preserve
+  parameter-set validation, picture metadata and the existing lock scope.
+- Compact the S805 HEVC workspace from 1472 to 896 KiB. Keep all used
+  regions, alignment and shutdown ownership; other engines retain their layout.
+- Verify the CTU16 sample against the official HM-16.24 reference decoder.
+  Correct the previous driver-defect classification caused by a software
+  FFmpeg reference difference. Keep OpenList and official FFmpeg unchanged.
+
 ## v0.6.63
 
 - Process three luma samples at a time on the S805 GE2D when scaling
